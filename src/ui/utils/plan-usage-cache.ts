@@ -4,14 +4,39 @@ export interface PlanUsageSnapshot<T> {
   error: string | null;
 }
 
+export interface PlanUsageReportBase {
+  fetchedAt: number;
+  stale?: boolean;
+  staleError?: string | null;
+}
+
+export interface PlanUsageCacheOptions {
+  now?: () => number;
+  ttlMs?: number;
+  /**
+   * Treat a resolved report whose `fetchedAt` is older than `ttlMs` as a
+   * backend cache fallback after a failed live refresh. Disable for sources
+   * that explicitly flag fallback replies via `stale: true` (such as Claude)
+   * or passive cache readers (such as Devin CLI's local cache file).
+   */
+  detectStaleFallback?: boolean;
+}
+
 // Keep snapshots outside React so closing Settings or switching agents does not
 // discard either the last result or an unfinished request. No credentials or
 // account data are persisted to browser storage.
-export function createPlanUsageCache<T extends { fetchedAt: number }>(
+export function createPlanUsageCache<T extends PlanUsageReportBase>(
   load: () => Promise<T | null>,
-  now = Date.now,
-  ttlMs = 60_000,
+  nowOrOptions: (() => number) | PlanUsageCacheOptions = Date.now,
+  ttlMsArg = 60_000,
 ) {
+  const options: PlanUsageCacheOptions = typeof nowOrOptions === 'function'
+    ? { now: nowOrOptions, ttlMs: ttlMsArg }
+    : nowOrOptions;
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? 60_000;
+  const detectStaleFallback = options.detectStaleFallback ?? true;
+
   let snapshot: PlanUsageSnapshot<T> = { report: null, loading: true, error: null };
   let nextRefreshAt = 0;
   let inflight: Promise<void> | null = null;
@@ -40,12 +65,15 @@ export function createPlanUsageCache<T extends { fetchedAt: number }>(
       // Defer the loader so even a synchronous bridge failure is handled and
       // every concurrent subscriber joins the same request.
       inflight = Promise.resolve().then(load).then((report) => {
+        const error = report?.stale
+          ? (report.staleError?.trim() || 'Latest usage is unavailable. Showing the last update.')
+          : detectStaleFallback && report && now() - report.fetchedAt > ttlMs
+            ? 'Latest usage is unavailable. Showing the last update.'
+            : null;
         publish({
           report,
           loading: false,
-          error: report && now() - report.fetchedAt > ttlMs
-            ? 'Latest usage is unavailable. Showing the last update.'
-            : null,
+          error,
         });
       }).catch((error: unknown) => {
         publish({

@@ -84,6 +84,42 @@ async function main() {
   await other.refresh();
   assert.equal(other.getSnapshot().report, null, 'providers never share balances');
   assert.equal(other.getSnapshot().error, 'Not signed in');
+
+  // Passive local-cache sources (e.g. Devin CLI) may legitimately carry an older fetchedAt.
+  let passiveNow = 10_000_000;
+  let passiveShouldFail = false;
+  const passiveReport = { fetchedAt: passiveNow - 3_600_000, remaining: 100 };
+  const passive = createPlanUsageCache(
+    async () => {
+      if (passiveShouldFail) throw new Error('Read failed');
+      return passiveReport;
+    },
+    { now: () => passiveNow, detectStaleFallback: false },
+  );
+  await passive.refresh();
+  assert.equal(passive.getSnapshot().report, passiveReport);
+  assert.equal(passive.getSnapshot().error, null, 'passive cache source does not treat older fetchedAt as update failure');
+  passiveNow += 60_000;
+  passiveShouldFail = true;
+  await passive.refresh();
+  assert.equal(passive.getSnapshot().report, passiveReport, 'passive cache retains last report on actual error');
+  assert.equal(passive.getSnapshot().error, 'Read failed', 'actual errors still surface for passive cache sources');
+
+  // Explicit backend stale flags still surface errors even when timestamp fallback detection is disabled.
+  let explicitNow = 20_000_000;
+  let explicitReply: { fetchedAt: number; stale?: boolean; staleError?: string | null } = {
+    fetchedAt: explicitNow - 120_000,
+  };
+  const explicit = createPlanUsageCache(
+    async () => explicitReply,
+    { now: () => explicitNow, detectStaleFallback: false },
+  );
+  await explicit.refresh();
+  assert.equal(explicit.getSnapshot().error, null, 'healthy cached reply beyond frontend TTL does not flag an error');
+  explicitNow += 60_000;
+  explicitReply = { fetchedAt: explicitNow - 180_000, stale: true, staleError: 'HTTP 429' };
+  await explicit.refresh();
+  assert.equal(explicit.getSnapshot().error, 'HTTP 429', 'explicit stale flag surfaces backend error reason');
   console.log('plan-usage-cache: all assertions passed');
 }
 
