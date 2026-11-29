@@ -2,7 +2,9 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { createPlanUsageCache } from '../utils/plan-usage-cache';
 
 const planUsageCaches = {
-  claude: createPlanUsageCache(() => window.electron.getClaudePlanUsage()),
+  // Claude's backend caches healthy probes for 3 minutes and sets `stale: true`
+  // only when a live refresh actually fails and falls back to cached data.
+  claude: createPlanUsageCache(() => window.electron.getClaudePlanUsage(), { detectStaleFallback: false }),
   codex: createPlanUsageCache(() => window.electron.getCodexRateLimits()),
   grok: createPlanUsageCache(() => window.electron.getGrokPlanUsage()),
   qoder: createPlanUsageCache(() => window.electron.getQoderPlanUsage()),

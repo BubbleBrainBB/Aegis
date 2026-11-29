@@ -2612,6 +2612,10 @@ export interface ClaudePlanExtraUsage {
 export interface ClaudePlanUsageReport {
   source: 'claude-agent-sdk';
   fetchedAt: number;
+  /** True when the latest live probe failed and this report was served from cache. */
+  stale?: boolean;
+  /** Reason the latest refresh failed when serving a stale cached report. */
+  staleError?: string | null;
   /** claude.ai subscription type ('pro', 'max', ...) or null for API key / 3P sessions. */
   subscriptionType: string | null;
   /** False when plan rate limits do not apply (API key, Bedrock, Vertex, ...). */

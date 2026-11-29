@@ -10,11 +10,92 @@ import type {
 
 type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk');
 
-const USAGE_TTL_MS = 45_000;
+const USAGE_TTL_MS = 3 * 60_000;
+const FAILURE_BACKOFF_MS = 2 * 60_000;
 const USAGE_TIMEOUT_MS = 25_000;
+const MAX_STDERR_BYTES = 512;
+const MAX_STDERR_DETAIL_CHARS = 160;
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
 
-let cached: ClaudePlanUsageReport | null = null;
-let inflight: Promise<ClaudePlanUsageReport> | null = null;
+export interface ClaudePlanUsageLoaderOptions {
+  ttlMs?: number;
+  failureBackoffMs?: number;
+  now?: () => number;
+  onError?: (error: unknown) => void;
+}
+
+export function createClaudePlanUsageLoader(
+  fetchFn: () => Promise<ClaudePlanUsageReport>,
+  options: ClaudePlanUsageLoaderOptions = {},
+) {
+  const ttlMs = options.ttlMs ?? USAGE_TTL_MS;
+  const failureBackoffMs = options.failureBackoffMs ?? FAILURE_BACKOFF_MS;
+  const now = options.now ?? Date.now;
+  const onError = options.onError ?? ((error: unknown) => {
+    console.warn('[claude-plan-usage] probe failed, serving cached report:', error);
+  });
+
+  let generation = 0;
+  let cached: ClaudePlanUsageReport | null = null;
+  let lastError: string | null = null;
+  let nextAttemptAt = 0;
+  let inflight: Promise<ClaudePlanUsageReport> | null = null;
+
+  return {
+    get(force = false): Promise<ClaudePlanUsageReport> {
+      const current = now();
+      if (!force && cached) {
+        if (current - cached.fetchedAt < ttlMs) {
+          return Promise.resolve(cached);
+        }
+        if (current < nextAttemptAt) {
+          return Promise.resolve({ ...cached, stale: true, staleError: lastError });
+        }
+      }
+      if (!inflight) {
+        const requestGen = generation;
+        const run = fetchFn()
+          .then((report) => {
+            if (requestGen === generation) {
+              cached = report;
+              lastError = null;
+              nextAttemptAt = 0;
+            }
+            return report;
+          })
+          .catch((error) => {
+            const message = formatProbeError(error);
+            if (requestGen === generation) {
+              lastError = message;
+              nextAttemptAt = now() + failureBackoffMs;
+              if (cached) {
+                onError(error);
+                return { ...cached, stale: true, staleError: lastError };
+              }
+            }
+            throw error;
+          })
+          .finally(() => {
+            if (inflight === run) {
+              inflight = null;
+            }
+          });
+        inflight = run;
+      }
+      return inflight;
+    },
+    reset() {
+      generation++;
+      cached = null;
+      lastError = null;
+      nextAttemptAt = 0;
+      inflight = null;
+    },
+  };
+}
+
+const defaultLoader = createClaudePlanUsageLoader(fetchPlanUsage);
 
 function loadClaudeAgentSdk(): Promise<ClaudeAgentSdkModule> {
   const dynamicImport = new Function('specifier', 'return import(specifier);') as (
@@ -30,31 +111,12 @@ function loadClaudeAgentSdk(): Promise<ClaudeAgentSdkModule> {
  * never sends a prompt, using the sanitized official env so third-party
  * ANTHROPIC_BASE_URL setups never shape the numbers.
  *
- * Results are cached briefly so a polling Usage page does not respawn the CLI
- * on every tick. Throws when the probe fails and no cached report exists.
+ * Results are cached for a few minutes and failures back off briefly so
+ * polling Usage views do not respawn the CLI or hit /api/oauth/usage rate
+ * limits every minute. Throws when the probe fails and no cached report exists.
  */
 export function getClaudePlanUsage(force = false): Promise<ClaudePlanUsageReport> {
-  if (!force && cached && Date.now() - cached.fetchedAt < USAGE_TTL_MS) {
-    return Promise.resolve(cached);
-  }
-  if (!inflight) {
-    inflight = fetchPlanUsage()
-      .then((report) => {
-        cached = report;
-        return report;
-      })
-      .catch((error) => {
-        if (cached) {
-          console.warn('[claude-plan-usage] probe failed, serving cached report:', error);
-          return cached;
-        }
-        throw error;
-      })
-      .finally(() => {
-        inflight = null;
-      });
-  }
-  return inflight;
+  return defaultLoader.get(force);
 }
 
 async function fetchPlanUsage(): Promise<ClaudePlanUsageReport> {
@@ -72,6 +134,7 @@ async function fetchPlanUsage(): Promise<ClaudePlanUsageReport> {
     ...runtime.env,
   };
   const abortController = new AbortController();
+  let stderrTail = '';
 
   const idlePrompt = (async function* (): AsyncGenerator<SDKUserMessage> {
     await new Promise<void>((resolve) => {
@@ -88,15 +151,30 @@ async function fetchPlanUsage(): Promise<ClaudePlanUsageReport> {
       executable: runtime.executable as unknown as 'node',
       executableArgs: runtime.executableArgs,
       pathToClaudeCodeExecutable: runtime.pathToClaudeCodeExecutable,
+      // Keep the probe lean: skip settings, MCP servers, skills, and disk session files.
       settingSources: [],
+      strictMcpConfig: true,
+      persistSession: false,
+      skills: [],
+      stderr: (chunk) => {
+        if (!chunk) return;
+        stderrTail = (stderrTail + chunk).slice(-MAX_STDERR_BYTES);
+      },
     },
   });
 
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
   try {
+    // skipBehaviors avoids scanning all local ~/.claude/projects transcripts on every probe.
+    const usagePromise = query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+      skipBehaviors: true,
+    });
+    usagePromise.catch(() => undefined);
+
     const usage = await Promise.race([
-      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
+      usagePromise,
       new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('Claude usage probe timed out')), USAGE_TIMEOUT_MS);
+        timeoutId = setTimeout(() => reject(new Error('Claude usage probe timed out')), USAGE_TIMEOUT_MS);
       }),
     ]);
 
@@ -113,9 +191,37 @@ async function fetchPlanUsage(): Promise<ClaudePlanUsageReport> {
       modelScoped: parseModelScoped(limits?.model_scoped),
       extraUsage: parseExtraUsage(limits?.extra_usage),
     };
+  } catch (error) {
+    const stderrDetail = sanitizeStderrTail(stderrTail);
+    if (stderrDetail && error instanceof Error && !error.message.includes(stderrDetail)) {
+      throw new Error(`${error.message} (${stderrDetail})`);
+    }
+    throw error;
   } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
     abortController.abort();
+    try {
+      query.close();
+    } catch {
+      // Ignore close failures after abort.
+    }
   }
+}
+
+export function sanitizeStderrTail(raw: string, maxChars = MAX_STDERR_DETAIL_CHARS): string {
+  const cleaned = raw.replace(ANSI_ESCAPE_RE, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxChars ? `…${cleaned.slice(-(maxChars - 1))}` : cleaned;
+}
+
+function formatProbeError(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  const text = String(error ?? '').trim();
+  return text || 'Claude usage probe failed';
 }
 
 function parseWindow(
