@@ -34,6 +34,11 @@ export interface DesignAnchor {
   nodeIds?: string[];
   /** A design component's repeated layer: which rendered copy (its loop index). */
   instance?: string;
+  /** A live project element's CSS selector path, React component stack and screen label. */
+  selector?: string;
+  components?: string[];
+  screenLabel?: string;
+  tag?: string;
 }
 export type DesignAuthor =
   | { kind: "user"; name?: string }
@@ -225,6 +230,50 @@ export interface DesignAPI {
   projectPage(input: { sessionId: string; documentId: string; path: string }): Promise<{ url: string }>;
   /** A design project's files on disk now (not a saved version). */
   projectFiles(input: { sessionId: string; documentId: string }): Promise<{ path: string; size: number }[]>;
+  /** Reads a file in a design project (on disk, or from a saved version). */
+  projectReadFile(input: {
+    sessionId: string;
+    documentId: string;
+    path: string;
+    revision?: number;
+  }): Promise<{ path: string; content: string; binary: boolean; size: number }>;
+  /** Writes a text file in a design project and records a user version. */
+  projectWriteFile(input: {
+    sessionId: string;
+    documentId: string;
+    path: string;
+    content: string;
+    summary?: string;
+  }): Promise<DesignDocument>;
+  /** Writes or clears `<style id="__aegis-edit-overrides">` rules for a selector on a project page. */
+  projectApplyStyleOverride(input: {
+    sessionId: string;
+    documentId: string;
+    pagePath: string;
+    selector: string;
+    styles: Record<string, string>;
+    label?: string;
+    resetSelector?: boolean;
+  }): Promise<DesignDocument>;
+  /** Persists EDITMODE-BEGIN tweaks and/or :root CSS custom properties in a project. */
+  projectApplyTweaks(input: {
+    sessionId: string;
+    documentId: string;
+    pagePath: string;
+    editModeValues?: Record<string, unknown>;
+    cssVars?: Record<string, string>;
+  }): Promise<DesignDocument>;
+  /** Applies an inline text edit to matching literal text in the project's page/JSX files. */
+  projectApplyTextEdit(input: {
+    sessionId: string;
+    documentId: string;
+    pagePath: string;
+    oldText: string;
+    newText: string;
+    selector?: string;
+    components?: string[];
+    label?: string;
+  }): Promise<{ appliedToSource: boolean; file?: string; document: DesignDocument }>;
   /** A small screenshot of a design project's first page, for its card (cached per version). */
   projectCover(input: { sessionId: string; documentId: string }): Promise<{ dataUrl: string } | null>;
   /** Shows a design project's folder in Finder / Explorer. */
@@ -318,8 +367,10 @@ export interface DesignAPI {
     sessionId: string;
     documentId: string;
     revision: number;
-    format: "html" | "png" | "pdf" | "pptx";
+    format: "html" | "standalone-html" | "png" | "pdf" | "pptx";
     pageId?: string;
+    /** Project page path when exporting a single project deliverable. */
+    projectPath?: string;
     /** PNG: the board to render. PDF and HTML: only this board. */
     boardId?: string;
     /** PDF and HTML: only these boards. */

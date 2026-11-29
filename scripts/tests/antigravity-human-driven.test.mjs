@@ -132,10 +132,15 @@ try {
   assert.equal(promptedPids.size, 1, 'no second agy was prompted (a title one-shot would be one)');
   for (const call of calls().filter((entry) => entry.spawn)) assert.deepEqual(call.spawn.args, ['acp']);
   assert.equal(calls().some((call) => call.badArgs), false, 'agy is only ever started as `agy acp`');
-  for (const call of calls().filter((entry) => /^session\/(new|resume|load)$/.test(entry.method ?? ''))) {
-    assert.deepEqual(call.params.mcpServers, [], 'no Aegis tools are attached');
-  }
   const sessionPid = [...promptedPids][0];
+  for (const call of calls().filter((entry) => /^session\/(new|resume|load)$/.test(entry.method ?? ''))) {
+    if (call.pid === sessionPid) {
+      assert.equal(call.params.mcpServers.length, 1, 'only Aegis design MCP is attached to a user session');
+      assert.equal(call.params.mcpServers[0].name, 'aegis-design');
+    } else {
+      assert.deepEqual(call.params.mcpServers, [], 'the catalog probe attaches no MCP servers');
+    }
+  }
   const sessionCalls = () => calls().filter((call) => call.pid === sessionPid && call.method);
   assert.equal(sessionCalls().find((call) => call.method === 'session/new').params.cwd, project, 'agy works in the project folder');
   assert.ok(sessionCalls().some((call) => call.method === 'session/set_mode' && call.params.modeId === 'accept-edits'), 'the composer\'s mode');
@@ -229,6 +234,101 @@ try {
   await until(() => prompts().length === before.prompts + 1, 'agy got the next typed message');
   await idle(task.id);
   assert.equal(prompts().at(-1), 'Still here?');
+
+  // ── 3b. Design canvas & comments: prompt text stays verbatim; UI state rides ACP embeddedContext. ──
+  {
+    const { getDesignRepository } = require(path.join(root, 'dist-electron/electron/design/service.js'));
+    const { setDesignFocus, setDesignComposerPrefs } = require(path.join(root, 'dist-electron/electron/design/focus.js'));
+    const { buildDesignCommentPrompt } = require(path.join(root, 'dist-electron/shared/design-comment.js'));
+    const repo = getDesignRepository();
+    const created = repo.create(task.id, 'Calm Notes', 'A calm notes app', 'op-ag-1', undefined, { kind: 'agent', name: 'Antigravity' });
+    const updated = repo.update(task.id, {
+      documentId: created.id,
+      operationId: 'op-ag-2',
+      summary: 'Added Home',
+      operations: [{ type: 'add', name: 'Home', width: 390, height: 844, html: '<main data-aegis-node-id="hero"><button data-aegis-node-id="cta">Start</button></main>' }],
+    }, undefined, { kind: 'agent', name: 'Antigravity' });
+    const board = updated.boards[0];
+    setDesignFocus(task.id, { documentId: created.id, visibleBoardIds: [board.id], focusedBoardId: board.id });
+    setDesignComposerPrefs(task.id, { variants: 2 });
+
+    const countBefore = calls().filter((c) => c.method === 'session/prompt').length;
+    await send({
+      type: 'session.continue',
+      payload: {
+        sessionId: task.id,
+        prompt: 'Make this calmer',
+        designSelection: {
+          documentId: created.id,
+          boardIds: [board.id],
+          nodeId: 'cta',
+          label: 'button',
+          contentRevision: board.contentRevision,
+        },
+      },
+    });
+    await until(() => calls().filter((c) => c.method === 'session/prompt').length === countBefore + 1, 'agy got the canvas message');
+    await idle(task.id);
+    const canvasBlocks = calls().filter((c) => c.method === 'session/prompt').at(-1).params.prompt;
+    assert.deepEqual(canvasBlocks[0], { type: 'text', text: 'Make this calmer' }, 'no <design_context> appended to the typed text');
+    assert.equal(canvasBlocks[1]?.type, 'resource', 'canvas state arrives as an ACP embeddedContext resource');
+    assert.equal(canvasBlocks[1]?.resource?.mimeType, 'application/json');
+    const parsedState = JSON.parse(canvasBlocks[1].resource.text);
+    assert.equal(parsedState.openDesign.documentId, created.id);
+    assert.equal(parsedState.selection.nodeId, 'cta');
+    assert.equal(parsedState.composerChoices.variants, 2);
+
+    // A design comment: effectivePrompt carries imperative instructions for other agents,
+    // but Antigravity receives ONLY the user's comment text plus factual JSON resource.
+    const comment = repo.comment(task.id, {
+      documentId: created.id,
+      boardId: board.id,
+      contentRevision: board.contentRevision,
+      text: 'Make the button full width',
+      anchor: { rect: { x: 10, y: 20, width: 100, height: 40 }, nodeId: 'cta' },
+      id: 'c-ag-1',
+      toAgent: true,
+      author: { kind: 'user', name: 'Designer' },
+    });
+    const effective = buildDesignCommentPrompt({
+      text: 'Make the button full width',
+      documentId: created.id,
+      boardId: board.id,
+      boardName: board.name,
+      commentId: comment.id,
+      contentRevision: board.contentRevision,
+      documentRevision: updated.revision,
+      anchor: comment.anchor,
+    });
+    assert.match(effective, /Read this board with design_read/, 'sanity: effectivePrompt contains machine instructions');
+    await send({
+      type: 'session.continue',
+      payload: {
+        sessionId: task.id,
+        prompt: 'Make the button full width',
+        effectivePrompt: effective,
+        design: {
+          kind: 'design-comment',
+          documentId: created.id,
+          documentTitle: created.title,
+          boardId: board.id,
+          boardName: board.name,
+          commentId: comment.id,
+          messageId: comment.messages[0].id,
+        },
+      },
+    });
+    await until(() => calls().filter((c) => c.method === 'session/prompt').length === countBefore + 2, 'agy got the comment turn');
+    await idle(task.id);
+    const commentBlocks = calls().filter((c) => c.method === 'session/prompt').at(-1).params.prompt;
+    assert.deepEqual(commentBlocks[0], { type: 'text', text: 'Make the button full width' }, 'effectivePrompt instructions never replace the typed comment');
+    assert.doesNotMatch(JSON.stringify(commentBlocks), /Read this board with design_read/, 'no imperative instructions anywhere in the ACP payload');
+    const commentState = JSON.parse(commentBlocks[1].resource.text);
+    assert.equal(commentState.comment.commentId, comment.id);
+    assert.equal(commentState.comment.boardId, board.id);
+    setDesignFocus(task.id, { documentId: created.id, open: false });
+    setDesignComposerPrefs(task.id, null);
+  }
 
   // ── 4. agy goes on by itself after a turn: the task runs again, then ends. ──
   // The typed message starts a command that outlives the turn. When it is

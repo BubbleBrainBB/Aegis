@@ -73,6 +73,14 @@ export function captureProjectPage(
   return job;
 }
 
+export function renderProjectPagePdf(url: string, options: { width?: number; height?: number } = {}): Promise<Buffer> {
+  const job = tail
+    .catch(() => {})
+    .then(() => printPdf(url, options));
+  tail = job;
+  return job;
+}
+
 async function capture(
   url: string,
   { width = 1280, height = 800, fullPage = false, signal, maxDimension = 1600 }: { width?: number; height?: number; fullPage?: boolean; signal?: AbortSignal; maxDimension?: number },
@@ -186,6 +194,71 @@ async function capture(
   } finally {
     clearTimeout(hardStop);
     signal?.removeEventListener("abort", destroy);
+    destroy();
+    await isolated.clearStorageData().catch(() => {});
+  }
+}
+
+async function printPdf(url: string, { width = 1440, height = 900 }: { width?: number; height?: number }): Promise<Buffer> {
+  const partition = `design-project-pdf-${randomUUID()}`;
+  const isolated = electronSession.fromPartition(partition);
+  isolated.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  let inflight = 0;
+  let lastActivity = Date.now();
+  isolated.webRequest.onBeforeRequest((request, done) => {
+    const blocked = request.url.startsWith("file:");
+    if (!blocked) {
+      inflight++;
+      lastActivity = Date.now();
+    }
+    done({ cancel: blocked });
+  });
+  const settle = () => {
+    inflight = Math.max(0, inflight - 1);
+    lastActivity = Date.now();
+  };
+  isolated.webRequest.onCompleted(settle);
+  isolated.webRequest.onErrorOccurred(settle);
+  const w = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    webPreferences: { partition, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const origin = new URL(url).origin;
+  w.webContents.on("will-navigate", (e, target) => {
+    if (!target.startsWith(origin)) e.preventDefault();
+  });
+  const destroy = () => {
+    if (!w.isDestroyed()) w.destroy();
+  };
+  const hardStop = setTimeout(destroy, SETTLE_MAX_MS + 15_000);
+  try {
+    await w.loadURL(url);
+    await w.webContents.executeJavaScript(
+      "window.__aegisMutations=0;new MutationObserver(()=>window.__aegisMutations++).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});true",
+    ).catch(() => {});
+    const started = Date.now();
+    let lastMutations = -1;
+    let stableSince = Date.now();
+    while (Date.now() - started < SETTLE_MAX_MS) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (w.isDestroyed()) throw new Error("The page did not finish loading.");
+      const mutations = (await w.webContents.executeJavaScript("window.__aegisMutations||0").catch(() => 0)) as number;
+      if (mutations !== lastMutations) {
+        lastMutations = mutations;
+        stableSince = Date.now();
+      }
+      if (inflight === 0 && Date.now() - lastActivity > QUIET_MS && Date.now() - stableSince > QUIET_MS) break;
+    }
+    await w.webContents.executeJavaScript(
+      "(async()=>{await document.fonts.ready;await Promise.all([...document.images].map(i=>i.decode().catch(()=>null)));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true})()",
+    ).catch(() => {});
+    return await w.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+  } finally {
+    clearTimeout(hardStop);
     destroy();
     await isolated.clearStorageData().catch(() => {});
   }

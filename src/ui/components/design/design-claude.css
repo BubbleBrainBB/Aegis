@@ -1,6 +1,6 @@
 /* Scoped editor chrome, derived from the observed Claude Design CDS roles.
    Board documents live in isolated iframes and never inherit these rules. */
-.design-panel, .design-surface, .design-canvas-overlay, [data-design-start] {
+.design-panel, .design-surface, .design-canvas-overlay, [data-design-start], [data-design-section] {
   /* Editor roles take their colors from the app theme (light, dark and every
      custom theme). The canvas is the app chrome color, so the title bar, the
      canvas and the tab strip above read as one surface with panels on it. */
@@ -28,7 +28,7 @@
   color: var(--d-text);
   -webkit-font-smoothing: antialiased;
 }
-.dark :is(.design-panel, .design-surface, .design-canvas-overlay, [data-design-start]) {
+.dark :is(.design-panel, .design-surface, .design-canvas-overlay, [data-design-start], [data-design-section]) {
   --d-shadow: 0 8px 24px #00000052, 0 2px 6px #0003;
   color-scheme: dark;
 }
@@ -46,7 +46,7 @@
 .design-panel .design-toolbar { flex-wrap: nowrap; min-height: 40px; gap: 4px; padding: 4px 8px; }
 .design-panel .design-title { font-size: 13px; font-weight: 500; }
 .design-panel .design-toolbar > button { flex-shrink: 0; }
-.design-viewport { background: var(--d-canvas); background-image: radial-gradient(color-mix(in srgb, var(--text-primary) 10%, transparent) 1px, transparent 1.2px); background-size: 20px 20px; }
+.design-viewport { background: var(--d-canvas); background-image: none; }
 .design-board-heading { font-size: 12px; height: 28px; }
 .design-board-heading > span { font-size: 11px; }
 .design-viewport iframe { color-scheme: normal; }

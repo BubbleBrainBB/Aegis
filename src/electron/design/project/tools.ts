@@ -36,6 +36,11 @@ let followUp: (sessionId: string, display: string, prompt: string) => Promise<bo
 export function setDesignFollowUp(next: typeof followUp) {
   followUp = next;
 }
+/** Whether a session allows background agent review messages (human-driven-only providers do not). */
+let canFollowUp: (sessionId: string) => boolean = () => true;
+export function setDesignCanFollowUp(next: typeof canFollowUp) {
+  canFollowUp = next;
+}
 /** Reviews still running, by session and page: a newer design_ready replaces the older one. */
 const reviews = new Map<string, AbortController>();
 
@@ -71,7 +76,7 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
     {
       name: DESIGN_PROJECT_CREATE_TOOL,
       description:
-        "Create a design project: a folder (under designs/ in the user's project) of HTML/JSX/CSS files that you write with your own file tools, served by Aegis and shown to the user in the Design view. Use it only when the user explicitly asks for an interactive or clickable prototype, a working app, or HTML files; designs, mockups, screens and 设计稿 go on the canvas (design_create). This chat is interactive, even when permissions are bypassed: questions you ask with your question tool (such as AskUserQuestion) reach the user as a card they answer. Ask first: for a new or open-ended request, ask your clarifying questions BEFORE calling this (what it is for and who uses it, visual direction, fidelity, how many variations and of what, what should be adjustable; with your question tool when you have one, in one focused round), then end your turn and build from the answers. Skip the questions only when the request already settles them or it is a small change to existing work. If this conversation already has a project, keep working in it instead (its folder is in <design_context>). Returns the folder and, the first time, the design instructions to follow.",
+        "Create a folder-based HTML/JSX design project (under designs/ in the user's project) written with your own file tools. Do NOT use this tool when the user asks for UI designs, app screens, multi-screen canvases, mockups, slide decks, 设计稿, 画布 / canvas, or clickable screen interactions on the canvas — those MUST go on Aegis's Design Canvas via design_create and design_update (which already support interactive Play mode via AegisBoard logic/props/data-aegis-goto). Use design_project_create ONLY when the user explicitly asks for a standalone multi-file HTML/JSX web app folder on disk rather than the Design Canvas, or when continuing an existing design project shown in <design_context>. Ask first: for a new or open-ended request, ask your clarifying questions BEFORE calling this, end your turn, and build from the answers. Returns the folder and, the first time, the design instructions to follow.",
       readOnly: false,
       shape: {
         title: z.string().describe('Short name of the project, e.g. "Reader App". It names the folder.'),
@@ -109,7 +114,7 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
         const { document } = await saveProjectVersion(sessionId, doc.id, { author: host.author(sessionId), request: host.request(sessionId) });
         const url = await pageUrl(document, path);
         showInDesignView(sessionId, doc.id, path);
-        return { guide: `Showing ${JSON.stringify(path)} in the Design view (version ${document.revision}, served at ${url}).` };
+        return { guide: `Showing ${JSON.stringify(path)} in the Design view (documentId ${doc.id}, version ${document.revision}, served at ${url}).` };
       },
     },
     {
@@ -143,7 +148,8 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
           };
         const key = `${sessionId}\u0000${path}`;
         reviews.get(key)?.abort();
-        if (!a.skip_review) {
+        const allowBackgroundReview = canFollowUp(sessionId);
+        if (!a.skip_review && allowBackgroundReview) {
           const controller = new AbortController();
           reviews.set(key, controller);
           const request = host.request(sessionId)?.prompt ?? "";
@@ -160,8 +166,10 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
         }
         return {
           guide: [
-            `${JSON.stringify(path)} loads cleanly and is open for the user (version ${document.revision}).`,
-            a.skip_review ? "Review skipped." : "A background review started; if it finds problems they arrive as a message. Don't wait for it: write your short summary now and end your turn.",
+            `${JSON.stringify(path)} loads cleanly and is open for the user (documentId ${doc.id}, version ${document.revision}).`,
+            a.skip_review || !allowBackgroundReview
+              ? "Review skipped."
+              : "A background review started; if it finds problems they arrive as a message. Don't wait for it: write your short summary now and end your turn.",
             ...(warnings.length ? ["Measured (fix what visibly matters):", ...warnings.map((w) => `- ${w}`)] : []),
           ].join("\n"),
         };
@@ -169,7 +177,7 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
     },
     {
       name: DESIGN_SKILL_TOOL,
-      description: `Read a design skill: the recipe for one kind of design work. Read the matching one before you start. Skills: ${designSkillNamesSafe().join(", ")}.`,
+      description: `For folder-based design_project_create projects ONLY (for Aegis Design Canvas boards use design_guide instead): read a design project skill. Skills: ${designSkillNamesSafe().join(", ")}.`,
       readOnly: true,
       shape: { name: z.string().describe('The skill, e.g. "hi-fi-design".') },
       jsonSchema: object({ name: string }, ["name"]),
@@ -181,7 +189,7 @@ export function projectToolSpecs(host: ProjectToolHost): ProjectToolSpec[] {
     },
     {
       name: DESIGN_STARTER_COPY_TOOL,
-      description: `Copy a starter component into the design project instead of hand-drawing it: device frames, window chrome, a pannable canvas for comparing options. Returns its path and usage notes. Kinds: ${starterKinds().join(", ") || "(none in this build)"}.`,
+      description: `For folder-based design_project_create projects ONLY (for Aegis Design Canvas boards use design_starter instead): copy a JSX starter file into an open design project folder. Kinds: ${starterKinds().join(", ") || "(none in this build)"}.`,
       readOnly: false,
       shape: {
         kind: z.string().describe('The starter, e.g. "design_canvas.jsx".'),

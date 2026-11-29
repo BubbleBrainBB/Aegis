@@ -27,6 +27,10 @@ export function designRunStatus(messages: StreamMessage[]): string | null {
     const blocks = blocksOf(message);
     for (let j = blocks.length - 1; j >= 0; j--) {
       const block = blocks[j];
+      if (block.type === "tool_result" && block.tool_use_id) {
+        answered.add(block.tool_use_id);
+        continue;
+      }
       if (block.type !== "tool_use" || !block.id || answered.has(block.id)) continue;
       if (!designToolNameOf(block.name)) return null;
       const display = designToolDisplay(block.name!, block.input, "pending");

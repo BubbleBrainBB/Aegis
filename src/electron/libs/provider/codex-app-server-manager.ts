@@ -311,8 +311,8 @@ const CONFIG_READ_TIMEOUT_MS = envTimeout('AEGIS_CODEX_CONFIG_READ_TIMEOUT_MS', 
  */
 const CODEX_DESIGN_CANVAS_INSTRUCTIONS =
   'Aegis provides a design canvas and design projects through its aegis-sessions tools (design_guide, design_create, design_update, design_project_create and the other design_* tools). ' +
-  'When the user asks for a design, mockup, wireframe, UI screen or 设计稿, first ask your clarifying questions when the request is new or open-ended, then draw it on the Aegis canvas, starting with design_guide (design_create, design_update). ' +
-  'Only when the user explicitly asks for an interactive or clickable prototype, a working app or HTML files, make a design project with design_project_create and follow the instructions it returns. ' +
+  'When the user asks for a design, mockup, wireframe, UI screen, multi-screen app flow, interactive screen flow or 设计稿 / 画布, first ask your clarifying questions when the request is new or open-ended, then draw it on the Aegis canvas, starting with design_guide (design_create, design_update; use topic "components" for clickable Play interactions). ' +
+  'Only when the user explicitly asks to write standalone .html/.jsx files in a folder on disk instead of the Design Canvas, make a design project with design_project_create and follow the instructions it returns. ' +
   'These tools may be left out of the tool description; they are still on the `tools` object, so find them by filtering ALL_TOOLS for names containing "design_". ' +
   'Use imagegen / image_gen only when the user explicitly wants a generated bitmap image such as a photo, illustration or texture, not for UI design.';
 

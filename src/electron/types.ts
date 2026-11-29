@@ -166,6 +166,7 @@ export interface RunnerOptions {
   minimaxThinkingEffort?: string;
   antigravityPermissionMode?: import('../shared/types').AntigravityPermissionMode;
   antigravityThoughtLevel?: string;
+  embeddedResources?: import('./libs/provider/types').ProviderEmbeddedResource[];
   /** Set when the session is a member of an app-level workflow (plan §6.3). */
   workflowPolicy?: import('../shared/workflow').WorkflowSessionPolicy;
   codexSkills?: import('../shared/types').ProviderInputReference[];

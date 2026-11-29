@@ -21,29 +21,29 @@
  *   Its label sits above it. Drag the label to reorder within its section. The expand button (or a
  *   double-click on the label) focuses one artboard full screen; ← → move between artboards, Esc closes.
  * - Optional props: DCArtboard background (default white), note (a one-line caption beside the label);
- *   DCSection id (keeps its artboard order when the title changes); DesignCanvas background (default a warm grey).
+ *   DCSection id (keeps its artboard order when the title changes). Outer canvas color follows Aegis's theme automatically.
  */
 (() => {
   const { useState, useRef, useEffect, useCallback, useMemo, createContext, useContext, Children } = React;
 
   const designCanvasCss = `
-.dc-root{position:fixed;inset:0;overflow:hidden;background:var(--dc-bg,#ecebe8);font:12px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:#1d1d1f;touch-action:none;user-select:none;-webkit-user-select:none}
+.dc-root{position:fixed;inset:0;overflow:hidden;background:var(--aegis-canvas-bg,#ededeb);font:12px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;color:#1d1d1f;touch-action:none;user-select:none;-webkit-user-select:none}
 .dc-root.is-panning,.dc-root.is-space{cursor:grab}.dc-root.is-panning{cursor:grabbing}
-.dc-dots{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(circle,rgba(0,0,0,.09) 1px,transparent 1.2px)}
+.dc-dots{display:none;pointer-events:none}
 .dc-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
-.dc-title{font-size:28px;font-weight:650;letter-spacing:-.01em;margin:0 0 56px}
+.dc-title{font-size:28px;font-weight:650;letter-spacing:-.01em;margin:0 0 56px;color:var(--aegis-canvas-text,#1d1d1f)}
 .dc-section{margin-bottom:120px}
 .dc-section-head{margin:0 0 28px}
-.dc-section-head h2{margin:0;font-size:20px;font-weight:600;letter-spacing:-.005em}
-.dc-section-head p{margin:4px 0 0;font-size:14px;color:#6e6e73}
+.dc-section-head h2{margin:0;font-size:20px;font-weight:600;letter-spacing:-.005em;color:var(--aegis-canvas-text,#1d1d1f)}
+.dc-section-head p{margin:4px 0 0;font-size:14px;color:var(--aegis-canvas-muted,#6e6e73)}
 .dc-row{display:flex;gap:80px;align-items:flex-start}
 .dc-board{position:relative;flex:none}
 .dc-board.is-dragging{opacity:.35}
-.dc-label{display:flex;align-items:center;gap:6px;height:24px;margin-bottom:10px;font-size:13px;font-weight:500;color:#3a3a3c;cursor:grab;white-space:nowrap}
-.dc-label small{font-weight:400;color:#8e8e93;overflow:hidden;text-overflow:ellipsis}
-.dc-expand{margin-left:auto;display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:#8e8e93;cursor:pointer;opacity:0;transition:opacity .12s}
-.dc-board:hover .dc-expand,.dc-expand:focus-visible{opacity:1}.dc-expand:hover{background:rgba(0,0,0,.06);color:#1d1d1f}
-.dc-frame{position:relative;overflow:hidden;border-radius:4px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.07),0 1px 3px rgba(0,0,0,.06),0 10px 30px rgba(0,0,0,.06);user-select:text;-webkit-user-select:text}
+.dc-label{display:flex;align-items:center;gap:6px;height:24px;margin-bottom:10px;font-size:13px;font-weight:500;color:var(--aegis-canvas-secondary,#3a3a3c);cursor:grab;white-space:nowrap}
+.dc-label small{font-weight:400;color:var(--aegis-canvas-muted,#8e8e93);overflow:hidden;text-overflow:ellipsis}
+.dc-expand{margin-left:auto;display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--aegis-canvas-muted,#8e8e93);cursor:pointer;opacity:0;transition:opacity .12s}
+.dc-board:hover .dc-expand,.dc-expand:focus-visible{opacity:1}.dc-expand:hover{background:rgba(128,128,128,.14);color:var(--aegis-canvas-text,#1d1d1f)}
+.dc-frame{position:relative;overflow:hidden;border-radius:4px;background:#fff;color:#1d1d1f;box-shadow:0 0 0 1px rgba(0,0,0,.07),0 1px 3px rgba(0,0,0,.06),0 10px 30px rgba(0,0,0,.06);user-select:text;-webkit-user-select:text}
 .dc-board.drop-before::before,.dc-board.drop-after::after{content:"";position:absolute;top:34px;bottom:0;width:3px;border-radius:2px;background:#0a84ff}
 .dc-board.drop-before::before{left:-41.5px}.dc-board.drop-after::after{right:-41.5px}
 .dc-controls{position:fixed;right:14px;bottom:14px;display:flex;align-items:center;gap:2px;padding:3px;border-radius:10px;background:rgba(255,255,255,.86);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 0 0 1px rgba(0,0,0,.08),0 4px 16px rgba(0,0,0,.08);z-index:10}

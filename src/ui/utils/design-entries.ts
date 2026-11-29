@@ -1,4 +1,11 @@
-import { DESIGN_CREATE_TOOL, DESIGN_UPDATE_TOOL, designToolNameOf } from '../../shared/design-tools';
+import {
+  DESIGN_CREATE_TOOL,
+  DESIGN_PROJECT_CREATE_TOOL,
+  DESIGN_READY_TOOL,
+  DESIGN_SHOW_TOOL,
+  DESIGN_UPDATE_TOOL,
+  designToolNameOf,
+} from '../../shared/design-tools';
 import type { StreamMessage } from '../types';
 import { getMessageContentBlocks, normalizeToolUseBlock } from './message-content';
 import type { ToolResultBlock } from './workstream';
@@ -32,6 +39,12 @@ function designIdOfCall(toolName: string, input: unknown, resultContent: unknown
   if (tool === DESIGN_CREATE_TOOL) {
     const id = resultJson(resultContent)?.id;
     return typeof id === 'string' && id ? id : null;
+  }
+  if (tool === DESIGN_PROJECT_CREATE_TOOL || tool === DESIGN_SHOW_TOOL || tool === DESIGN_READY_TOOL) {
+    const fromInput = (input as { documentId?: unknown } | undefined)?.documentId;
+    if (typeof fromInput === 'string' && fromInput) return fromInput;
+    const match = /\bdocumentId\s+(des_[\w-]+)/.exec(resultText(resultContent));
+    return match ? match[1] : null;
   }
   return null;
 }

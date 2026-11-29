@@ -16,7 +16,7 @@ import {
 } from './widget-tool';
 import { DESIGN_TOOL_SPECS, designMcpContent, designToolAnnotations, runDesignTool } from '../design/tools';
 import { findToolCallerSessionId } from './tool-caller-attribution';
-import { designToolNameOf, type DesignToolName } from '../../shared/design-tools';
+import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf, type DesignToolName } from '../../shared/design-tools';
 import { REPORT_STATUS_TOOL } from '../../shared/turn-report';
 import { reportClaudeStatus, reportStatus, reportStatusDescription, reportStatusSchema, type ReportStatusArgs } from './turn-report-tool';
 
@@ -62,6 +62,7 @@ export function buildSessionMcpServer(options: {
   only?: ReadonlySet<string>;
   callerSessionId?: string;
   resolveFromMeta?: SessionMetaResolver;
+  compact?: boolean;
 } = {}) {
   // Electron compiles to CJS; node10 resolution cannot resolve the SDK export map.
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
@@ -124,10 +125,13 @@ export function buildSessionMcpServer(options: {
       return startSessionTool(sessionId, args, context);
     });
   }
+  const canvasTools = new Set<string>(DESIGN_CANVAS_TOOL_NAMES);
   for (const spec of DESIGN_TOOL_SPECS) {
     if (!offers(spec.name)) continue;
     server.registerTool(spec.name, {
-      description: spec.description, inputSchema: spec.shape, annotations: designToolAnnotations(spec.readOnly),
+      description: options.compact ? (spec.compactDescription ?? spec.description) : spec.description,
+      inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
+      annotations: designToolAnnotations(spec.readOnly, canvasTools.has(spec.name)),
     }, async (args: Record<string, unknown>, context?: { signal?: AbortSignal; _meta?: Record<string, unknown>; requestId?: string | number }) => {
       const sessionId = await designCaller(spec.name, args, context, options);
       if (!sessionId) {
@@ -202,7 +206,7 @@ export async function createSessionSdkMcpServer(
           // The SDK types handlers per literal schema; these share one shape type.
           (async (args: Record<string, unknown>, extra: { signal?: AbortSignal } | undefined) =>
             designMcpContent(await runDesignTool(spec.name, options.callerSessionId!, args, { signal: extra?.signal }))) as never,
-          { annotations: designToolAnnotations(spec.readOnly), alwaysLoad: true }))
+          { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name)), alwaysLoad: true }))
         : []),
     ],
   });

@@ -78,6 +78,15 @@ function send(res: ServerResponse, status: number, body: string, type = "text/pl
   res.end(body);
 }
 
+function currentHostScript(): string {
+  try {
+    delete require.cache[require.resolve("./host-script")];
+    const fresh = require("./host-script") as { DESIGN_HOST_SCRIPT?: string };
+    if (typeof fresh.DESIGN_HOST_SCRIPT === "string") return fresh.DESIGN_HOST_SCRIPT;
+  } catch {}
+  return DESIGN_HOST_SCRIPT;
+}
+
 async function handle(running: Running, req: IncomingMessage, res: ServerResponse) {
   if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed");
   let pathname: string;
@@ -92,7 +101,7 @@ async function handle(running: Running, req: IncomingMessage, res: ServerRespons
 
   if (rest === "__aegis/host.js") {
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
-    return res.end(req.method === "HEAD" ? undefined : DESIGN_HOST_SCRIPT);
+    return res.end(req.method === "HEAD" ? undefined : currentHostScript());
   }
   if (rest.startsWith("__aegis/lib/")) {
     const lib = libraries.find((l) => l.file === rest.slice("__aegis/lib/".length));

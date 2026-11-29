@@ -204,6 +204,7 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
       minimaxThinkingEffort: options.minimaxThinkingEffort,
       antigravityPermissionMode: options.antigravityPermissionMode,
       antigravityThoughtLevel: options.antigravityThoughtLevel,
+      embeddedResources: options.embeddedResources,
       opencodePermissionMode: options.opencodePermissionMode,
       qoderPermissionMode: options.qoderPermissionMode,
       bubblePermissionMode: options.bubblePermissionMode,
@@ -346,6 +347,7 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
             minimaxThinkingEffort: sendOptions?.minimaxThinkingEffort ?? options.minimaxThinkingEffort,
             antigravityPermissionMode: sendOptions?.antigravityPermissionMode,
             antigravityThoughtLevel: sendOptions?.antigravityThoughtLevel ?? options.antigravityThoughtLevel,
+            embeddedResources: sendOptions?.embeddedResources,
             opencodePermissionMode:
               sendOptions?.opencodePermissionMode ?? options.opencodePermissionMode,
             qoderPermissionMode: sendOptions?.qoderPermissionMode ?? options.qoderPermissionMode,

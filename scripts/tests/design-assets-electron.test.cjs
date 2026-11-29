@@ -89,7 +89,7 @@ app.whenReady().then(async () => {
     const fitted = prepareDesignImage({ bytes: heavy, mime: 'image/png', name: 'noise' });
     assert.ok(fitted.bytes.length <= 8_000_000, `stored at ${fitted.bytes.length} bytes`);
     assert.deepEqual([fitted.width, fitted.height], [2000, 1500]);
-    repo.addAsset('s1', d.id, fitted);
+    const heavyAsset = repo.addAsset('s1', d.id, fitted);
     fs.writeFileSync(path.join(temp, 'notes.png'), 'not really a png');
     assert.throws(() => prepareDesignImage({ path: path.join(temp, 'notes.png') }), /could not be read as an image/);
     fs.symlinkSync(redFile, path.join(temp, 'link.png'));
@@ -110,6 +110,11 @@ app.whenReady().then(async () => {
     const at = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
     assert.ok(px[at + 2] > 240 && px[at + 1] < 20 && px[at] < 20, `the image renders (got ${px[at + 2]},${px[at + 1]},${px[at]})`);
     assert.ok(!shot.warnings.some((w) => /could not be loaded/.test(w)), shot.warnings.join(' | '));
+    // Multi-megabyte assets (> 2 MB data URL limit) also preview cleanly without ERR_INVALID_URL.
+    d = repo.update('s1', { documentId: d.id, operationId: 'heavy-img', operations: [{ type: 'add', name: 'HeavyPhoto', width: 400, height: 300, html: `<main style="margin:0"><img src="aegis-asset:${heavyAsset.id}" alt="Noise" style="display:block;width:400px;height:300px"></main>` }] });
+    const heavyBoard = d.boards.find((b) => b.name === 'HeavyPhoto');
+    const heavyShot = await previewDesign('s1', d.id, heavyBoard.id, d.revision);
+    assert.ok(!heavyShot.warnings.some((w) => /could not be loaded/.test(w)), heavyShot.warnings.join(' | '));
 
     // Handed off as files; gone with the design.
     const project = path.join(temp, 'project');
