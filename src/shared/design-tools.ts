@@ -21,7 +21,7 @@ export const DESIGN_STARTER_COPY_TOOL = 'design_starter_copy';
 export const DESIGN_VERSIONS_TOOL = 'design_versions';
 export const DESIGN_VERSION_TOOL = 'design_version';
 
-export const DESIGN_TOOL_NAMES = [
+export const DESIGN_CANVAS_TOOL_NAMES = [
   DESIGN_CREATE_TOOL,
   DESIGN_READ_TOOL,
   DESIGN_UPDATE_TOOL,
@@ -35,6 +35,11 @@ export const DESIGN_TOOL_NAMES = [
   DESIGN_VERIFY_TOOL,
   DESIGN_ICONS_TOOL,
   DESIGN_ADD_IMAGE_TOOL,
+] as const;
+export type DesignCanvasToolName = (typeof DESIGN_CANVAS_TOOL_NAMES)[number];
+
+export const DESIGN_TOOL_NAMES = [
+  ...DESIGN_CANVAS_TOOL_NAMES,
   DESIGN_PROJECT_CREATE_TOOL,
   DESIGN_SHOW_TOOL,
   DESIGN_READY_TOOL,
@@ -57,7 +62,7 @@ export function designToolNameOf(name: unknown): DesignToolName | null {
     if (normalized === tool) return tool;
     if (!normalized.endsWith(tool)) continue;
     const prefix = normalized.slice(0, -tool.length);
-    if (/^(?:mcp__)?aegis-[a-z]+(?:__|[_./:])$/.test(prefix)) return tool;
+    if (/^(?:mcp\s*:\s*)?(?:mcp_+)?aegis[-_][a-z]+(?:\s*(?:__|[-_./:])\s*)$/.test(prefix)) return tool;
   }
   return null;
 }

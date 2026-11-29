@@ -36,8 +36,10 @@ export interface DesignToolContext {
 interface DesignToolSpec {
   name: DesignToolName;
   description: string;
+  compactDescription?: string;
   readOnly: boolean;
   shape: z.ZodRawShape;
+  compactShape?: z.ZodRawShape;
   jsonSchema: Record<string, unknown>;
   run(sessionId: string, args: Record<string, any>, context: DesignToolContext): unknown | Promise<unknown>;
 }
@@ -90,6 +92,27 @@ const operation = z
   })
   .strict();
 
+const compactOperation = z.object({
+  type: z.enum(['add', 'content', 'patch', 'logic', 'logic_patch', 'props', 'placement', 'duplicate', 'remove', 'title', 'system', 'canvas']),
+  boardId: z.string().optional(),
+  pageId: z.string().optional(),
+  pages: z.array(z.object({}).passthrough()).optional(),
+  marks: z.array(z.object({}).passthrough()).optional(),
+  expectedRevision: z.number().optional(),
+  name: z.string().optional(),
+  title: z.string().optional(),
+  system: z.string().nullable().optional(),
+  html: z.string().optional(),
+  js: z.string().optional(),
+  props: z.object({}).passthrough().nullable().optional(),
+  find: z.string().optional(),
+  replace: z.string().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+});
+
 const string = { type: 'string' };
 const integer = { type: 'integer', minimum: 0 };
 const object = (properties: Record<string, unknown>, required: string[]) => ({
@@ -99,13 +122,21 @@ const object = (properties: Record<string, unknown>, required: string[]) => ({
 const specs: DesignToolSpec[] = [
   {
     name: DESIGN_CREATE_TOOL,
-    description: `Create a new design on the Aegis design canvas (画布 / 设计稿): HTML boards the user sees in Aegis's Design view and edits by hand. These are the design tools for any design, mockup, screen or 设计稿 the user asks for. Only when the user explicitly asks for an interactive or clickable prototype, a working app, or HTML files, use design_project_create (a live project of files) instead. This chat is interactive, even when permissions are bypassed: questions you ask with your question tool (such as AskUserQuestion) reach the user as a card they answer. Ask first: for a new or open-ended request, ask one focused round of clarifying questions (purpose and audience, visual direction, fidelity, how many variations) with your question tool when you have one, end your turn, and build from the answers; skip only when the request already settles them or it is a small change. Other canvas or design-file tools are not Aegis's. If the user names an existing design (call design_read to list this project's designs), work in it with design_update instead. Create one only when there is no fitting design, or the user explicitly asks for a separate design or an unrelated subject; otherwise continue in the open design with design_update (add a board for a new page or screen, edit a board for changes). When this conversation already works on designs this fails unless separate is true. ${rules}`,
+    description: `Create a new design on the Aegis design canvas (画布 / 设计稿): HTML boards the user sees in Aegis's Design view and edits by hand. These are the primary design tools for ANY UI design, app screen, multi-screen flow, mockup, wireframe, option sheet, slide deck, interactive screen flow (boards support clickable Play interactions via logic/props/data-aegis-on-click/data-aegis-goto — see design_guide topic components) or 设计稿 the user asks for. Whenever the user asks to design screens, apps, UI or draw on the canvas / 画布 (including with clickable interactions), ALWAYS use design_create and design_update — do NOT use design_project_create unless the user explicitly asks to write standalone .html/.jsx files into a folder on disk instead of using the Design Canvas. This chat is interactive, even when permissions are bypassed: questions you ask with your question tool (such as AskUserQuestion) reach the user as a card they answer. Ask first: for a new or open-ended request, ask one focused round of clarifying questions (purpose and audience, visual direction, fidelity, how many variations) with your question tool when you have one, end your turn, and build from the answers; skip only when the request already settles them or it is a small change. Other canvas or design-file tools are not Aegis's. If the user names an existing design (call design_read to list this project's designs), work in it with design_update instead. Create one only when there is no fitting design, or the user explicitly asks for a separate design or an unrelated subject; otherwise continue in the open design with design_update (add a board for a new page or screen, edit a board for changes). When this conversation already works on designs this fails unless separate is true. ${rules}`,
+    compactDescription:
+      'Create a new UI, app screen, multi-screen flow, wireframe, option sheet, slide deck, or interactive prototype on the Aegis Design Canvas (画布 / 设计稿). Always draw UI/canvas designs with design_create and design_update rather than writing standalone .html/.jsx files on disk. For open-ended requests, ask one focused round of clarifying questions first with your question tool, end your turn, and build from the answers. Call design_read first to check existing designs (continue open ones with design_update; pass separate: true only when asked for a separate design), and call design_guide before adding your first board.',
     readOnly: false,
     shape: {
       title: z.string().describe('Short name of the design, e.g. "Atlas website".'),
       brief: z.string().optional().describe('One or two sentences on what the design is for.'),
       operationId: z.string().describe('A new unique id for this write; reuse it only to retry the same call.'),
       separate: z.boolean().optional().describe('Required when this conversation already has designs and the user asked for a separate one.'),
+    },
+    compactShape: {
+      title: z.string(),
+      brief: z.string().optional(),
+      operationId: z.string(),
+      separate: z.boolean().optional(),
     },
     jsonSchema: object({
       title: string, brief: string, operationId: string,
@@ -134,6 +165,8 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_READ_TOOL,
     description: 'Aegis design canvas (画布 / 设计稿). Without documentId: list the designs in this project — the ones this conversation works on first (member: true), then the project’s other designs, which you may also open and change when the user names one. With documentId: read the design: boards with HTML, contentRevision and placementRevision, pages, and comments. Pass boardId to read one board’s HTML when there are several.',
+    compactDescription:
+      'List or read designs on the Aegis Design Canvas. Omit documentId to list project designs (member: true marks this chat’s designs). Pass documentId (and optional boardId) to read boards, HTML, contentRevision, placementRevision, pages, and comments.',
     readOnly: true,
     shape: { documentId: z.string().optional(), boardId: z.string().optional() },
     jsonSchema: object({ documentId: string, boardId: string }, []),
@@ -152,6 +185,8 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_UPDATE_TOOL,
     description: 'Atomically update a design on the Aegis design canvas; this is how a design continues. Use the open design from <design_context> unless the user names another. Operations: add{name?,html,js?,props?,x?,y?,width?,height?,pageId?}; patch{boardId,expectedRevision,find,replace} replaces one exact unique nonempty HTML substring (use for comments and local changes, preserve node ids and unrelated markup); content{boardId,expectedRevision,html,js?,props?} replaces the entire board (only for broad redesigns); logic{boardId,expectedRevision,js} replaces the board’s logic (empty string removes it); logic_patch{boardId,expectedRevision,find,replace} one exact unique replacement inside the logic; props{boardId,expectedRevision,props} sets the props definition (null removes it). js is the logic source, class Board extends AegisBoard {…}; props maps names to {type,default} with optional $preview values; placement{boardId,expectedRevision,name?,x?,y?,width?,height?,pageId?}; duplicate/remove{boardId,expectedRevision}; title{title,expectedRevision}; system{system,expectedRevision} sets the design system every board loads ("project", a built-in style id, "none", or null for the default); canvas{expectedRevision,pages?,marks?} atomically replaces provided page/annotation arrays (read and preserve existing entries). Use a short descriptive name for each screen (up to 120 characters); omitted or empty names default to Artboard N. Page IDs group boards independently of screen names; missing pageId belongs to the first page. Use pageId from design_context for new boards. Read the current layout before placing boards. Without x/y, a new board goes 80 units beyond the right edge of the current page’s boards and aligns to their smallest y (an empty page starts at 0,0). Visible boards and selected boards in design_context are separate: off-screen boards still exist. patch/content/logic/logic_patch/props/duplicate/remove use the board’s contentRevision, placement its placementRevision, title/system/canvas the document revision. After REVISION_CONFLICT, read, merge and retry.',
+    compactDescription:
+      'Update a design on the Aegis Design Canvas (one call at a time; raw HTML/CSS with literal < and >, preserve data-aegis-node-id, data-aegis-layer-name, and locked layers). Operations: add{name?,html,js?,props?,x?,y?,width?,height?,pageId?}; patch{boardId,expectedRevision,find,replace} (unique substring); content{boardId,expectedRevision,html,js?,props?}; logic{boardId,expectedRevision,js}; logic_patch{boardId,expectedRevision,find,replace}; props{boardId,expectedRevision,props}; placement{boardId,expectedRevision,name?,x?,y?,width?,height?,pageId?}; duplicate/remove{boardId,expectedRevision}; title{title,expectedRevision}; system{system,expectedRevision}; canvas{expectedRevision,pages?,marks?}. Pass contentRevision, placementRevision, or document revision as expectedRevision. Preview each board before adding the next.',
     readOnly: false,
     shape: {
       documentId: z.string(),
@@ -159,6 +194,13 @@ const specs: DesignToolSpec[] = [
       summary: z.string().optional().describe("One-line past-tense summary for version history, e.g. 'Tightened hero headline on Home'."),
       commentId: z.string().optional().describe('Set when this change addresses a design comment.'),
       operations: z.array(operation).min(1).max(64),
+    },
+    compactShape: {
+      documentId: z.string(),
+      operationId: z.string(),
+      summary: z.string().optional(),
+      commentId: z.string().optional(),
+      operations: z.array(compactOperation).min(1),
     },
     jsonSchema: object({
       documentId: string,
@@ -201,14 +243,19 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_PREVIEW_TOOL,
     description: 'Render one saved board and return a screenshot plus checks: text overlapping other text, text cut off by a clipping container, an empty page, content wider or taller than the board, images that did not load, errors from the board logic, and nodes the logic added that are gone once the canvas applies a saved edit. Fix what the warnings and the screenshot show in one pass; warnings are hints, not a pass/fail verdict. Use the current document revision. Does not change the design.',
+    compactDescription:
+      'Render one saved board at the current document revision and return a screenshot plus layout, asset, and logic warnings (overlaps, clipping, overflow, broken images, runtime errors). Inspect and fix issues before moving on.',
     readOnly: true,
     shape: { documentId: z.string(), boardId: z.string(), revision: z.number().int().min(0), slide: z.number().int().min(0).optional().describe("A deck's slide to render (0-based); default the first.") },
+    compactShape: { documentId: z.string(), boardId: z.string(), revision: z.number(), slide: z.number().optional() },
     jsonSchema: object({ documentId: string, boardId: string, revision: integer, slide: { type: 'integer', minimum: 0, description: "A deck's slide to render (0-based); default the first." } }, ['documentId', 'boardId', 'revision']),
     run: (sessionId, a, { signal }) => previewDesign(sessionId, a.documentId, a.boardId, a.revision, signal, undefined, undefined, undefined, a.slide),
   },
   {
     name: DESIGN_COMMENTS_TOOL,
     description: 'Read this design’s comment threads: anchors, board content versions, status and messages. Resolved threads are omitted unless includeResolved is true. Only the user resolves comments.',
+    compactDescription:
+      'Read comment threads on a design (anchors, status, messages). Resolved threads are omitted unless includeResolved is true. Only the user resolves comments.',
     readOnly: true,
     shape: { documentId: z.string(), includeResolved: z.boolean().optional() },
     jsonSchema: object({ documentId: string, includeResolved: { type: 'boolean' } }, ['documentId']),
@@ -220,6 +267,8 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_REPLY_TOOL,
     description: 'Reply in a design comment thread after addressing it, briefly saying what changed. Versions made with this commentId since the request are linked automatically.',
+    compactDescription:
+      'Reply to a design comment thread after addressing it via design_update (pass commentId there to link the version automatically).',
     readOnly: false,
     shape: { documentId: z.string(), commentId: z.string(), text: z.string() },
     jsonSchema: object({ documentId: string, commentId: string, text: string }, ['documentId', 'commentId', 'text']),
@@ -235,6 +284,8 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_GUIDE_TOOL,
     description: DESIGN_GUIDE_DESCRIPTION,
+    compactDescription:
+      'Read Aegis Design Canvas guidance and the active style guide before building boards: treatment, sizes, option sheets, editable HTML structure, interactive Play components, decks, tokens, typography, color, anti-patterns, content, and review.',
     readOnly: true,
     shape: { topics: z.array(z.enum(DESIGN_GUIDE_TOPICS)).optional(), documentId: z.string().optional() },
     jsonSchema: object({
@@ -246,11 +297,18 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_RESOURCES_TOOL,
     description: "The design system a design's boards load (a built-in style or the project's design-system/ folder): its tokens, stylesheet, components with their props, images and fonts, and its templates (representative pages: a built-in style's reference pages, or the project's own). With no arguments, lists them; pass documentId to include the design's own system. Read a component before using it and follow its usage rather than guessing variants; when a template fits the request, read it and build from its structure, sizes and components with the task's real content. Templates come before generic starting points.",
+    compactDescription:
+      'Inspect the design system a design loads (built-in style or design-system/): tokens, stylesheet, components, assets, fonts, and page templates. Omit kind/name to list; pass kind and name to read a component or template before using it.',
     readOnly: true,
     shape: {
       kind: z.enum(['component', 'template']).optional(),
       name: z.string().optional().describe('The component name or template id from the list.'),
       documentId: z.string().optional().describe('The design you are working on, for its design system.'),
+    },
+    compactShape: {
+      kind: z.enum(['component', 'template']).optional(),
+      name: z.string().optional(),
+      documentId: z.string().optional(),
     },
     jsonSchema: object({
       kind: { type: 'string', enum: ['component', 'template'] },
@@ -262,6 +320,8 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_STARTER_TOOL,
     description: DESIGN_STARTER_DESCRIPTION,
+    compactDescription:
+      'Get ready-made device frames and window chrome (ios-phone, android-phone, browser-window, macos-window in light/dark) to paste into a board instead of hand-drawing bezels, status bars, toolbars, or title bars.',
     readOnly: true,
     shape: {
       kind: z.enum(DESIGN_STARTER_KINDS),
@@ -272,6 +332,16 @@ const specs: DesignToolSpec[] = [
       title: z.string().optional().describe('macos-window: the window title.'),
       sidebar: z.number().int().optional().describe('macos-window: sidebar width in px (160–360); omit for none.'),
       fullBleed: z.boolean().optional().describe('Phones: the status bar and home indicator float over the content, for edge-to-edge screens.'),
+    },
+    compactShape: {
+      kind: z.enum(DESIGN_STARTER_KINDS),
+      theme: z.enum(['light', 'dark']).optional(),
+      width: z.number().optional(),
+      height: z.number().optional(),
+      url: z.string().optional(),
+      title: z.string().optional(),
+      sidebar: z.number().optional(),
+      fullBleed: z.boolean().optional(),
     },
     jsonSchema: object({
       kind: { type: 'string', enum: [...DESIGN_STARTER_KINDS] },
@@ -288,8 +358,11 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_SYSTEM_CHECK_TOOL,
     description: "Check the project's design system (design-system/): what every board of its designs loads (styles.css with its tokens and @font-face fonts, components/*.html in the board format with their usage notes, assets/ images) and what is wrong with it: missing files, tokens used but never declared, files outside the folder or remote URLs that never load, component logic that does not compile, invalid props, templates using components the system lacks. Run it after creating or changing design-system/ files, and fix what it reports.",
+    compactDescription:
+      "Validate the project's design-system/ folder (tokens, fonts, components, templates, assets, and logic) after creating or editing design-system files.",
     readOnly: true,
     shape: { documentId: z.string().optional().describe('A design in the project, when the conversation works on one.') },
+    compactShape: { documentId: z.string().optional() },
     jsonSchema: object({ documentId: { type: 'string', description: 'A design in the project, when the conversation works on one.' } }, []),
     run(sessionId, a) {
       let root = designProjectRoot(sessionId);
@@ -304,11 +377,18 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_VERIFY_TOOL,
     description: "Verify a design before you hand it over: renders the boards (all, or boardIds; up to 6), runs the automatic checks, and when they pass a separate reviewer looks at the screenshots against the request. Returns done or needs work with concrete problems per board. Call it once your boards for the request are drawn and previewed; fix what it reports, preview, and verify again (at most twice), then tell the user what you made. It never changes the design.",
+    compactDescription:
+      'Verify up to 6 boards before finishing: runs layout/runtime checks and visual review against the request. Call once all boards are built and previewed, fix reported issues, and link boards as [Board name](aegis://designs/<documentId>/<boardId>).',
     readOnly: true,
     shape: {
       documentId: z.string(),
       boardIds: z.array(z.string()).max(6).optional().describe('The boards to verify; default all of the design (up to 6).'),
       review: z.boolean().optional().describe('false skips the visual review (automatic checks only).'),
+    },
+    compactShape: {
+      documentId: z.string(),
+      boardIds: z.array(z.string()).optional(),
+      review: z.boolean().optional(),
     },
     jsonSchema: object({
       documentId: string,
@@ -323,8 +403,11 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_ICONS_TOOL,
     description: `Search the canvas's icon library (Tabler Icons, ~5000 consistent 24px line icons, many with a filled style) by name or meaning ("search", "arrow right", "settings", "cart"). Use one with <aegis-icon name="NAME" size="20"> anywhere in a board (optional stroke-width="1.5", variant="filled", class, style, aria-label); it is saved as inline SVG drawn in currentColor, so color it with CSS color. Prefer these over hand-drawn SVG icons, and keep one size and stroke width per context.`,
+    compactDescription:
+      'Search ~5000 Tabler icons by keyword and place matches as <aegis-icon name="NAME" size="20"> (optional stroke-width, variant="filled", style). Prefer over hand-drawn SVG icons.',
     readOnly: true,
     shape: { query: z.string().describe('What the icon shows, e.g. "calendar", "arrow left", "notification".'), limit: z.number().int().min(1).max(80).optional() },
+    compactShape: { query: z.string(), limit: z.number().optional() },
     jsonSchema: object({ query: { type: 'string', description: 'What the icon shows, e.g. "calendar", "arrow left", "notification".' }, limit: { type: 'integer', minimum: 1, maximum: 80 } }, ['query']),
     run(_sessionId, a) {
       const hits = searchDesignIcons(a.query, a.limit ?? 30);
@@ -338,12 +421,20 @@ const specs: DesignToolSpec[] = [
   {
     name: DESIGN_ADD_IMAGE_TOOL,
     description: "Add an image to a design so its boards can show it: a photo, an illustration or a logo you generated or found as a file (absolute path), or a base64 data URL. Large images are scaled to 2400 px. Returns its reference, aegis-asset:img_…; use it as <img src=\"aegis-asset:img_…\" alt=\"…\"> or in CSS url(aegis-asset:img_…). Remote URLs never load on the canvas, so download or generate the image first, then add it here.",
+    compactDescription:
+      'Register a local image file (.png/.jpg/.webp/.gif/.svg absolute path) or base64 data URL on a design and return its aegis-asset:img_… reference for <img> or CSS url(). Remote URLs never load on the canvas.',
     readOnly: false,
     shape: {
       documentId: z.string(),
       path: z.string().optional().describe('Absolute path of a .png, .jpg, .webp, .gif or .svg file.'),
       dataUrl: z.string().optional().describe('A base64 data:image/… URL, when there is no file.'),
       name: z.string().optional().describe('A short name for the image, e.g. "hero photo".'),
+    },
+    compactShape: {
+      documentId: z.string(),
+      path: z.string().optional(),
+      dataUrl: z.string().optional(),
+      name: z.string().optional(),
     },
     jsonSchema: object({
       documentId: string,
@@ -361,7 +452,7 @@ const specs: DesignToolSpec[] = [
   ...projectToolSpecs({ author: agentAuthor, request: (sessionId) => promptSource(sessionId) }),
 ];
 
-export const DESIGN_TOOL_SPECS: readonly Pick<DesignToolSpec, 'name' | 'description' | 'readOnly' | 'shape' | 'jsonSchema'>[] = specs;
+export const DESIGN_TOOL_SPECS: readonly Pick<DesignToolSpec, 'name' | 'description' | 'compactDescription' | 'readOnly' | 'shape' | 'compactShape' | 'jsonSchema'>[] = specs;
 
 /** Run one design tool for a session. Never throws: failures come back as isError text. */
 export async function runDesignTool(
@@ -403,8 +494,12 @@ export function designMcpContent(result: DesignToolResult) {
   };
 }
 
-export const designToolAnnotations = (readOnly: boolean) => ({
-  readOnlyHint: readOnly, destructiveHint: false, openWorldHint: false,
+export const designToolAnnotations = (readOnly: boolean, inAppCanvasOnly = false) => ({
+  // Like show_widget and report_status, in-app Design Canvas tools only update
+  // Aegis's own versioned canvas store and never touch files in the workspace,
+  // so ACP planning phases / read-only workspace gates do not hide design_create
+  // or design_update while leaving design_guide visible.
+  readOnlyHint: readOnly || inAppCanvasOnly, destructiveHint: false, openWorldHint: false,
 });
 
 /** Bubble host tools, bound to one session for one turn. */

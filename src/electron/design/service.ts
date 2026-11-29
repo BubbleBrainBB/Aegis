@@ -107,6 +107,48 @@ export function renderSystemFor(d: Pick<DesignDocument, "id" | "system" | "proje
 // Each capture owns a fresh, nonpersistent Chromium session, with no preload.
 // Serialize captures to bound Chromium/GPU memory even when tools run in parallel.
 let captureTail: Promise<unknown> = Promise.resolve();
+
+/**
+ * Serves `html` once inside an isolated capture session over an in-memory HTTP
+ * handler instead of `loadURL("data:text/html,...")`: Chromium caps `data:`
+ * navigation URLs at 2 MB (`ERR_INVALID_URL`), which breaks `design_preview`,
+ * `design_verify` and PDF export whenever a board carries multi-MB `aegis-asset:` images.
+ */
+function serveHtmlOnceInPartition(
+  isolated: Electron.Session,
+  html: string,
+  extraAllowedUrls: readonly string[] = [],
+): { url: string; unhandle: () => void } {
+  const url = `http://aegis-capture-${randomUUID()}.invalid/`;
+  let served = false;
+  isolated.webRequest.onBeforeRequest((request, done) =>
+    done({
+      cancel:
+        (request.url !== url || served) &&
+        !request.url.startsWith("data:") &&
+        request.url !== "about:blank" &&
+        !extraAllowedUrls.includes(request.url),
+    }),
+  );
+  isolated.protocol.handle("http", (request) => {
+    if (request.url !== url || served) return Response.error();
+    served = true;
+    return new Response(html, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "sandbox allow-scripts",
+      },
+    });
+  });
+  return {
+    url,
+    unhandle: () => {
+      try {
+        isolated.protocol.unhandle("http");
+      } catch {}
+    },
+  };
+}
 /** Fonts, images and two frames: the board as it will look, nothing measured. */
 // Every registered face is loaded explicitly: fonts.ready alone can resolve
 // before layout has asked for a face, and text in a loading face is not painted yet.
@@ -181,12 +223,8 @@ export function previewDesign(
       const partition = `design-capture-${randomUUID()}`;
       const isolated = electronSession.fromPartition(partition);
       isolated.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
-      isolated.webRequest.onBeforeRequest((request, done) =>
-        done({
-          cancel:
-            !request.url.startsWith("data:") && request.url !== "about:blank",
-        }),
-      );
+      const frameHtml = designFrameHtml(b.html, randomUUID(), false, { system, slide });
+      const capturePage = serveHtmlOnceInPartition(isolated, frameHtml);
       const w = new BrowserWindow({
         show: false,
         width: b.width * scale,
@@ -212,7 +250,7 @@ export function previewDesign(
         const hung = new Error("The board's logic did not finish rendering within 5 s; it may loop forever. Fix the logic (or remove it with a logic operation) and preview again.");
         const loaded = await Promise.race([
           // After a timeout the window is destroyed and this rejects; the race is already decided.
-          w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(designFrameHtml(b.html, randomUUID(), false, { system, slide }))}`).then(() => true, (error) => {
+          w.loadURL(capturePage.url).then(() => true, (error) => {
             if (w.isDestroyed()) return false;
             throw error;
           }),
@@ -286,6 +324,7 @@ export function previewDesign(
       } finally {
         clearTimeout(timeout);
         signal?.removeEventListener("abort", stop);
+        capturePage.unhandle();
         stop();
         await isolated.clearStorageData().catch(() => {});
       }
@@ -323,9 +362,7 @@ export function designPdf(
       const partition = `design-pdf-${randomUUID()}`;
       const isolated = electronSession.fromPartition(partition);
       isolated.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
-      isolated.webRequest.onBeforeRequest((request, done) =>
-        done({ cancel: !request.url.startsWith("data:") && request.url !== "about:blank" && request.url !== "about:srcdoc" }),
-      );
+      const capturePage = serveHtmlOnceInPartition(isolated, doc, ["about:srcdoc"]);
       const w = new BrowserWindow({
         show: false,
         width: Math.max(...boards.map((b) => b.width)),
@@ -340,7 +377,7 @@ export function designPdf(
       const timeout = setTimeout(stop, 60_000);
       signal?.addEventListener("abort", stop, { once: true });
       try {
-        await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(doc)}`);
+        await w.loadURL(capturePage.url);
         // Design components render in their own (sandboxed, out-of-process) frames.
         await Promise.all(
           w.webContents.mainFrame.framesInSubtree
@@ -357,6 +394,7 @@ export function designPdf(
       } finally {
         clearTimeout(timeout);
         signal?.removeEventListener("abort", stop);
+        capturePage.unhandle();
         stop();
         await isolated.clearStorageData().catch(() => {});
       }

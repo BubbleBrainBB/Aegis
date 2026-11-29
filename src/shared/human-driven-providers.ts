@@ -49,7 +49,7 @@ export function humanDrivenOnlyRefusal(
 
 /** Shown wherever a person sets Antigravity up or picks it. */
 export const ANTIGRAVITY_USAGE_NOTES: readonly string[] = [
-  'Aegis starts the unmodified `agy acp` in your project folder and talks ACP to it. You type every message; Aegis adds nothing to it.',
+  'Aegis starts the unmodified `agy acp` in your project folder, offers it Aegis’s design canvas tools over ACP, and talks ACP to it. You type every message; Aegis never rewrites your prompt.',
   'Workflows, automations, sub-tasks, Ask Aegis, Feishu and remote devices cannot send to an Antigravity task. With a personal Google sign-in, Google does not allow another agent or a schedule to drive agy.',
   'Sign-in is agy’s own (`agy acp --login`). Your Google credentials stay in agy’s storage; Aegis never reads, copies or stores them.',
   'Aegis reads nothing of agy’s but the ACP connection of the task you are in: no transcripts, no local state.',

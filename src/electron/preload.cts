@@ -1134,6 +1134,11 @@ contextBridge.exposeInMainWorld('electron', {
     },
     projectPage: (input?: unknown) => ipcRenderer.invoke('design:projectPage', input),
     projectFiles: (input?: unknown) => ipcRenderer.invoke('design:projectFiles', input),
+    projectReadFile: (input?: unknown) => ipcRenderer.invoke('design:projectReadFile', input),
+    projectWriteFile: (input?: unknown) => ipcRenderer.invoke('design:projectWriteFile', input),
+    projectApplyStyleOverride: (input?: unknown) => ipcRenderer.invoke('design:projectApplyStyleOverride', input),
+    projectApplyTweaks: (input?: unknown) => ipcRenderer.invoke('design:projectApplyTweaks', input),
+    projectApplyTextEdit: (input?: unknown) => ipcRenderer.invoke('design:projectApplyTextEdit', input),
     revealProject: (input?: unknown) => ipcRenderer.invoke('design:revealProject', input),
     projectCover: (input?: unknown) => ipcRenderer.invoke('design:projectCover', input),
     onShow: (callback: (event: unknown) => void) => {

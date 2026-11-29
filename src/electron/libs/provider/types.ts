@@ -76,6 +76,13 @@ export interface ProviderAdapterCapabilities {
 
 // ── Session Lifecycle Input ────────────────────────────────────────────────
 
+/** Factual UI state attached as an ACP `embeddedContext` resource block. */
+export interface ProviderEmbeddedResource {
+  uri: string;
+  mimeType?: string;
+  text: string;
+}
+
 export interface ProviderSessionStartInput {
   codexGoal?: import('../../../shared/session-goal').GoalAction;
   provider: ProviderKind;
@@ -83,6 +90,7 @@ export interface ProviderSessionStartInput {
   cwd: string;
   prompt: string;
   attachments?: Attachment[];
+  embeddedResources?: ProviderEmbeddedResource[];
   model?: string;
   resumeSessionId?: string;
   /**
@@ -153,6 +161,7 @@ export interface ProviderSendTurnInput {
   minimaxThinkingEffort?: string;
   antigravityPermissionMode?: AntigravityPermissionMode;
   antigravityThoughtLevel?: string;
+  embeddedResources?: ProviderEmbeddedResource[];
   opencodePermissionMode?: OpenCodePermissionMode;
   qoderPermissionMode?: QoderPermissionMode;
   bubblePermissionMode?: BubblePermissionMode;

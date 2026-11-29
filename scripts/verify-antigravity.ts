@@ -59,12 +59,63 @@ async function checkRules(): Promise<void> {
     'the only other invocations are --version and acp --help'
   );
 
-  // 2. Nothing of Aegis's is attached to the session, and no client
-  //    capability is claimed that agy would then route through Aegis.
-  assert.equal(count(adapter, /mcpServers: \[\]/g), 3, 'session/new, session/resume and session/load attach no MCP servers');
-  assert.equal(count(adapter, /mcpServers: (?!\[\]|false,)/g), 0, 'and none anywhere else (the capability itself is false)');
-  assert.match(adapter, /clientCapabilities: \{\},/, 'no fs or terminal capability');
-  assert.doesNotMatch(adapter, /getSessionReaderHttpConfig|createBrowserUseSessionMcpDescriptor|createGrokAcpHttpMcpServer/, 'no Aegis MCP tools');
+  // 2. Only Aegis's native design canvas tools (`aegis-design`, narrowed strictly
+  //    to DESIGN_CANVAS_TOOL_NAMES) are attached to a user session over standard
+  //    ACP stdio; the catalog probe attaches none, and no design_project_*,
+  //    orchestration, browser or computer-use MCP servers are ever attached.
+  assert.equal(count(cli, /mcpServers: \[\]/g), 1, 'the catalog probe attaches no MCP servers');
+  assert.equal(count(adapter, /mcpServers: (?!false,)/g), 0, 'the adapter passes its single design mcpServers variable');
+  assert.equal(count(adapter, /createAcpDesignStdioMcpServer\(threadId\)/g), 1, 'sessions attach only the design stdio MCP server');
+  assert.match(adapter, /clientCapabilities: \{ elicitation: \{ form: \{\} \} \},/, 'form elicitation only; no fs or terminal capability');
+  assert.doesNotMatch(adapter, /readTextFile|writeTextFile|terminal:\s*true/, 'no fs or terminal capability');
+  assert.doesNotMatch(adapter, /getSessionReaderHttpConfig|createBrowserUseSessionMcpDescriptor|createGrokAcpHttpMcpServer|createComputerUseAcpEntry/, 'no orchestration, browser-use or computer-use MCP tools');
+  {
+    const { ACP_DESIGN_MCP_SERVER_NAME, ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } = await import('../src/electron/libs/acp-design-mcp');
+    const { DESIGN_CANVAS_TOOL_NAMES } = await import('../src/shared/design-tools');
+    const { buildSessionMcpServer } = await import('../src/electron/libs/session-mcp');
+    const { disposeSessionHttpServer } = await import('../src/electron/libs/session-http-server');
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    assert.equal(ACP_DESIGN_MCP_SERVER_NAME, 'aegis-design');
+    assert.deepEqual([...ACP_DESIGN_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'only native design canvas tools are in the allowlist');
+    const server = buildSessionMcpServer({ only: ACP_DESIGN_MCP_TOOLS, callerSessionId: 'verify-antigravity', compact: true }) as unknown as {
+      connect(transport: unknown): Promise<void>;
+      _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }>;
+    };
+    const registered = Object.keys(server._registeredTools).sort();
+    assert.deepEqual(registered, [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'the narrowed MCP server registers native design canvas tools and nothing else');
+    for (const toolName of registered) {
+      assert.equal(server._registeredTools[toolName]?.annotations?.readOnlyHint, true, `${toolName} touches only Aegis's in-app canvas store`);
+    }
+    for (const forbidden of ['start_workflow', 'start_session', 'propose_follow_up', 'withdraw_follow_up', 'read_session', 'report_status', 'show_widget', 'design_project_create', 'design_skill', 'design_starter_copy']) {
+      assert.equal(registered.includes(forbidden), false, `${forbidden} is never offered to Antigravity`);
+    }
+    const mcpClient = new Client({ name: 'verify-antigravity', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
+    const { tools: listedTools } = await mcpClient.listTools();
+    let totalToolJsonBytes = 0;
+    for (const tool of listedTools) {
+      const serialized = JSON.stringify(tool);
+      totalToolJsonBytes += serialized.length;
+      assert.ok(serialized.length <= 2400, `${tool.name} stays compact (${serialized.length}B) so agy never evicts it first under its 20k customization cap`);
+    }
+    assert.ok(totalToolJsonBytes <= 11000, `all 13 aegis-design tools stay compact (${totalToolJsonBytes}B total)`);
+    assert.ok(
+      (listedTools.find((t) => t.name === 'design_create')?.description?.length ?? 9999) <= 900,
+      'design_create description stays compact while retaining canvas-first and question-first guidance',
+    );
+    await mcpClient.close();
+    const entry = await createAcpDesignStdioMcpServer('verify-antigravity');
+    assert.equal(entry.name, 'aegis-design');
+    assert.match(entry.env.find((v) => v.name === 'AEGIS_DESIGN_MCP_URL')?.value ?? '', /[?&]compact=1\b/, 'ACP design MCP URL enables compact tool schemas');
+    for (const envVar of entry.env) {
+      if (envVar.name === 'AEGIS_DESIGN_MCP_TOKEN' || envVar.name === 'AEGIS_DESIGN_MCP_CALLER') {
+        assert.equal(entry.args.join(' ').includes(envVar.value), false, `${envVar.name} never appears in process argv`);
+      }
+    }
+    disposeSessionHttpServer();
+  }
 
   // 3. Credentials stay with agy: neither module reads agy's files or names
   //    its storage, and the environment is passed through as is.
@@ -81,13 +132,25 @@ async function checkRules(): Promise<void> {
   assert.equal(count(cli, /homedir\(\)/g), 2, 'the CLI module only to find the installed executable');
   assert.doesNotMatch(adapter, /session\/list|authenticate'/, 'no listing of agy\'s sessions, no sign-in on the user\'s behalf');
 
-  // 4. No one-shot entry point: nothing can ask the adapter for a throwaway
-  //    answer (a title, a summary), and the service refuses to fake one.
+  // 4. No one-shot entry point and no autonomous background review loop:
+  //    nothing can ask the adapter for a throwaway answer (a title, a summary,
+  //    a canvas quick edit), the service refuses to fake one, and design_ready
+  //    skips its background review agent for human-driven sessions.
   assert.doesNotMatch(adapter, /runOneShot|discardSession/, 'the adapter has no one-shot');
   assert.match(
     read('src/electron/libs/provider/service.ts'),
     /if \(isHumanDrivenOnlyProvider\(provider\)\) \{\s*throw new Error/,
     'the provider service refuses one-shots for it'
+  );
+  assert.match(
+    read('src/electron/design/project/tools.ts'),
+    /const allowBackgroundReview = canFollowUp\(sessionId\);\s*if \(!a\.skip_review && allowBackgroundReview\)/,
+    'design_ready skips background agent review when follow-ups are disallowed'
+  );
+  assert.match(
+    ipc,
+    /setDesignCanFollowUp\(\(sessionId\) => !isHumanDrivenOnlyProvider\(/,
+    'human-driven sessions disable design_ready background agent follow-ups'
   );
 
   // 5. Default-deny at the two functions every start and every turn go
@@ -114,15 +177,21 @@ async function checkRules(): Promise<void> {
   );
   assert.match(continueBody, /payload\.provider \|\| sessions\.getSession\(payload\.sessionId\)\?\.provider/, 'checked against the agent the turn would run on');
 
-  // 6. The prompt goes out as typed: no title one-shot, no handoff brief, no
-  //    notes of Aegis's appended.
+  // 6. The prompt goes out strictly as typed: no title one-shot, no handoff
+  //    brief, no effectivePrompt rewrite (such as design-comment instructions),
+  //    and no notes of Aegis's appended. UI state travels only as factual JSON
+  //    in ACP embeddedResources.
   assert.match(ipc, /const namedByOneShot = namesItself && !isHumanDrivenOnlyProvider\(chosenProvider\);/);
   assert.match(ipc, /if \(namedByOneShot\) \{\s*nameTaskWithItsAgent\(/);
   assert.equal(count(ipc, /nameTaskWithItsAgent\(/g), 2, 'the one call, and the function itself');
-  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(chosenProvider\) \? effectiveRunnerPrompt/);
-  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(nextProvider\) \? effectiveRunnerPrompt/);
+  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(chosenProvider\) \? sourcePrompt/);
+  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(nextProvider\) \? outgoingPrompt/);
+  assert.doesNotMatch(ipc, /isHumanDrivenOnlyProvider\([^)]+\)\s*\?\s*effectiveRunnerPrompt/, 'effectivePrompt never replaces what the person typed');
   assert.match(ipc, /session\.handoff_pending === 1 && !isHumanDrivenOnlyProvider\(nextProvider\)/);
   assert.match(ipc, /if \(isHumanDrivenOnlyProvider\(targetProvider\)\) \{\s*return \{\s*ok: false as const,/, 'a handoff to it is refused');
+  const focusSource = read('src/electron/design/focus.ts');
+  const embeddedBody = focusSource.slice(focusSource.indexOf('export function designEmbeddedResource('));
+  assert.doesNotMatch(embeddedBody, /takeDesignInstructions|designProjectInstructions/, 'embedded design state carries facts only, never system instructions');
 
   // 7. It is on no list of agents that something other than a person can
   //    start: workflows, delegation, the Feishu and remote bridges (which the

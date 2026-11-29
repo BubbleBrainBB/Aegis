@@ -17,8 +17,18 @@ import { designFrameHtml } from "./html";
 import { getUserProfile } from "../libs/user-profile";
 import type { DesignAPI, DesignAuthor } from "../../shared/design-types";
 import { pageUrl, projectFor, checkedPath } from "./project/service";
-import { listProjectFiles } from "./project/files";
+import { listProjectFiles, readProjectFiles } from "./project/files";
 import { projectCover } from "./project/cover";
+import { captureProjectPage, renderProjectPagePdf } from "./project/capture";
+import {
+  applyProjectStyleOverride,
+  applyProjectTextEdit,
+  applyProjectTweaks,
+  bundleStandaloneProjectHtml,
+  readProjectFileContent,
+  restoreProjectVersionOnDisk,
+  writeProjectFileContent,
+} from "./project/edits";
 
 // The renderer never supplies authorship; profile lookups may spawn git.
 let profile: { at: number; name: Promise<string | undefined> } | undefined;
@@ -63,6 +73,11 @@ export function registerDesignIpc() {
       return { url: await pageUrl(doc, checkedPath(doc, x.path)) };
     },
     projectFiles: (x) => listProjectFiles(projectFor(x.sessionId, x.documentId).folder!),
+    projectReadFile: (x) => readProjectFileContent(x),
+    projectWriteFile: async (x) => writeProjectFileContent(x, await user()),
+    projectApplyStyleOverride: async (x) => applyProjectStyleOverride(x, await user()),
+    projectApplyTweaks: async (x) => applyProjectTweaks(x, await user()),
+    projectApplyTextEdit: async (x) => applyProjectTextEdit(x, await user()),
     projectCover: (x) => projectCover(x.sessionId, x.documentId),
     revealProject: async (x) => {
       shell.showItemInFolder(projectFor(x.sessionId, x.documentId).folder!);
@@ -88,8 +103,19 @@ export function registerDesignIpc() {
       getDesignRepository().update(x.sessionId, x, undefined, await user()),
     history: (x) =>
       Promise.resolve(getDesignRepository().history(x.sessionId, x.documentId)),
-    restore: async (x) =>
-      getDesignRepository().restore(
+    restore: async (x) => {
+      const current = getDesignRepository().read(x.sessionId, x.documentId);
+      if (current.kind === "project") {
+        return restoreProjectVersionOnDisk(
+          x.sessionId,
+          x.documentId,
+          x.revision,
+          x.expectedRevision,
+          await user(),
+          typeof x.summary === "string" ? x.summary.slice(0, 160) : undefined,
+        );
+      }
+      return getDesignRepository().restore(
         x.sessionId,
         x.documentId,
         x.revision,
@@ -102,7 +128,8 @@ export function registerDesignIpc() {
           title: x.title === true,
           canvas: x.canvas === true,
         },
-      ),
+      );
+    },
     comment: async (x) =>
       getDesignRepository().comment(x.sessionId, {
         documentId: x.documentId,
@@ -189,6 +216,56 @@ export function registerDesignIpc() {
         x.documentId,
         x.revision,
       );
+      if (d.kind === "project" && d.folder) {
+        const allFiles = await listProjectFiles(d.folder);
+        const topPages = allFiles.filter((f) => !f.path.includes("/") && /\.html?$/i.test(f.path)).map((f) => f.path);
+        const chosenPage = x.projectPath && allFiles.some((f) => f.path === x.projectPath) ? x.projectPath : topPages[0];
+        let bytes: Uint8Array;
+        let extension: string;
+        let filterName: string;
+        if (x.format === "standalone-html") {
+          if (!chosenPage) throw new Error("This design has no HTML page to export yet.");
+          const bundled = await bundleStandaloneProjectHtml(d.folder, chosenPage);
+          bytes = strToU8(bundled);
+          extension = "html";
+          filterName = "Standalone HTML file";
+        } else if (x.format === "html") {
+          const rawFiles = await readProjectFiles(d.folder);
+          const zipEntries: Record<string, Uint8Array> = {};
+          for (const f of rawFiles) zipEntries[f.path] = new Uint8Array(f.bytes);
+          bytes = zipSync(zipEntries);
+          extension = "zip";
+          filterName = "HTML design bundle";
+        } else if (x.format === "pdf") {
+          if (!chosenPage) throw new Error("This design has no HTML page to export yet.");
+          const url = await pageUrl(d, chosenPage);
+          bytes = new Uint8Array(await renderProjectPagePdf(url));
+          extension = "pdf";
+          filterName = "PDF document";
+        } else if (x.format === "png") {
+          if (!chosenPage) throw new Error("This design has no HTML page to export yet.");
+          const url = await pageUrl(d, chosenPage);
+          const shot = await captureProjectPage(url, { width: 1440, height: 900, fullPage: true, maxDimension: 3200 });
+          bytes = Buffer.from(shot.dataUrl.split(",")[1], "base64");
+          extension = "png";
+          filterName = "PNG image";
+        } else {
+          throw new Error("Unsupported export format for this design.");
+        }
+        const baseTitle = (chosenPage && x.format !== "html" ? chosenPage.replace(/\.html?$/i, "") : d.title)
+          .replace(/[^\p{L}\p{N} _-]/gu, "")
+          .slice(0, 80) || "Design";
+        const options: SaveDialogOptions = {
+          defaultPath: `${baseTitle}.${extension}`,
+          filters: [{ name: filterName, extensions: [extension] }],
+        };
+        const result = owner && !owner.isDestroyed()
+          ? await dialog.showSaveDialog(owner, options)
+          : await dialog.showSaveDialog(options);
+        if (result.canceled || !result.filePath) return { saved: false };
+        await writeFile(result.filePath, bytes);
+        return { saved: true, path: result.filePath };
+      }
       if (x.pageId !== undefined) {
         d = designForPage(d, x.pageId);
         if (x.boardId && !d.boards.some(board => board.id === x.boardId)) throw new Error("Board does not belong to this page.");

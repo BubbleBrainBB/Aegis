@@ -320,6 +320,158 @@ async function prompt(id, params) {
     state.mode = 'plan';
     update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
   }
+  if (/\bASK_QUESTION\b/.test(text)) {
+    const callId = `call_ask_${++callSeq}`;
+    const rawInput = {
+      questions: [
+        {
+          question: '核心产品定位是什么？',
+          options: ['(Recommended) 私人定制播客', '每日 AI 早报'],
+        },
+        {
+          question: '希望呈现哪些界面？',
+          is_multi_select: true,
+          options: ['首页', '正在播放', 'AI 创作台'],
+        },
+      ],
+    };
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: callId,
+      name: 'ask_question',
+      title: 'ask_question',
+      rawInput,
+      status: 'in_progress',
+    });
+    const answer = await ask('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'Please answer the following questions',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          q0: {
+            type: 'string',
+            title: '核心产品定位是什么？',
+            oneOf: [
+              { const: 'opt_0', title: '(Recommended) 私人定制播客' },
+              { const: 'opt_1', title: '每日 AI 早报' },
+              { const: 'other', title: 'Other' },
+            ],
+          },
+          q0_other: { type: 'string', title: 'Other' },
+          q1: {
+            type: 'array',
+            title: '希望呈现哪些界面？',
+            items: {
+              type: 'string',
+              anyOf: [
+                { const: 'home', title: '首页' },
+                { const: 'player', title: '正在播放' },
+                { const: 'studio', title: 'AI 创作台' },
+              ],
+            },
+          },
+          q1_other: { type: 'string', title: 'Other' },
+        },
+      },
+    });
+    log({ elicitation: answer });
+    if (turn.cancelled) return;
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: callId,
+      rawInput,
+      status: answer?.action === 'accept' ? 'completed' : 'failed',
+      rawOutput: { output: JSON.stringify(answer) },
+    });
+    say(`answers: ${JSON.stringify(answer?.content ?? null)}`);
+    finish('end_turn', 20);
+    return;
+  }
+  if (/\bDESIGN_CANVAS\b/.test(text)) {
+    const readCall = {
+      toolCallId: `call_design_read_${++callSeq}`,
+      name: 'mcp_aegis-design_design_read',
+      kind: 'read',
+      title: 'aegis-design: design_read',
+      rawInput: {},
+    };
+    update(sessionId, { sessionUpdate: 'tool_call', ...readCall, status: 'in_progress' });
+    update(sessionId, { sessionUpdate: 'tool_call_update', ...readCall, status: 'pending' });
+    const readPerm = await ask('session/request_permission', {
+      sessionId,
+      toolCall: { sessionUpdate: 'tool_call', ...readCall, status: 'pending' },
+      options: [
+        { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    });
+    log({ permission: readPerm });
+    if (turn.cancelled) return;
+    update(sessionId, { sessionUpdate: 'tool_call_update', ...readCall, status: 'completed', rawOutput: { output: '[]' } });
+
+    const updateId = `call_design_update_${++callSeq}`;
+    const partialArgs = {
+      documentId: 'des_1',
+      operationId: 'op_1',
+      operations: [{ type: 'add', name: 'Card', width: 390, height: 600, html: '<main><h1>Calm' }],
+    };
+    const finalArgs = {
+      documentId: 'des_1',
+      operationId: 'op_1',
+      operations: [{ type: 'add', name: 'Card', width: 390, height: 600, html: '<main><h1>Calm Notes</h1></main>' }],
+    };
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: updateId,
+      name: 'aegis-design:design_update',
+      kind: 'edit',
+      title: 'design_update',
+      rawInput: partialArgs,
+      status: 'in_progress',
+    });
+    await sleep(15);
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: updateId,
+      rawInput: finalArgs,
+      status: 'pending',
+    });
+    const updatePerm = await ask('session/request_permission', {
+      sessionId,
+      toolCall: { sessionUpdate: 'tool_call', toolCallId: updateId, title: 'aegis-design: design_update', rawInput: finalArgs, status: 'pending' },
+      options: [
+        { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    });
+    log({ permission: updatePerm });
+    if (turn.cancelled) return;
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: updateId,
+      rawInput: finalArgs,
+      status: 'completed',
+      rawOutput: { output: JSON.stringify({ id: 'des_1', revision: 2, boards: [{ id: 'brd_1', name: 'Card' }] }) },
+    });
+    say('Drew Card on the canvas.');
+    finish('end_turn', 24);
+    return;
+  }
+  if (/\bFOREIGN_MCP\b/.test(text)) {
+    const allowed = await toolCall(
+      sessionId,
+      { id: `call_foreign_${++callSeq}`, name: 'mcp_figma_design_update', kind: 'other', title: 'figma: design_update', args: { id: 'f1' } },
+      { output: 'ok' }
+    );
+    if (turn.cancelled) return;
+    say(allowed ? 'figma ok' : 'figma denied');
+    finish('end_turn', 12);
+    return;
+  }
   if (/\bWRITE\b/.test(text)) {
     say('Writing the file. ');
     const file = `${process.cwd()}/hello.txt`;

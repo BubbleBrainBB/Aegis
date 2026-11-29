@@ -36,6 +36,7 @@ export type WarmSendOptions = Pick<
   | 'minimaxThinkingEffort'
   | 'antigravityPermissionMode'
   | 'antigravityThoughtLevel'
+  | 'embeddedResources'
   | 'opencodePermissionMode'
   | 'qoderPermissionMode'
   | 'bubblePermissionMode'
@@ -65,6 +66,7 @@ export function buildWarmSendOptions(next: WarmSendOptions): WarmSendOptions {
     minimaxThinkingEffort: next.minimaxThinkingEffort,
     antigravityPermissionMode: next.antigravityPermissionMode,
     antigravityThoughtLevel: next.antigravityThoughtLevel,
+    embeddedResources: next.embeddedResources,
     opencodePermissionMode: next.opencodePermissionMode,
     qoderPermissionMode: next.qoderPermissionMode,
     bubblePermissionMode: next.bubblePermissionMode,

@@ -9,11 +9,17 @@ import { readDesignLayers, type DesignLayer } from '../../src/shared/design-laye
 import { parseDesignLink } from '../../src/shared/design-links';
 import { designBoardLinksOf, remarkDesignBoardLinks } from '../../src/ui/utils/design-board-links';
 import { designChangesInMessages } from '../../src/ui/utils/design-entries';
+import { designRunStatus } from '../../src/ui/components/design/design-draft-status';
 import type { StreamMessage } from '../../src/shared/types';
 
 // Names: bare or namespaced by Aegis's own servers; another server's look-alike is not ours.
 assert.equal(designToolNameOf('design_update'), 'design_update');
 assert.equal(designToolNameOf('mcp__aegis-sessions__design_update'), 'design_update');
+assert.equal(designToolNameOf('mcp__aegis-design__design_update'), 'design_update');
+assert.equal(designToolNameOf('mcp_aegis-design_design_create'), 'design_create');
+assert.equal(designToolNameOf('aegis-design: design_create'), 'design_create');
+assert.equal(designToolNameOf('aegis-design:design_read'), 'design_read');
+assert.equal(designToolNameOf('aegis_design__design_create'), 'design_create');
 assert.equal(designToolNameOf('aegis-sessions_design_read'), 'design_read');
 assert.equal(designToolNameOf('aegis-widgets.design_preview'), 'design_preview');
 assert.equal(designToolNameOf('aegis-sessions/design_guide'), 'design_guide');
@@ -161,5 +167,14 @@ assert.deepEqual(
   designBoardLinksOf(designChangesInMessages(recreated, designResults([['c1', [{ id: 'old', name: 'Home' }]], ['c2', [{ id: 'new', name: 'Home' }]]]))),
   [{ name: 'Home', documentId: 'd', boardId: 'new' }],
 );
+
+// Live dock status: ACP adapters emit tool_result inside assistant messages.
+const acpPending = [call('ag-1', { operations: [{ type: 'add', name: 'Pricing' }] }, 'design_update')];
+assert.equal(designRunStatus(acpPending), 'Drawing Pricing');
+const acpSettled = [
+  ...acpPending,
+  { type: 'assistant', message: { content: [{ type: 'tool_result', tool_use_id: 'ag-1', content: '{}' }] } } as unknown as StreamMessage,
+];
+assert.equal(designRunStatus(acpSettled), null, 'assistant tool_result clears the live design status');
 
 console.log('design-tools: names, attribution matching, trace wording, guide, starter frames and escaped markup passed');

@@ -1326,7 +1326,7 @@ export interface DesignPromptRef {
  */
 export interface DesignSelectionRef {
   documentId: string;
-  /** One board, or several selected together. */
+  /** One board, or several selected together (empty for live project element selections). */
   boardIds: string[];
   /** A layer inside the single selected board. */
   nodeId?: string;
@@ -1334,6 +1334,13 @@ export interface DesignSelectionRef {
   label: string;
   /** The single board's content revision when it was selected. */
   contentRevision?: number;
+  /** Live project selection metadata (<mentioned-element>). */
+  pagePath?: string;
+  selector?: string;
+  components?: string[];
+  screenLabel?: string;
+  tag?: string;
+  text?: string;
 }
 
 export interface SessionContinuePayload {

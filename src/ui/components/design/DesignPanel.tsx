@@ -115,16 +115,19 @@ export function DesignPanel(props: DesignPanelProps) {
   const provider = useAppStore((s) => (props.sessionId ? s.sessions[props.sessionId]?.provider : undefined));
   const agent = PROVIDERS.find((p) => p.id === provider)?.label ?? "Agent";
   const kind = useDesignKind(props.sessionId, props.documentId);
-  // A design project is a live page, not a canvas of boards.
+  // A design project uses the unified Claude-Design Studio view with the same agent context.
   if (kind === "project" && props.sessionId && props.documentId)
     return (
-      <DesignProjectView
-        sessionId={props.sessionId}
-        documentId={props.documentId}
-        chrome={props.chrome}
-        toolbarHost={props.toolbarHost}
-        canvasOverlay={props.canvasOverlay}
-      />
+      <DesignAgentName.Provider value={agent}>
+        <DesignProjectView
+          sessionId={props.sessionId}
+          documentId={props.documentId}
+          hidden={props.hidden}
+          chrome={props.chrome}
+          toolbarHost={props.toolbarHost}
+          canvasOverlay={props.canvasOverlay}
+        />
+      </DesignAgentName.Provider>
     );
   if (props.documentId && kind === undefined) return null;
   return (

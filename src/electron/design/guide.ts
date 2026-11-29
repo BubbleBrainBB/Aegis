@@ -55,6 +55,8 @@ When the user asks how one part of a screen should look or work ("how should the
 - A new round is a new board beside the last; leave earlier rounds as they are. A round built on a pick says so: "Round 2 · Riffs on 1a".`,
   structure: `## Structure that edits well
 People edit these boards by hand: they reorder, resize, change spacing and text.
+- Each board is raw HTML/CSS markup with literal < and > (never HTML-escaped; no executable <script>, embeds or remote URLs — use design_icons, inline SVG, or design_add_image).
+- Editable layers are keyed by data-aegis-node-id and named by data-aegis-layer-name; preserve existing data-aegis-node-id, data-aegis-layer-name, data-aegis-hidden and data-aegis-locked when revising, and avoid changing locked layers unless asked.
 - Use semantic sections (header, nav, main, section, footer) and give meaningful layers a data-aegis-layer-name ("Hero", "Pricing card", "Primary CTA").
 - Lay out sibling groups with flex or grid and gap. Avoid per-element margins between siblings; they collapse and fight the spacing handles.
 - Avoid absolute positioning except for true overlays (badges, floating decorations, sticky bars). Never position a whole layout absolutely.

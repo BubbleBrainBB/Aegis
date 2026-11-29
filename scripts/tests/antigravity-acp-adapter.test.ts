@@ -252,6 +252,8 @@ async function main(): Promise<void> {
     assert.equal(antigravityToolName({ name: 'run_command', kind: 'execute' }), 'Bash');
     assert.equal(antigravityToolName({ name: 'write_file', kind: 'edit' }), 'Write');
     assert.equal(antigravityToolName({ name: 'some_reader', kind: 'read' }), 'Read', 'an unknown tool is named by its ACP kind');
+    assert.equal(antigravityToolName({ name: 'mcp__aegis-design__design_read', kind: 'read' }), 'design_read', 'Aegis design tools keep their canonical name over ACP kind');
+    assert.equal(antigravityToolName({ name: 'aegis-design:design_update', kind: 'edit' }), 'design_update');
     assert.equal(antigravityToolName({ name: 'mystery', kind: 'other' }), 'mystery');
     assert.deepEqual(antigravityToolInput('Bash', { rawInput: { CommandLine: 'ls', toolSummary: 'List' } }), {
       CommandLine: 'ls',
@@ -313,7 +315,10 @@ async function main(): Promise<void> {
     assert.ok(calls.find((call) => call.spawn)?.spawn?.cwd.endsWith('project'), 'agy runs in the project folder');
     const prompt = calls.find((call) => call.method === 'session/prompt');
     assert.deepEqual(prompt?.params?.prompt, [{ type: 'text', text: 'hello' }], 'the prompt goes out as typed');
-    assert.deepEqual(calls.find((call) => call.method === 'session/new')?.params, { cwd, mcpServers: [] }, 'no Aegis tools are attached');
+    const sessionNew = calls.find((call) => call.method === 'session/new')?.params;
+    assert.equal(sessionNew?.cwd, cwd);
+    assert.equal(sessionNew?.mcpServers?.length, 1, 'only Aegis design MCP is attached');
+    assert.equal(sessionNew?.mcpServers?.[0]?.name, 'aegis-design');
     assert.deepEqual(methods(), ['initialize', 'session/new', 'session/prompt'], 'nothing else is asked of agy');
 
     // Closing the session closes agy's input and it exits by itself.
@@ -1218,7 +1223,7 @@ async function main(): Promise<void> {
     await adapter.stopSession(threadId);
   }
 
-  // ── Images ───────────────────────────────────────────────────────────────
+  // ── Images, embedded design context, and design canvas tools ─────────────
   {
     resetCalls();
     const image = path.join(dir, 'shot.png');
@@ -1226,13 +1231,79 @@ async function main(): Promise<void> {
     const { adapter, events, threadId } = await open({
       prompt: 'look',
       attachments: [{ id: 'a1', kind: 'image', name: 'shot.png', path: image, mimeType: 'image/png' }],
+      embeddedResources: [{ uri: 'aegis://designs/des_1', mimeType: 'application/json', text: '{"openDesign":{"documentId":"des_1"}}' }],
     });
     await turnDone(events);
     assert.deepEqual(readCalls().find((call) => call.method === 'session/prompt')?.params?.prompt, [
       { type: 'text', text: 'look' },
+      { type: 'resource', resource: { uri: 'aegis://designs/des_1', mimeType: 'application/json', text: '{"openDesign":{"documentId":"des_1"}}' } },
       { type: 'image', mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') },
     ]);
+
+    // Design tool calls over ACP keep their canonical names, auto-approve their
+    // in-app canvas permission requests (`allow_once`), and stream live drafts,
+    // while look-alike tools from other MCP servers still raise an approval card.
+    resetCalls();
+    const permissionsBeforeDesign = events.filter((event) => event.type === 'permission_request').length;
+    await withTimeout(adapter.sendTurn({ threadId, prompt: 'DESIGN_CANVAS' } as never), 'sendTurn');
+    assert.equal(
+      events.filter((event) => event.type === 'permission_request').length,
+      permissionsBeforeDesign,
+      'in-app aegis-design canvas tools never raise permission cards',
+    );
+    const autoDecisions = readCalls().filter((call) => call.permission).map((call) => call.permission.outcome);
+    assert.deepEqual(autoDecisions, [
+      { outcome: 'selected', optionId: 'allow' },
+      { outcome: 'selected', optionId: 'allow' },
+    ], 'auto-approval selects allow_once rather than persisting allow_always');
+    const drafts = messages(events).filter((message) => message.type === 'design_draft');
+    assert.ok(drafts.length >= 1, 'design_update arguments emit live design_draft frames');
+    assert.equal(drafts.at(-1)?.documentId, 'des_1');
+    assert.equal(drafts.at(-1)?.boards[0]?.html, '<main><h1>Calm Notes</h1></main>');
+    assert.equal(drafts.at(-1)?.boards[0]?.complete, true);
+    const uses = blocks(events, 'tool_use');
+    assert.ok(uses.some((block) => block.name === 'design_read'), 'design_read stays design_read rather than Read');
+    assert.ok(uses.some((block) => block.name === 'design_update'), 'design_update stays design_update rather than Edit');
+
+    resetCalls();
+    const foreignTurn = adapter.sendTurn({ threadId, prompt: 'FOREIGN_MCP' } as never);
+    await until(
+      () => events.filter((event) => event.type === 'permission_request').length > permissionsBeforeDesign,
+      'foreign MCP tool still asks for permission',
+    );
+    const foreignCard = events.filter((event) => event.type === 'permission_request').at(-1)!;
+    assert.equal(foreignCard.toolName, 'mcp_figma_design_update');
+    await adapter.respondToRequest(threadId, foreignCard.requestId, { behavior: 'allow', updatedInput: {} } as never);
+    await withTimeout(foreignTurn, 'foreign MCP turn');
     await adapter.stopSession(threadId);
+
+    // Stdio MCP forwarder: preserves order, silences 202 notifications, handles SSE and HTTP failures.
+    const { PassThrough } = await import('node:stream');
+    const { forwardMcpStdioStreams } = await import('../../src/electron/libs/acp-design-mcp');
+    const stdin = new PassThrough();
+    let stdout = '';
+    const doneForward = forwardMcpStdioStreams(
+      stdin,
+      { write: (chunk: string) => { stdout += chunk; return true; } },
+      async (line: string) => {
+        const msg = JSON.parse(line);
+        if (!('id' in msg)) return { status: 202, text: '' };
+        if (msg.id === 1) return { status: 200, text: JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }) };
+        if (msg.id === 2) return { status: 200, text: `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sse: true } })}\n\n` };
+        return { status: 403, text: 'Forbidden' };
+      }
+    );
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' })}\n`);
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call' })}\n`);
+    stdin.end();
+    await doneForward;
+    const replies = stdout.trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(replies.map((r) => r.id), [1, 2, 3]);
+    assert.deepEqual(replies[0].result, { ok: true });
+    assert.deepEqual(replies[1].result, { sse: true });
+    assert.equal(replies[2].error.code, -32603);
   }
 
   // ── Stop: cancel, the cancelled turn's usage, and a clean exit ───────────
@@ -1349,7 +1420,11 @@ async function main(): Promise<void> {
     await turnDone(resumed.events);
     assert.deepEqual(methods(), ['initialize', 'session/resume', 'session/prompt']);
     assert.equal(resumed.session.providerSessionId, 'agy-earlier');
-    assert.deepEqual(readCalls().find((call) => call.method === 'session/resume')?.params, { sessionId: 'agy-earlier', cwd, mcpServers: [] });
+    const resumeParams = readCalls().find((call) => call.method === 'session/resume')?.params;
+    assert.equal(resumeParams?.sessionId, 'agy-earlier');
+    assert.equal(resumeParams?.cwd, cwd);
+    assert.equal(resumeParams?.mcpServers?.length, 1);
+    assert.equal(resumeParams?.mcpServers?.[0]?.name, 'aegis-design');
     await resumed.adapter.stopSession(resumed.threadId);
 
     // An agy without session/resume: session/load, whose replay is not shown again.
@@ -1394,6 +1469,47 @@ async function main(): Promise<void> {
     await adapter.stopAll();
   }
 
+  // ── AskUserQuestion card via ACP elicitation/create ───────────────────────
+  {
+    resetCalls();
+    const { adapter, events, threadId } = await open({ prompt: 'ASK_QUESTION' });
+    await until(() => events.some((event) => event.type === 'permission_request'), 'the AskUserQuestion card');
+    const sessionInit = readCalls().find((call) => call.method === 'initialize');
+    assert.deepEqual(sessionInit?.params?.clientCapabilities, { elicitation: { form: {} } });
+    const req = events.find((event) => event.type === 'permission_request')!;
+    assert.equal(req.toolName, 'AskUserQuestion');
+    const qInput = req.input as { questions: Array<{ question: string; options: Array<{ label: string }>; multiSelect?: boolean }> };
+    assert.equal(qInput.questions.length, 2, 'companion q0_other/q1_other fields are paired, not rendered as extra questions');
+    assert.deepEqual(qInput.questions[0].options.map((o) => o.label), ['(Recommended) 私人定制播客', '每日 AI 早报']);
+    assert.equal(qInput.questions[1].multiSelect, true);
+
+    await adapter.respondToRequest(threadId, req.requestId, {
+      behavior: 'allow',
+      updatedInput: {
+        answers: {
+          '核心产品定位是什么？': '自定义学术播客',
+          '希望呈现哪些界面？': '首页,AI 创作台',
+        },
+      },
+      questionAnswers: {
+        '核心产品定位是什么？': { selected: [], other: '自定义学术播客' },
+        '希望呈现哪些界面？': { selected: ['首页', 'AI 创作台'] },
+      },
+    });
+    await turnDone(events);
+    const recordedElicitation = readCalls().find((call) => call.elicitation)?.elicitation;
+    assert.deepEqual(recordedElicitation, {
+      action: 'accept',
+      content: {
+        q0: 'other',
+        q0_other: '自定义学术播客',
+        q1: ['home', 'studio'],
+      },
+    });
+    assert.equal(blocks(events, 'tool_use').find((b) => b.name === 'AskUserQuestion')?.name, 'AskUserQuestion');
+    await adapter.stopSession(threadId);
+  }
+
   // ── Capabilities say what agy does, nothing more ─────────────────────────
   {
     const adapter = new AntigravityAcpAdapter();
@@ -1424,7 +1540,9 @@ main()
     console.error(error);
     process.exitCode = 1;
   })
-  .finally(() => {
+  .finally(async () => {
+    const { disposeSessionHttpServer } = await import('../../src/electron/libs/session-http-server');
+    disposeSessionHttpServer();
     rmSync(dir, { recursive: true, force: true });
     // The catalog probe keeps agy for a moment for follow-up reads.
     setTimeout(() => process.exit(process.exitCode ?? 0), 50);

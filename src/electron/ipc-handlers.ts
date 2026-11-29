@@ -42,15 +42,16 @@ import { registerDesignIpc } from './design/ipc';
 import { deleteSessionDesigns, markDesignCommentSent, moveSessionDesigns, settleDesignTurn } from './design/service';
 import { sanitizeDesignPromptRef } from '../shared/design-comment';
 import { sanitizeDesignSelectionRef } from '../shared/design-selection';
-import { sanitizeReviewComments } from '../shared/review-comments';
-import { designContextText } from './design/focus';
+import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf } from '../shared/design-tools';
+import { sanitizeReviewComments, type ReviewComment } from '../shared/review-comments';
+import { designContextText, designEmbeddedResource } from './design/focus';
 import { chatFolderInstructions, chatsFolderInfo, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
 import { cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
 import type { MainBotWaitView } from '../shared/main-bot';
 import { setDesignProjectRoot } from './design/styles';
 import { setDesignAgentNamer, setDesignPromptSource } from './design/tools';
-import { setDesignFollowUp } from './design/project/tools';
+import { setDesignCanFollowUp, setDesignFollowUp } from './design/project/tools';
 import { initializeToolCallerAttribution } from './libs/tool-caller-attribution';
 import { PROVIDER_LABELS } from './feishu/agent-settings';
 import { disposeSessionHttpServer, primeSessionToken, releaseKimiWidgetEntrySync, writeKimiWidgetEntry } from './libs/session-http-server';
@@ -275,7 +276,7 @@ import {
   setAntigravityCliPathSource,
 } from './libs/antigravity-cli';
 import { normalizeAntigravityPermissionMode, normalizeAntigravityThoughtLevel } from './libs/provider/antigravity-acp-adapter';
-import { humanDrivenOnlyRefusal, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
+import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
 import { AutomationScheduler } from './libs/automation-scheduler';
 import { recycleSessionWorktree } from './libs/worktree-hygiene';
 import {
@@ -5796,7 +5797,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
     const session = sessions.getSession(sessionId);
-    if (!session) return false;
+    if (!session || isHumanDrivenOnlyProvider(session.provider)) return false;
     return handleSessionContinue(mainWindow, {
       sessionId,
       prompt: display,
@@ -5805,10 +5806,11 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       provider: (session.provider || 'claude') as AgentProvider,
     });
   });
+  setDesignCanFollowUp((sessionId) => !isHumanDrivenOnlyProvider(sessions.getSession(sessionId)?.provider));
   // Design history names the agent that made a version.
   setDesignAgentNamer((sessionId) => {
     const provider = sessions.getSession(sessionId)?.provider;
-    return provider ? PROVIDER_LABELS[provider] : undefined;
+    return provider ? (PROVIDER_LABELS[provider] ?? (isHumanDrivenOnlyProvider(provider) ? humanDrivenProviderLabel(provider) : undefined)) : undefined;
   });
   const isSessionFullAccess = (sessionId: string): boolean => {
     const row = sessions.getSession(sessionId);
@@ -10425,8 +10427,10 @@ async function startSession(
     || (chosenProvider === 'kimi' && startGoal.isGoal && Boolean(startGoal.objective));
   // A goal command goes out verbatim, so a chat's folder note waits for the next message.
   const sendsChatNote = isChat && Boolean(sessionCwd) && !sendsGoalAsIs && !isHumanDrivenOnlyProvider(chosenProvider);
-  // An agent only a person may drive gets the message as sent: no notes of Aegis's.
-  const runnerPrompt = isHumanDrivenOnlyProvider(chosenProvider) ? effectiveRunnerPrompt
+  // An agent only a person may drive gets the message as typed: no notes or
+  // effectivePrompt instructions of Aegis's; factual UI selection/canvas state
+  // travels only as ACP embeddedResources.
+  const runnerPrompt = isHumanDrivenOnlyProvider(chosenProvider) ? sourcePrompt
     : chosenProvider === 'claude' && startGoal.isGoal ? sourcePrompt
     : chosenProvider === 'kimi' && startGoal.isGoal && startGoal.objective
       ? kimiGoalStartPrompt(startGoal.objective)
@@ -10563,6 +10567,9 @@ async function startSession(
   if (payload.draftSessionId) terminalManager.adoptOwner(payload.draftSessionId, session.id);
   // So do designs drawn on the draft's canvas.
   if (payload.draftSessionId) moveSessionDesigns(payload.draftSessionId, session.id);
+  const startEmbeddedResources = isHumanDrivenOnlyProvider(chosenProvider)
+    ? buildHumanDrivenEmbeddedResources(session.id, { selection: designSelection })
+    : undefined;
 
   // 更新状态为 running
   sessions.updateSessionStatus(session.id, 'running');
@@ -10854,9 +10861,34 @@ async function startSession(
     selectedMinimaxThinkingEffort,
     undefined,
     selectedAntigravityPermissionMode,
-    selectedAntigravityThoughtLevel
+    selectedAntigravityThoughtLevel,
+    startEmbeddedResources
   );
   return session.id;
+}
+
+function buildHumanDrivenEmbeddedResources(
+  sessionId: string,
+  options: {
+    selection?: import('../shared/types').DesignSelectionRef;
+    comment?: import('../shared/types').DesignPromptRef;
+    reviewComments?: ReviewComment[];
+  } = {}
+): import('./libs/provider/types').ProviderEmbeddedResource[] | undefined {
+  const resources: import('./libs/provider/types').ProviderEmbeddedResource[] = [];
+  const designResource = designEmbeddedResource(sessionId, {
+    selection: options.selection,
+    comment: options.comment,
+  });
+  if (designResource) resources.push(designResource);
+  if (options.reviewComments?.length) {
+    resources.push({
+      uri: 'aegis://review/comments',
+      mimeType: 'application/json',
+      text: JSON.stringify({ comments: options.reviewComments }),
+    });
+  }
+  return resources.length > 0 ? resources : undefined;
 }
 
 // 继续会话
@@ -10964,6 +10996,8 @@ async function handleSessionContinueImpl(
   const referenceContext = appendSessionReferences('', prompt, sessionId, provider || session.provider || 'claude');
   // The canvas selection the composer showed; it describes this message only.
   const designSelection = sanitizeDesignSelectionRef(payload.designSelection);
+  // A design comment's row links back to its thread on the canvas.
+  const design = sanitizeDesignPromptRef(payload.design);
   // Comments on diff lines: the renderer wrote them into effectivePrompt; these draw the message's pills.
   const reviewComments = sanitizeReviewComments(payload.reviewComments);
 
@@ -11100,8 +11134,10 @@ async function handleSessionContinueImpl(
   }
   // Goal commands reach the agent verbatim: Claude's, and Kimi's `/goal --`
   // start prompt (context appended would become part of the objective).
-  // An agent only a person may drive gets the message as sent: no notes of Aegis's.
-  const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? effectiveRunnerPrompt
+  // An agent only a person may drive gets the message as typed: no notes or
+  // effectivePrompt instructions of Aegis's; factual UI selection/canvas state
+  // travels only as ACP embeddedResources.
+  const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
     : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
     await buildRunnerPromptWithMemory(nextProvider, effectiveRunnerPrompt + referenceContext + designContextText(sessionId, designSelection) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1)), session.cwd || undefined),
     historyBeforeContinue
@@ -11415,8 +11451,6 @@ async function handleSessionContinueImpl(
   let persistedUserPrompt: Extract<StreamMessage, { type: 'user_prompt' }> | undefined;
   if (!hideGoalPrompt) {
     const createdAt = Date.now();
-    // A design comment's row links back to its thread on the canvas.
-    const design = sanitizeDesignPromptRef(payload.design);
     broadcast(mainWindow, {
       type: 'stream.user_prompt',
       payload: {
@@ -11472,6 +11506,9 @@ async function handleSessionContinueImpl(
     // The thread is now in progress from the design's current version.
     if (design) markDesignCommentSent(sessionId, design, createdAt);
   }
+  const nextEmbeddedResources = isHumanDrivenOnlyProvider(nextProvider)
+    ? buildHumanDrivenEmbeddedResources(sessionId, { selection: designSelection, comment: design, reviewComments })
+    : undefined;
   // A hidden /goal prompt has no row, but the ledger still names it.
   if (nextClaudePromptId && hideGoalPrompt) deferredClaudePrompts.set(nextClaudePromptId, { sessionId });
 
@@ -11716,6 +11753,7 @@ async function handleSessionContinueImpl(
         minimaxThinkingEffort: nextMinimaxThinkingEffort,
         antigravityPermissionMode: nextAntigravityPermissionMode,
         antigravityThoughtLevel: nextAntigravityThoughtLevel,
+        embeddedResources: nextEmbeddedResources,
         opencodePermissionMode: nextOpenCodePermissionMode,
         qoderPermissionMode: nextQoderPermissionMode,
         bubblePermissionMode: nextBubblePermissionMode,
@@ -11948,7 +11986,8 @@ async function handleSessionContinueImpl(
     nextMinimaxThinkingEffort,
     nextClaudePromptId,
     nextAntigravityPermissionMode ?? (nextProvider === 'antigravity' ? normalizeAntigravityPermissionMode(session.antigravity_permission_mode) : undefined),
-    nextAntigravityThoughtLevel
+    nextAntigravityThoughtLevel,
+    nextEmbeddedResources
   );
   return true;
 }
@@ -12006,7 +12045,8 @@ function startRunner(
   minimaxThinkingEffort?: string,
   claudePromptId?: string,
   antigravityPermissionMode?: import('../shared/types').AntigravityPermissionMode,
-  antigravityThoughtLevel?: string
+  antigravityThoughtLevel?: string,
+  embeddedResources?: import('./libs/provider/types').ProviderEmbeddedResource[]
 ): void {
   if (!session) return;
 
@@ -12118,6 +12158,7 @@ function startRunner(
     minimaxThinkingEffort,
     antigravityPermissionMode,
     antigravityThoughtLevel,
+    embeddedResources,
     codexSkills: provider === 'codex' ? codexSkills : undefined,
     codexMentions: provider === 'codex' ? codexMentions : undefined,
     opencodePermissionMode,
@@ -12671,7 +12712,7 @@ function startRunner(
           getComputerUseGateway()?.finishTurn(session.id);
           clearComputerUseLive(session.id);
           // Design comments the turn worked on are answered or reopened.
-          settleDesignTurn(session.id, PROVIDER_LABELS[provider]);
+          settleDesignTurn(session.id, PROVIDER_LABELS[provider] ?? (isHumanDrivenOnlyProvider(provider) ? humanDrivenProviderLabel(provider) : undefined));
           if (provider === 'claude') {
             // Settle the obligations this result closed — stopped ones first,
             // as many as it closed — before deciding whether another
@@ -12849,7 +12890,7 @@ function startRunner(
         finishBrowserUseTurn(browserManager, session.id);
         getComputerUseGateway()?.finishTurn(session.id);
         clearComputerUseLive(session.id);
-        settleDesignTurn(session.id, PROVIDER_LABELS[provider]);
+        settleDesignTurn(session.id, PROVIDER_LABELS[provider] ?? (isHumanDrivenOnlyProvider(provider) ? humanDrivenProviderLabel(provider) : undefined));
         // dispose, not abort: the session already errored, so a stopSession
         // here would emit a spurious stop_settled — but plain detach leaks
         // the adapter session's local resources (a live SSE loop double-fed
@@ -12965,14 +13006,18 @@ function startRunner(
             : 'Background execution is disabled in workflows: run the command in the foreground so it finishes within this turn.',
         };
       }
-      if (autoApprovePermissions) {
+      const canvasTool = designToolNameOf(toolName);
+      const isInAppCanvasTool = Boolean(
+        canvasTool && (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(canvasTool)
+      );
+      if (autoApprovePermissions || isInAppCanvasTool) {
         return {
           behavior: 'allow',
           updatedInput:
             input && typeof input === 'object' && !Array.isArray(input)
               ? { ...(input as Record<string, unknown>) }
               : undefined,
-          scope: 'session',
+          ...(autoApprovePermissions ? { scope: 'session' as const } : {}),
         };
       }
       // A permission request arriving AFTER the user stopped the turn it

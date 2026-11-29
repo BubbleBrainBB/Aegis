@@ -71,10 +71,14 @@ export async function handleSessionMcpRequest(req: IncomingMessage, res: ServerR
     return;
   }
   const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
-  // `?tools=a,b` narrows the server to those tools (Kimi's entry).
+  // `?tools=a,b` narrows the server to those tools (Kimi's and ACP design entries);
+  // `?compact=1` serves compact tool descriptions/schemas so agents with tight
+  // customization token budgets (such as `agy acp`'s 20k budget) never evict design_create.
   const only = requestUrl.searchParams.get('tools');
+  const compact = requestUrl.searchParams.get('compact') === '1';
   const server = buildSessionMcpServer({
     ...(only ? { only: new Set(only.split(',').map(name => name.trim()).filter(Boolean)) } : {}),
+    ...(compact ? { compact: true } : {}),
     ...(callerSessionId ? { callerSessionId } : {}),
     ...(resolveFromMeta ? { resolveFromMeta } : {}),
   });

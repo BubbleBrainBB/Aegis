@@ -12,10 +12,15 @@ import {
 } from '../antigravity-cli';
 import { costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, AcpJsonRpcError, afterOutputEnds, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
+import { ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
+import { WidgetDraftTracker } from '../widget-draft';
+import { splitJoinedAnswer } from '../../../shared/question-answers';
+import { DESIGN_UPDATE_TOOL, designToolNameOf } from '../../../shared/design-tools';
 import { trimCommonLines } from '../../../shared/unified-diff';
 import type {
   ProviderAdapter,
   ProviderAdapterCapabilities,
+  ProviderEmbeddedResource,
   ProviderKind,
   ProviderRuntimeEvent,
   ProviderSendTurnInput,
@@ -26,12 +31,14 @@ import type {
 import type {
   AcpPermissionInput,
   AcpPermissionOption,
+  AskUserQuestionInput,
   Attachment,
   PermissionResult,
   PlanStepStatus,
   ProviderComposerCapabilities,
   ProviderListSkillsInput,
   ProviderListSkillsResult,
+  QuestionAnswerSelection,
 } from '../../../shared/types';
 
 /**
@@ -61,14 +68,16 @@ import type {
  * google-antigravity/antigravity-cli#1493): with a personal Google sign-in,
  * agy may be driven by an interactive client whose session a person drives
  * directly, and may not be a backend worker for another agent, a loop or a
- * queue. So this adapter has no one-shot entry point, attaches no Aegis
- * tools to the session, reads nothing of agy's but this ACP connection, and
- * the host refuses every prompt a person did not type (antigravity-policy).
+ * queue. So this adapter has no one-shot entry point, attaches only Aegis's
+ * design canvas MCP tools (never workflow, sub-session or orchestration
+ * tools), reads nothing of agy's but this ACP connection, and the host
+ * refuses every prompt a person did not type (antigravity-policy).
  */
 
 type PromptBlock =
   | { type: 'text'; text: string }
-  | { type: 'image'; mimeType: string; data: string };
+  | { type: 'image'; mimeType: string; data: string }
+  | { type: 'resource'; resource: { uri: string; mimeType?: string; text: string } };
 
 type AntigravitySessionUpdate = Record<string, unknown> & { sessionUpdate?: unknown };
 
@@ -158,6 +167,9 @@ interface ActiveAntigravitySession {
   /** A set_mode of ours is in flight: its current_mode_update is not agy's own switch. */
   settingMode?: boolean;
   imagePrompts: boolean;
+  embeddedContext: boolean;
+  /** Live board drafts drawn on the canvas while design_update streams. */
+  widgetDrafts?: WidgetDraftTracker;
   proc: ChildProcessWithoutNullStreams;
   rpc: AcpJsonRpcClient;
   stderrTail: string[];
@@ -208,6 +220,7 @@ interface AntigravityConnection {
   rpc: AcpJsonRpcClient;
   binding: SessionBinding;
   imagePrompts: boolean;
+  embeddedContext: boolean;
   providerSessionId: string;
   sessionRecord: Record<string, unknown> | null;
   stderrTail: string[];
@@ -263,6 +276,7 @@ const STDERR_TAIL_LINES = 12;
 const ANTIGRAVITY_TOOL_NAMES: Record<string, string> = {
   run_command: 'Bash',
   write_file: 'Write',
+  ask_question: 'AskUserQuestion',
 };
 
 /** Every other tool is named by its ACP tool kind. */
@@ -433,11 +447,14 @@ function extractToolOutput(update: Record<string, unknown>): string {
 
 export function antigravityToolName(update: Record<string, unknown>): string {
   const name = getString(update.name).trim();
+  const title = getString(update.title).trim();
+  const designTool = designToolNameOf(name) || designToolNameOf(title);
+  if (designTool) return designTool;
   return (
     ANTIGRAVITY_TOOL_NAMES[name] ||
     ACP_KIND_TOOL_NAMES[getString(update.kind)] ||
     name ||
-    getString(update.title) ||
+    title ||
     'AntigravityTool'
   );
 }
@@ -488,7 +505,180 @@ export function antigravityToolInput(
       input.new_string = edit.newText;
     }
   }
+  if (name === 'AskUserQuestion' && Array.isArray(raw.questions)) {
+    input.questions = raw.questions
+      .map((entry) => {
+        const q = getRecord(entry);
+        if (!q || !getString(q.question)) return null;
+        const options = getArray(q.options)
+          .map((opt) => {
+            if (typeof opt === 'string') return opt.trim() ? { label: opt.trim() } : null;
+            const rec = getRecord(opt);
+            const label = getString(rec?.label).trim();
+            if (!label) return null;
+            const description = getString(rec?.description).trim();
+            return { label, ...(description ? { description } : {}) };
+          })
+          .filter(Boolean);
+        const multiSelect = q.is_multi_select === true || q.multiSelect === true;
+        return {
+          question: getString(q.question),
+          ...(getString(q.header) ? { header: getString(q.header) } : {}),
+          options,
+          ...(multiSelect ? { multiSelect: true } : {}),
+        };
+      })
+      .filter(Boolean);
+  }
   return input;
+}
+
+// ── Elicitation (agy's ask_question over ACP elicitation/create) ───────────
+
+interface AntigravityElicitationQuestion {
+  /** Property key in requestedSchema (e.g. q0, q1) — the reply's content key. */
+  key: string;
+  /** Unique within the request: DecisionPanel keys answers by question text. */
+  question: string;
+  header?: string;
+  /** label = what the card displays; value = schema const sent back to agy. */
+  options: Array<{ label: string; value: string; description?: string }>;
+  multiSelect: boolean;
+  /** Companion write-in field (`<key>_other` / `<key>__other`) when present. */
+  otherKey?: string;
+  /** Sentinel option const (`"other"` / `"__other__"`) if the enum also lists one. */
+  otherOptionValue?: string;
+  valueType: 'string' | 'boolean' | 'number';
+}
+
+export interface AntigravityElicitation {
+  message: string;
+  questions: AntigravityElicitationQuestion[];
+}
+
+function elicitationChoices(schema: Record<string, unknown> | null): AntigravityElicitationQuestion['options'] {
+  const listed = getArray(schema?.oneOf).length ? getArray(schema?.oneOf) : getArray(schema?.anyOf);
+  const choices = listed
+    .map((entry) => {
+      const record = getRecord(entry);
+      const value = record && record.const !== undefined ? String(record.const) : '';
+      if (!value) return null;
+      const label = getString(record?.title).trim() || value;
+      const description = getString(record?.description).trim();
+      return { label, value, ...(description && description !== label ? { description } : {}) };
+    })
+    .filter((choice): choice is AntigravityElicitationQuestion['options'][number] => Boolean(choice));
+  if (choices.length > 0) return choices;
+  return getArray(schema?.enum).map((value) => ({ label: String(value), value: String(value) }));
+}
+
+export function parseAntigravityElicitation(params: unknown): AntigravityElicitation | null {
+  const record = getRecord(params);
+  if (!record || (record.mode !== undefined && record.mode !== 'form')) return null;
+  const properties = getRecord(getRecord(record.requestedSchema)?.properties);
+  if (!properties) return null;
+  const message = getString(record.message).trim();
+  const keys = Object.keys(properties);
+  // agy names the write-in companion `<key>_other` (other ACP servers also use `<key>__other`).
+  const baseOf = (key: string) => /^(.+?)__?other_*$/.exec(key)?.[1];
+  const otherKeys = new Set(
+    keys.filter((key) => {
+      const base = baseOf(key);
+      return base !== undefined && keys.includes(base);
+    })
+  );
+  const used = new Set<string>();
+  const questions: AntigravityElicitationQuestion[] = [];
+  for (const key of keys) {
+    if (otherKeys.has(key)) continue;
+    const schema = getRecord(properties[key]);
+    if (!schema) continue;
+    const type = getString(schema.type);
+    const title = getString(schema.title).trim();
+    const desc = getString(schema.description).trim();
+    const shortHeader = title && desc && title !== desc && title.length <= 32 && desc.length > title.length;
+    let question = (shortHeader ? desc : title || desc) || message || key;
+    if (used.has(question)) question = `${question} (${key})`;
+    used.add(question);
+    const header = shortHeader ? title : title && message && message !== question && message.length <= 48 ? message : undefined;
+    const multiSelect = type === 'array';
+    const rawOptions =
+      type === 'boolean'
+        ? [
+            { label: 'Yes', value: 'true' },
+            { label: 'No', value: 'false' },
+          ]
+        : elicitationChoices(multiSelect ? getRecord(schema.items) : schema);
+    const otherKey = keys.find((candidate) => otherKeys.has(candidate) && baseOf(candidate) === key);
+    let otherOptionValue: string | undefined;
+    const options = otherKey
+      ? rawOptions.filter((opt) => {
+          if (/^_*other_*$/i.test(opt.value) || /^other\b/i.test(opt.label)) {
+            otherOptionValue ??= opt.value;
+            return false;
+          }
+          return true;
+        })
+      : rawOptions;
+    questions.push({
+      key,
+      question,
+      ...(header ? { header } : {}),
+      options,
+      multiSelect,
+      ...(otherKey ? { otherKey } : {}),
+      ...(otherOptionValue ? { otherOptionValue } : {}),
+      valueType: type === 'boolean' ? 'boolean' : type === 'number' || type === 'integer' ? 'number' : 'string',
+    });
+  }
+  return questions.length > 0 ? { message, questions } : null;
+}
+
+export function buildAntigravityElicitationContent(
+  elicitation: AntigravityElicitation,
+  answers: Record<string, string>,
+  structured?: Record<string, QuestionAnswerSelection>
+): Record<string, string | string[] | boolean | number> {
+  const content: Record<string, string | string[] | boolean | number> = {};
+  for (const question of elicitation.questions) {
+    const picked = structured?.[question.question];
+    const raw = picked
+      ? [...picked.selected, ...(picked.other ? [picked.other] : [])].join(',').trim()
+      : (answers[question.question] || '').trim();
+    if (!raw) continue;
+    if (question.valueType === 'boolean') {
+      content[question.key] = /^(yes|true)$/i.test(picked ? picked.selected[0] ?? picked.other ?? '' : raw);
+      continue;
+    }
+    if (question.options.length === 0) {
+      const text = picked ? (picked.other ?? picked.selected.join(',')).trim() : raw;
+      const asNumber = Number(text);
+      content[question.key] = question.valueType === 'number' && Number.isFinite(asNumber) ? asNumber : text;
+      continue;
+    }
+    const byLabel = new Map(question.options.map((option) => [option.label, option.value]));
+    const answer = picked
+      ? { selected: picked.selected.filter((label) => byLabel.has(label)), other: picked.other?.trim() || '' }
+      : splitJoinedAnswer(raw, [...byLabel.keys()]);
+    const selected = answer.selected.map((label) => byLabel.get(label) as string);
+    const custom = answer.other;
+    if (question.multiSelect) {
+      const list = [...selected];
+      if (custom && question.otherOptionValue && !list.includes(question.otherOptionValue)) {
+        list.push(question.otherOptionValue);
+      }
+      content[question.key] = list;
+    } else if (selected[0]) {
+      content[question.key] = selected[0];
+    } else if (custom && question.otherOptionValue) {
+      content[question.key] = question.otherOptionValue;
+    }
+    if (custom) {
+      if (question.otherKey) content[question.otherKey] = custom;
+      else if (!question.multiSelect && content[question.key] === undefined) content[question.key] = custom;
+    }
+  }
+  return content;
 }
 
 /** The usage of an ACP prompt response, when agy sent one. */
@@ -534,10 +724,29 @@ function attachmentText(attachment: Attachment): string {
     : `Attachment available on disk: ${attachment.path}`;
 }
 
-function buildPromptBlocks(prompt: string, attachments: Attachment[] | undefined, imagePrompts: boolean): PromptBlock[] {
+function buildPromptBlocks(
+  prompt: string,
+  attachments: Attachment[] | undefined,
+  imagePrompts: boolean,
+  embeddedResources?: ProviderEmbeddedResource[],
+  embeddedContext = false
+): PromptBlock[] {
   const blocks: PromptBlock[] = [];
   if (prompt.trim()) {
     blocks.push({ type: 'text', text: prompt });
+  }
+  if (embeddedContext && embeddedResources?.length) {
+    for (const resource of embeddedResources) {
+      if (!resource.uri || !resource.text) continue;
+      blocks.push({
+        type: 'resource',
+        resource: {
+          uri: resource.uri,
+          ...(resource.mimeType ? { mimeType: resource.mimeType } : {}),
+          text: resource.text,
+        },
+      });
+    }
   }
   for (const attachment of attachments || []) {
     if (attachment.kind === 'image' && imagePrompts) {
@@ -604,10 +813,17 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
   private readonly selfTurnSettleMs: number;
   private readonly selfTurnIdleMs: number;
   private readonly promptHandoverMs: number;
-  /** Tool approvals awaiting the user. */
+  /** Tool approvals and agy's ask_question cards (elicitation/create) awaiting the user. */
   private pendingPermissions = new Map<
     string,
-    { threadId: string; rpc: AcpJsonRpcClient; request: AcpJsonRpcIncomingRequest; options: AcpPermissionOption[] }
+    {
+      threadId: string;
+      rpc: AcpJsonRpcClient;
+      request: AcpJsonRpcIncomingRequest;
+    } & (
+      | { kind: 'permission'; options: AcpPermissionOption[] }
+      | { kind: 'elicitation'; elicitation: AntigravityElicitation }
+    )
   >();
 
   /** The waits are parameters so tests need not sit them out. */
@@ -626,6 +842,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
    * every failure path ends the process it spawned.
    */
   private async connect(
+    threadId: string,
     cwd: string,
     resumeSessionId: string | undefined,
     guard: (proc?: ChildProcessWithoutNullStreams) => void
@@ -705,26 +922,33 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         rpc.request('initialize', {
           protocolVersion: 1,
           clientInfo: ANTIGRAVITY_ACP_CLIENT_INFO,
-          // No fs/terminal: agy runs its own file and shell tools.
-          clientCapabilities: {},
+          // No fs/terminal: agy runs its own file and shell tools. Form
+          // elicitation lets agy's ask_question tool open the Question Card.
+          clientCapabilities: { elicitation: { form: {} } },
         })
       )
     );
     const agentCapabilities = getRecord(initialized?.agentCapabilities);
-    const imagePrompts = getRecord(agentCapabilities?.promptCapabilities)?.image === true;
+    const promptCapabilities = getRecord(agentCapabilities?.promptCapabilities);
+    const imagePrompts = promptCapabilities?.image === true;
+    const embeddedContext = promptCapabilities?.embeddedContext === true;
     const sessionCapabilities = getRecord(agentCapabilities?.sessionCapabilities);
     const canResume = Boolean(getRecord(sessionCapabilities?.resume));
     const canLoad = agentCapabilities?.loadSession === true;
+
+    // Session-scoped ACP stdio MCP server exposing ONLY Aegis's design tools
+    // (never workflow, sub-session or multi-agent orchestration tools).
+    const mcpServers = [await step(createAcpDesignStdioMcpServer(threadId))];
 
     let sessionRecord: Record<string, unknown> | null = null;
     let providerSessionId = '';
     if (resumeSessionId && (canResume || canLoad)) {
       try {
         if (canResume) {
-          sessionRecord = getRecord(await rpc.request('session/resume', { sessionId: resumeSessionId, cwd, mcpServers: [] }));
+          sessionRecord = getRecord(await rpc.request('session/resume', { sessionId: resumeSessionId, cwd, mcpServers }));
         } else {
           binding.replaying = true;
-          sessionRecord = getRecord(await rpc.request('session/load', { sessionId: resumeSessionId, cwd, mcpServers: [] }));
+          sessionRecord = getRecord(await rpc.request('session/load', { sessionId: resumeSessionId, cwd, mcpServers }));
         }
         providerSessionId = resumeSessionId;
       } catch (error) {
@@ -740,14 +964,14 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       await step(Promise.resolve());
     }
     if (!providerSessionId) {
-      sessionRecord = getRecord(await step(rpc.request('session/new', { cwd, mcpServers: [] })));
+      sessionRecord = getRecord(await step(rpc.request('session/new', { cwd, mcpServers })));
       providerSessionId = getString(sessionRecord?.sessionId);
       if (!providerSessionId) {
         fail(new Error('Antigravity ACP did not return a sessionId.'));
       }
     }
     noteAntigravityAuthState('ready');
-    return { proc, rpc, binding, imagePrompts, providerSessionId, sessionRecord, stderrTail };
+    return { proc, rpc, binding, imagePrompts, embeddedContext, providerSessionId, sessionRecord, stderrTail };
   }
 
   /** Session config as the (re)opened ACP session reports it. */
@@ -777,6 +1001,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     session.rpc = connection.rpc;
     session.stderrTail = connection.stderrTail;
     session.imagePrompts = connection.imagePrompts;
+    session.embeddedContext = connection.embeddedContext;
     session.dead = undefined;
     session.drained = undefined;
     binding.session = session;
@@ -828,7 +1053,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     let connection: AntigravityConnection;
     let active: ActiveAntigravitySession;
     try {
-      connection = await this.connect(input.cwd, input.resumeSessionId, guard);
+      connection = await this.connect(input.threadId, input.cwd, input.resumeSessionId, guard);
       active = {
         threadId: input.threadId,
         providerSessionId: connection.providerSessionId,
@@ -840,6 +1065,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         requestedThoughtLevel: normalizeAntigravityThoughtLevel(input.antigravityThoughtLevel),
         requestedMode: normalizeAntigravityPermissionMode(input.antigravityPermissionMode),
         imagePrompts: connection.imagePrompts,
+        embeddedContext: connection.embeddedContext,
         proc: connection.proc,
         rpc: connection.rpc,
         stderrTail: connection.stderrTail,
@@ -874,13 +1100,14 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     });
     this.bindConnection(active, connection);
 
-    if (input.prompt || input.attachments?.length) {
+    if (input.prompt || input.attachments?.length || input.embeddedResources?.length) {
       // Not awaited: the agent loop chains every later send off startSession,
       // so waiting out the first turn here would hold the next one back.
       void this.sendTurn({
         threadId: input.threadId,
         prompt: input.prompt,
         attachments: input.attachments,
+        embeddedResources: input.embeddedResources,
         model: input.model,
         antigravityPermissionMode: active.requestedMode,
         antigravityThoughtLevel: active.requestedThoughtLevel,
@@ -910,7 +1137,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     };
     let connection: AntigravityConnection;
     try {
-      connection = await this.connect(session.cwd, session.providerSessionId, owned);
+      connection = await this.connect(session.threadId, session.cwd, session.providerSessionId, owned);
     } finally {
       session.connectingProc = undefined;
     }
@@ -1047,7 +1274,13 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       await this.applyMode(session, input.antigravityPermissionMode);
       const pending = session.rpc.request('session/prompt', {
         sessionId: session.providerSessionId,
-        prompt: buildPromptBlocks(input.prompt, input.attachments, session.imagePrompts),
+        prompt: buildPromptBlocks(
+          input.prompt,
+          input.attachments,
+          session.imagePrompts,
+          input.embeddedResources,
+          session.embeddedContext
+        ),
       });
       turn.promptSent = true;
       const promptResult = getRecord(await pending);
@@ -1086,6 +1319,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
   /** Adds the turn to the session's batch and reports the batch if nothing else belongs to it. */
   private endTurn(session: ActiveAntigravitySession, turn: AntigravityTurn): void {
     session.turn = undefined;
+    session.widgetDrafts?.reset();
     this.settleOpenToolCalls(session);
     this.releaseFinishedCalls(session);
     const batch = session.carry ?? { startedAt: turn.startedAt, refused: false, usage: null };
@@ -1229,6 +1463,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       // Map entry first: the exit handler is identity-guarded, so the exit
       // that follows emits nothing.
       this.sessions.delete(threadId);
+      session.widgetDrafts?.reset();
       running?.resolveDone();
       const workingAlone = Boolean(session.selfTurn);
       this.dropSelfTurn(session);
@@ -1276,6 +1511,23 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       return;
     }
     this.pendingPermissions.delete(requestId);
+    if (pending.kind === 'elicitation') {
+      const answers = getRecord(decision.updatedInput?.answers);
+      pending.rpc.respond(
+        pending.request.id,
+        decision.behavior === 'allow' && answers
+          ? {
+              action: 'accept',
+              content: buildAntigravityElicitationContent(
+                pending.elicitation,
+                Object.fromEntries(Object.entries(answers).map(([key, value]) => [key, getString(value)])),
+                decision.questionAnswers
+              ),
+            }
+          : { action: 'decline' }
+      );
+      return;
+    }
     const optionId = this.resolveOptionId(decision, pending.options);
     pending.rpc.respond(pending.request.id, {
       outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' },
@@ -1441,6 +1693,11 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       else rpc.respond(request.id, { outcome: { outcome: 'cancelled' } });
       return;
     }
+    if (request.method === 'elicitation/create') {
+      if (live && session) this.handleElicitation(session, rpc, request);
+      else rpc.respond(request.id, { action: 'cancel' });
+      return;
+    }
     // fs/* and terminal/* are not advertised, so agy should never ask.
     rpc.respond(request.id, undefined, {
       code: -32601,
@@ -1471,10 +1728,21 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     // The request repeats the tool call it gates, with the edit's diff.
     const known = session.toolCalls.get(getString(toolCall.toolCallId));
     const { name: toolName, input } = mergeToolCall(known, toolCall);
+    // Aegis's own in-app Design Canvas tools (`aegis-design`) only read or
+    // update this session's versioned canvas store (never workspace files or
+    // commands), matching Claude's runner where design tools need no card.
+    const canvasTool = designToolNameOf(toolName) || designToolNameOf(toolCall.name) || designToolNameOf(toolCall.title);
+    if (canvasTool && ACP_DESIGN_MCP_TOOLS.has(canvasTool)) {
+      const allowOptionId = this.resolveOptionId({ behavior: 'allow', updatedInput: {} }, options);
+      if (allowOptionId) {
+        rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOptionId } });
+        return;
+      }
+    }
     const command = toolName === 'Bash' ? getString(input.command) : '';
     const title = getString(toolCall.title) || known?.title || command || 'Antigravity permission request';
     const requestId = `antigravity-permission:${session.threadId}:${request.id}`;
-    this.pendingPermissions.set(requestId, { threadId: session.threadId, rpc, request, options });
+    this.pendingPermissions.set(requestId, { kind: 'permission', threadId: session.threadId, rpc, request, options });
     const permission: AcpPermissionInput = {
       kind: 'acp-permission',
       provider: 'antigravity',
@@ -1494,13 +1762,46 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     });
   }
 
+  private handleElicitation(
+    session: ActiveAntigravitySession,
+    rpc: AcpJsonRpcClient,
+    request: AcpJsonRpcIncomingRequest
+  ): void {
+    const elicitation = parseAntigravityElicitation(request.params);
+    if (!elicitation) {
+      rpc.respond(request.id, { action: 'decline' });
+      return;
+    }
+    const requestId = `antigravity-elicitation:${session.threadId}:${request.id}`;
+    this.pendingPermissions.set(requestId, { kind: 'elicitation', threadId: session.threadId, rpc, request, elicitation });
+    const questions: AskUserQuestionInput['questions'] = elicitation.questions.map((question) => ({
+      question: question.question,
+      ...(question.header ? { header: question.header } : {}),
+      options: question.options.map((option) => ({
+        label: option.label,
+        ...(option.description ? { description: option.description } : {}),
+      })),
+      ...(question.multiSelect ? { multiSelect: true } : {}),
+    }));
+    this.emit({
+      type: 'permission_request',
+      threadId: session.threadId,
+      requestId,
+      toolName: 'AskUserQuestion',
+      input: { questions } satisfies AskUserQuestionInput,
+    });
+  }
+
   private dismissPermissions(threadId: string): void {
     for (const [requestId, pending] of this.pendingPermissions) {
       if (pending.threadId !== threadId) continue;
       this.pendingPermissions.delete(requestId);
       this.emit({ type: 'permission_dismissed', threadId, requestId });
       try {
-        pending.rpc.respond(pending.request.id, { outcome: { outcome: 'cancelled' } });
+        pending.rpc.respond(
+          pending.request.id,
+          pending.kind === 'elicitation' ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } }
+        );
       } catch {
         // The process may already be gone.
       }
@@ -1672,6 +1973,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     const selfTurn = session.selfTurn;
     if (!selfTurn) return false;
     this.dropSelfTurn(session);
+    session.widgetDrafts?.reset();
     this.finalizeStreaming(session);
     this.settleOpenToolCalls(session);
     this.releaseFinishedCalls(session);
@@ -1874,6 +2176,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       settled: existing?.settled || false,
     };
     session.toolCalls.set(id, call);
+    this.trackDesignDraft(session, id, call);
     this.emitToolUseMessage(session, id, call);
     this.settleToolCall(session, id, call, update);
   }
@@ -1895,9 +2198,18 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     call.edit = merged.edit;
     if (JSON.stringify(merged.input) !== JSON.stringify(call.input)) {
       call.input = merged.input;
+      this.trackDesignDraft(session, id, call);
       this.emitToolUseMessage(session, id, call);
     }
     this.settleToolCall(session, id, call, update);
+  }
+
+  private trackDesignDraft(session: ActiveAntigravitySession, id: string, call: AntigravityToolCall): void {
+    if (call.settled || call.name !== DESIGN_UPDATE_TOOL || Object.keys(call.input).length === 0) return;
+    const tracker = (session.widgetDrafts ??= new WidgetDraftTracker((draft) => {
+      this.emit({ type: 'message', threadId: session.threadId, message: draft });
+    }));
+    tracker.replaceFields(id, call.input, call.name);
   }
 
   /**
@@ -1932,6 +2244,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       call.output = output;
     }
     if (status === 'completed' || status === 'failed') {
+      session.widgetDrafts?.end(id);
       call.failed = status === 'failed';
       this.emitToolResult(session, id, call, call.failed);
     }

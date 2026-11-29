@@ -1,5 +1,5 @@
-import { mkdirSync, writeFileSync } from "fs";
-import { join, relative } from "path";
+import { copyFileSync, mkdirSync, readdirSync, statSync, writeFileSync } from "fs";
+import { dirname, join, relative } from "path";
 import { getDesignRepository } from "./service";
 import { designProjectRoot } from "./styles";
 import { readBoardTokens } from "../../shared/design-tokens";
@@ -33,6 +33,49 @@ export function handOffDesign(input: { sessionId: string; documentId: string; bo
   const root = designProjectRoot(input.sessionId);
   if (!root) throw new Error("This conversation has no project folder to hand the design to.");
   const doc = getDesignRepository().read(input.sessionId, input.documentId);
+  if (doc.kind === "project" && doc.folder) {
+    const insideRepo = !relative(root, doc.folder).startsWith("..");
+    const targetDir = insideRepo ? doc.folder : join(root, ".aegis", "design", slugOf(doc.title, "design"));
+    const walkRel = (dir: string, base = dir): string[] => {
+      const out: string[] = [];
+      let entries: string[] = [];
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        return out;
+      }
+      for (const name of entries) {
+        if (name.startsWith(".") || name === "node_modules") continue;
+        const full = join(dir, name);
+        let st;
+        try {
+          st = statSync(full);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) out.push(...walkRel(full, base));
+        else if (st.isFile()) out.push(relative(base, full).replace(/\\/g, "/"));
+      }
+      return out.sort();
+    };
+    const projectFiles = walkRel(doc.folder);
+    if (!projectFiles.length) throw new Error("This design has no files to hand off yet.");
+    if (!insideRepo) {
+      mkdirSync(targetDir, { recursive: true });
+      for (const rel of projectFiles) {
+        const dest = join(targetDir, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        copyFileSync(join(doc.folder, rel), dest);
+      }
+    }
+    const htmlPages = projectFiles.filter((f) => !f.includes("/") && /\.html?$/i.test(f));
+    const boards = htmlPages.map((p) => ({ name: p.replace(/\.html?$/i, ""), file: p, width: 1440, height: 900 }));
+    return {
+      folder: relative(root, targetDir).replace(/\\/g, "/") || ".",
+      files: projectFiles,
+      boards,
+    };
+  }
   const chosen = input.boardIds?.length ? doc.boards.filter((b) => input.boardIds!.includes(b.id)) : doc.boards;
   if (!chosen.length) throw new Error("Choose at least one board.");
   const dir = join(root, ".aegis", "design", slugOf(doc.title, "design"));

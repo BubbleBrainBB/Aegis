@@ -179,6 +179,11 @@ const anchorSchema = z
     offset: z.object({ x: point, y: point }).strict().optional(),
     area: z.boolean().optional(),
     nodeIds: z.array(z.string().min(1).max(200)).max(50).optional(),
+    instance: z.string().max(120).optional(),
+    selector: z.string().max(400).optional(),
+    components: z.array(z.string().min(1).max(120)).max(20).optional(),
+    screenLabel: z.string().max(160).optional(),
+    tag: z.string().max(40).optional(),
   })
   .strict();
 const commentText = z.string().trim().min(1).max(10000);
@@ -1244,8 +1249,12 @@ export class DesignRepository {
         return { result: this.toComment(prior), changed: false };
       }
       const d = this.read(sessionId, input.documentId);
-      const b = d.boards.find((b) => b.id === input.boardId);
-      if (!b || b.contentRevision !== input.contentRevision) conflict();
+      if (d.kind === "project") {
+        if (!input.boardId || input.boardId.length > 200 || input.contentRevision < 0) conflict();
+      } else {
+        const b = d.boards.find((b) => b.id === input.boardId);
+        if (!b || b.contentRevision !== input.contentRevision) conflict();
+      }
       if (d.comments.length >= 500)
         throw new Error("This document already has 500 comments.");
       const now = Date.now();
