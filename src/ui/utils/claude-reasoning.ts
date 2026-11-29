@@ -10,7 +10,7 @@ export const CLAUDE_REASONING_EFFORT_LABELS: Record<ClaudeReasoningEffort, strin
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-  xhigh: 'X-High',
+  xhigh: 'Extra',
   max: 'Max',
 };
 
