@@ -195,6 +195,13 @@ app.whenReady().then(async()=>{
   assert.match((await triggerRect()).text,/codex1 Low/,'closing restores the latest model and effort');
   for (const [name,id,max] of [['Claude Code','claude','max'],['Grok Build','grok','high'],['Kimi Code','kimi','max'],['DeepSeek Harness','deepseek','max'],['Bubble','bubble','high']]) {
    await open(name);const providerTrigger=await triggerRect();await click(slider);await focusSlider();await press('End','qa.efforts.'+id,max,name);await assertStable(providerTrigger);
+   if(id==='claude'){
+    await press('Left','qa.efforts.claude','xhigh','Claude xhigh keeps the SDK effort value');
+    await settle('document.querySelector(".effort-picker-selected-effort").textContent','Extra','Claude Code labels xhigh as Extra');
+    await settle('document.querySelector('+JSON.stringify(slider)+').getAttribute("aria-valuetext")','Extra','Claude xhigh slider label is Extra');
+    if(process.env.QA_CAPTURE){fs.writeFileSync(path.join(process.env.QA_CAPTURE,'claude-xhigh.png'),(await win.webContents.capturePage()).toPNG());}
+    await press('End','qa.efforts.claude','max','Claude Max remains available');
+   }
    if(id==='kimi'){await js('document.querySelector(\'[aria-label="Reset reasoning to default"]\').click()');await delay(150);await settle('qa.efforts.kimi',null);}
    await close();
   }
