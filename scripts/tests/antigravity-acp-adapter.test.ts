@@ -294,8 +294,9 @@ async function main(): Promise<void> {
       cache_creation_input_tokens: 0,
       total_tokens: 20040,
     });
-    assert.equal(result.costSource, 'unavailable', 'agy reports no cost and none is made up');
-    assert.equal(result.total_cost_usd, 0);
+    assert.equal(result.costSource, 'estimated', 'known Gemini models estimate API-equivalent cost from reported tokens');
+    const expectedNeonCost = (12000 * 3 + 8000 * 0.15 + 40 * 15) / 1_000_000;
+    assert.ok(Math.abs(result.total_cost_usd - expectedNeonCost) < 1e-9, `expected ${expectedNeonCost}, got ${result.total_cost_usd}`);
     assert.equal(result.model, 'gemini-4-neon');
     assert.equal(result.modelLabel, 'Gemini 4 Neon');
     assert.equal(result.thoughtLevel, 'high');
@@ -363,13 +364,16 @@ async function main(): Promise<void> {
     assert.deepEqual(methods(), ['session/prompt'], 'no set call for values agy does not offer');
     assert.equal(results(events)[1].model, 'gemini-3.8-flash', 'the session keeps its model');
 
-    // A model without thinking control: no level is sent or reported.
+    // A model without thinking control: no level is sent or reported, and an unpriced model stays unavailable.
     await withTimeout(adapter.sendTurn({ threadId, prompt: 'plain', model: 'gpt-oss-120b-medium' } as never), 'sendTurn');
     assert.equal(results(events)[2].model, 'gpt-oss-120b-medium');
     assert.equal(results(events)[2].thoughtLevel, undefined);
+    assert.equal(results(events)[2].costSource, 'unavailable', 'a model without an official API price stays unpriced');
+    assert.equal(results(events)[2].total_cost_usd, 0);
     // An empty model means Default: back to the model the session opened on.
     await withTimeout(adapter.sendTurn({ threadId, prompt: 'default' } as never), 'sendTurn');
     assert.equal(results(events)[3].model, 'gemini-4-neon');
+    assert.equal(results(events)[3].costSource, 'estimated');
     await adapter.stopSession(threadId);
   }
 
@@ -1318,7 +1322,9 @@ async function main(): Promise<void> {
     assert.equal(unreported[0].provider, 'antigravity');
     assert.equal(unreported[0].message.type, 'usage_record');
     assert.equal(unreported[0].message.usage.output_tokens, 5);
-    assert.equal(unreported[0].message.costSource, 'unavailable');
+    assert.equal(unreported[0].message.costSource, 'estimated');
+    const expectedCancelledCost = (12000 * 3 + 8000 * 0.15 + 5 * 15) / 1_000_000;
+    assert.ok(Math.abs(unreported[0].message.total_cost_usd - expectedCancelledCost) < 1e-9);
     assert.equal(results(events).length, 0, 'a stopped turn has no result');
     assert.equal(adapter.hasSession(threadId), false);
     await until(() => readCalls().some((call) => call.exit === 'stdin closed'), 'agy exiting after the stop');

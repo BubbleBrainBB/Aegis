@@ -10,7 +10,7 @@ import {
   noteAntigravityAuthState,
   resolveAntigravityBinary,
 } from '../antigravity-cli';
-import { costFields, emptyCostDetails } from '../agent-cost';
+import { addAgentCost, costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, AcpJsonRpcError, afterOutputEnds, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
 import { ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
 import { WidgetDraftTracker } from '../widget-draft';
@@ -36,6 +36,7 @@ import type {
   PermissionResult,
   PlanStepStatus,
   ProviderComposerCapabilities,
+  ProviderCostDetails,
   ProviderListSkillsInput,
   ProviderListSkillsResult,
   QuestionAnswerSelection,
@@ -206,7 +207,7 @@ interface ActiveAntigravitySession {
    * The batch of turns not yet reported: sends that queued behind a running
    * turn end in one result, so the session never reads idle between them.
    */
-  carry?: { startedAt: number; refused: boolean; error?: Error; usage: AntigravityTurnUsage | null };
+  carry?: { startedAt: number; refused: boolean; error?: Error; usage: AntigravityTurnUsage | null; cost: ProviderCostDetails };
 }
 
 /** An in-flight startSession; stop/dispose cancel it and end its process. */
@@ -1322,8 +1323,11 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     session.widgetDrafts?.reset();
     this.settleOpenToolCalls(session);
     this.releaseFinishedCalls(session);
-    const batch = session.carry ?? { startedAt: turn.startedAt, refused: false, usage: null };
+    const batch = session.carry ?? { startedAt: turn.startedAt, refused: false, usage: null, cost: emptyCostDetails() };
     batch.usage = addUsage(batch.usage, turn.usage);
+    if (turn.usage) {
+      addAgentCost(batch.cost, 'antigravity', session.model || '', usageFields(turn.usage), undefined, turn.startedAt, false);
+    }
     batch.refused ||= turn.refused;
     batch.error ??= turn.error;
     session.carry = batch;
@@ -1340,7 +1344,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     if (!batch || session.turn || session.queued > 0) return;
     if (this.sessions.get(session.threadId) !== session) return;
     session.carry = undefined;
-    const { startedAt, refused, error, usage } = batch;
+    const { startedAt, refused, error, usage, cost } = batch;
     session.status = error ? 'error' : 'completed';
     this.emit({
       type: 'message',
@@ -1349,8 +1353,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         type: 'result',
         subtype: error || refused ? 'error' : 'success',
         duration_ms: Date.now() - startedAt,
-        // agy reports tokens only; the turn is billed to the user's Google plan.
-        ...costFields(emptyCostDetails()),
+        // agy reports tokens only; estimate API-equivalent cost from verified public list prices.
+        ...costFields(cost),
         usage: usageFields(usage),
         ...this.modelFields(session),
       },
@@ -1432,7 +1436,12 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
    * what the cancelled turn reported) goes out as a process-wide usage_record,
    * not a turn result. The host persists it at once.
    */
-  private reportUnreportedUsage(session: ActiveAntigravitySession, usage: AntigravityTurnUsage, startedAt: number): void {
+  private reportUnreportedUsage(
+    session: ActiveAntigravitySession,
+    usage: AntigravityTurnUsage,
+    cost: ProviderCostDetails,
+    startedAt: number
+  ): void {
     this.emit({
       type: 'usage_unreported',
       threadId: session.threadId,
@@ -1441,7 +1450,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         type: 'usage_record',
         uuid: `antigravity-usage:${session.threadId}:${uuidv4()}`,
         duration_ms: Math.max(0, Date.now() - startedAt),
-        ...costFields(emptyCostDetails()),
+        ...costFields(cost),
         usage: usageFields(usage),
         model: session.model,
       },
@@ -1458,7 +1467,13 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       this.dismissPermissions(threadId);
       const running = session.turn;
       const unreported = addUsage(session.carry?.usage ?? null, running?.usage ?? null);
-      if (unreported) this.reportUnreportedUsage(session, unreported, session.carry?.startedAt ?? running?.startedAt ?? Date.now());
+      if (unreported) {
+        const cost = session.carry ? { ...session.carry.cost } : emptyCostDetails();
+        if (running?.usage) {
+          addAgentCost(cost, 'antigravity', session.model || '', usageFields(running.usage), undefined, running.startedAt, false);
+        }
+        this.reportUnreportedUsage(session, unreported, cost, session.carry?.startedAt ?? running?.startedAt ?? Date.now());
+      }
       session.carry = undefined;
       // Map entry first: the exit handler is identity-guarded, so the exit
       // that follows emits nothing.

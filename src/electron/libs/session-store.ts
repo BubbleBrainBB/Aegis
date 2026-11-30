@@ -4125,7 +4125,14 @@ export function getDeepseekSessionCost(sessionId: string): { usd: number | null 
 
 /** Interpret legacy zeros conservatively; new adapters persist explicit provenance. */
 function storedAgentCost(provider: AgentProvider, result: StoredClaudeResultMessage, model: string, atMs: number) {
-  if (result.costDetails) return result.costDetails;
+  // Antigravity turns stored before API pricing was added (or before a model
+  // was listed) recorded an empty unpriced costDetails; re-estimate them from
+  // their saved tokens instead of locking them at $0.
+  const canBackfillAntigravity = provider === 'antigravity'
+    && Boolean(result.costDetails)
+    && result.costDetails!.reportedCount === 0
+    && result.costDetails!.estimatedCount === 0;
+  if (result.costDetails && !canBackfillAntigravity) return result.costDetails;
   const details = emptyCostDetails();
   if (provider === 'deepseek') {
     const usd = getStoredDeepseekResultCost(result, model, atMs);
@@ -4149,6 +4156,9 @@ function applyCostMode(report: ClaudeUsageReport, costs: ReturnType<typeof empty
   const priced = costs.reportedCount + costs.estimatedCount;
   report.costMode = costs.unpricedCount ? priced ? 'partial' : 'unavailable'
     : costs.estimatedCount ? 'estimated' : 'actual';
+  if (models.size > 0) {
+    report.costCoverage = { pricedTokens: 0, unpricedTokens: 0, unpricedModels: [...models] };
+  }
   // Per-provider links cannot use Codex's OpenAI-only costBasis UI.
   report.note = !priced ? 'No reliable USD cost is available for this usage.' : costs.estimatedCount
     ? 'Agent-returned USD costs take priority. Missing amounts use verified official API token prices, including cache discounts. API equivalents are estimates, not subscription bills.'
@@ -4383,7 +4393,11 @@ function claudeTurnUsage(
  * Copies from another task are left out: they were paid for there.
  * This is what /cost reports, by the same rules as the usage report.
  */
-export function sumUsageCostUsd(provider: AgentProvider, messages: readonly StreamMessage[]): number {
+export function sumUsageCostUsd(
+  provider: AgentProvider,
+  messages: readonly StreamMessage[],
+  sessionModel: string | null = null
+): number {
   let previous: ClaudeRunningTotals | undefined;
   let costUsd = 0;
   for (const message of messages) {
@@ -4394,7 +4408,18 @@ export function sumUsageCostUsd(provider: AgentProvider, messages: readonly Stre
       // another agent's delegated turn (sourceProvider) is not.
       const insideTotals = provider === 'claude' && message.type === 'result'
         && !message.sourceProvider && Boolean(message.parentToolUseId || message.agentId);
-      if (!insideTotals) costUsd += toNumber(message.total_cost_usd);
+      if (!insideTotals) {
+        const stored = toNumber(message.total_cost_usd);
+        if (stored > 0 || provider !== 'antigravity' || message.costSource !== 'unavailable') {
+          costUsd += stored;
+        } else {
+          const result = message as StoredClaudeResultMessage;
+          const model = resolveUsageRowModel(provider, sessionModel, (result as { model?: unknown }).model);
+          const atMs = toNumber((result as { createdAt?: unknown }).createdAt) || Date.now();
+          const estimated = storedAgentCost(provider, result, model, atMs);
+          costUsd += estimated.reportedUsd + estimated.estimatedUsd;
+        }
+      }
       continue;
     }
     costUsd += claudeTurnUsage(previous, totals, (message as StoredClaudeResultMessage).usage).costUsd;
