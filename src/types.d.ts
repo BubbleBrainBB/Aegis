@@ -263,6 +263,7 @@ declare global {
     getCodexUsageReport: (days?: ClaudeUsageRangeDays) => Promise<ClaudeUsageReport>;
     getCodexRateLimits: () => Promise<CodexRateLimitReport>;
     getClaudePlanUsage: () => Promise<import('./shared/types').ClaudePlanUsageReport>;
+    getDevinPlanUsage: () => Promise<import('./shared/types').DevinPlanUsageReport | null>;
     getGrokPlanUsage: () => Promise<import('./shared/types').GrokPlanUsageReport>;
     getQoderPlanUsage: () => Promise<import('./shared/types').QoderPlanUsageReport | null>;
     getDeepseekBalance: () => Promise<import('./shared/types').DeepseekBalanceReport>;

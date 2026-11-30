@@ -543,6 +543,10 @@ contextBridge.exposeInMainWorld('electron', {
     return ipcRenderer.invoke('get-claude-plan-usage');
   },
 
+  getDevinPlanUsage: () => {
+    return ipcRenderer.invoke('get-devin-plan-usage');
+  },
+
   getGrokPlanUsage: () => {
     return ipcRenderer.invoke('get-grok-plan-usage');
   },

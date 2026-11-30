@@ -29,12 +29,13 @@ import type {
   CodexRateLimitSnapshot,
   CodexRateLimitWindow,
   DeepseekBalanceReport,
+  DevinPlanUsageReport,
   GrokPlanUsageReport,
   QoderPlanUsageReport,
   UsageSettingsProvider,
 } from '../../types';
 import { useKimiModelConfig } from '../../hooks/useKimiModelConfig';
-import { usePlanUsage } from '../../hooks/usePlanUsage';
+import { useDevinPlanUsage, usePlanUsage } from '../../hooks/usePlanUsage';
 import { useAgentUsageReport, useAgentUsageReports } from '../../hooks/useAgentUsageReport';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -271,6 +272,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
     usePlanUsage('codex', activeProvider === 'codex');
   const { report: claudePlanUsage, loading: claudePlanUsageLoading, error: claudePlanUsageError } =
     usePlanUsage('claude', activeProvider === 'claude');
+  const { report: devinPlanUsage, loading: devinPlanUsageLoading, error: devinPlanUsageError } =
+    useDevinPlanUsage(activeProvider === 'devin');
   const { report: grokPlanUsage, loading: grokPlanUsageLoading, error: grokPlanUsageError } =
     usePlanUsage('grok', activeProvider === 'grok');
   const { report: qoderPlanUsage, loading: qoderPlanUsageLoading, error: qoderPlanUsageError } =
@@ -309,7 +312,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
   const planLimits =
     activeProvider === 'claude' ? claudePlanLimits(claudePlanUsage, claudePlanUsageLoading, claudePlanUsageError)
       : activeProvider === 'codex' ? codexPlanLimits(codexRateLimits, codexRateLimitsLoading, codexRateLimitsError)
-        : activeProvider === 'grok' ? grokPlanLimits(grokPlanUsage, grokPlanUsageLoading, grokPlanUsageError)
+        : activeProvider === 'devin' ? devinPlanLimits(devinPlanUsage, devinPlanUsageLoading, devinPlanUsageError)
+          : activeProvider === 'grok' ? grokPlanLimits(grokPlanUsage, grokPlanUsageLoading, grokPlanUsageError)
           : activeProvider === 'qoder' ? qoderPlanLimits(qoderPlanUsage, qoderPlanUsageLoading, qoderPlanUsageError)
             : activeProvider === 'deepseek' ? deepseekBalanceLimits(deepseekBalance, deepseekBalanceLoading, deepseekBalanceError)
               : null;
@@ -1138,6 +1142,21 @@ function claudePlanLimits(report: ClaudePlanUsageReport | null, loading: boolean
   return { title, plan: r.subscriptionType ? `Claude ${formatPlanName(r.subscriptionType)}` : null, chips: chips.filter((chip) => chip.window !== null || chip.value), loading, error, empty: null };
 }
 
+function devinPlanLimits(report: DevinPlanUsageReport | null, loading: boolean, error: string | null): PlanLimits {
+  const title = 'Devin plan limits';
+  const base = planLimitsBase(title, loading, error, Boolean(report), 'Devin plan usage');
+  if (base) return { ...base, plan: null, chips: [] };
+  const r = report!;
+  const chips: PlanLimitChip[] = [];
+  if (r.daily.remainingPercent !== null) {
+    chips.push({ key: 'daily', label: 'Daily', window: devinPlanWindowToTile(r.daily.remainingPercent, r.daily.resetsAt, 1_440) });
+  }
+  if (r.weekly.remainingPercent !== null) {
+    chips.push({ key: 'weekly', label: 'Weekly', window: devinPlanWindowToTile(r.weekly.remainingPercent, r.weekly.resetsAt, 10_080) });
+  }
+  return { title, plan: r.subscriptionTier, chips, loading, error, empty: chips.length ? null : 'No Devin plan usage data available.' };
+}
+
 function codexPlanLimits(report: CodexRateLimitReport | null, loading: boolean, error: string | null): PlanLimits {
   const title = 'Codex limits';
   const entries = getCodexRateLimitEntries(report);
@@ -1422,6 +1441,19 @@ function normalizeUsageLoadError(error: unknown, channel: string): string {
 }
 
 /* ---------- Codex limits ---------- */
+
+function devinPlanWindowToTile(
+  remainingPercent: number,
+  resetsAt: number | null,
+  windowDurationMins: number,
+): CodexRateLimitWindow {
+  return {
+    usedPercent: 100 - remainingPercent,
+    remainingPercent,
+    windowDurationMins,
+    resetsAt,
+  };
+}
 
 function claudePlanWindowToTile(
   window: ClaudePlanUsageWindow | null,

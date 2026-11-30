@@ -75,7 +75,7 @@ window.electron={
  getKimiModelConfig:async()=>({availableModels:[],options:[]}),
  getBubbleProvidersConfig:async()=>({defaultProviderId:null,providers:['google','openai','zai','zhipuai-coding-plan','fireworks','openrouter'].map(id=>({id,name:id,hasApiKey:true,enabled:true,isDefault:false,configured:true}))}),
  getAgentUsageReport:async(provider,days)=>{calls.push(provider+':'+days);if(held&&held.match(provider,days))await new Promise(resolve=>held.release.push(resolve));if(fail)throw Error('Offline');return report(provider,days)},
- getCodexRateLimits:async()=>null,getClaudePlanUsage:async()=>{throw Error('No subscription')},getGrokPlanUsage:async()=>{throw Error('No subscription')},getQoderPlanUsage:async()=>null,
+ getCodexRateLimits:async()=>null,getClaudePlanUsage:async()=>{throw Error('No subscription')},getDevinPlanUsage:async()=>null,getGrokPlanUsage:async()=>{throw Error('No subscription')},getQoderPlanUsage:async()=>null,
 };
 const {useAppStore}=await import('/src/ui/store/useAppStore');
 const {ClaudeUsageSettingsContent}=await import('/src/ui/components/settings/ClaudeUsageSettings');

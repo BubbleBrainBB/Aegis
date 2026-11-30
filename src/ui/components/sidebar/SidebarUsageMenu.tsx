@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import './SidebarUsageMenu.css';
-import { usePlanUsage } from '../../hooks/usePlanUsage';
+import { useDevinPlanUsage, usePlanUsage } from '../../hooks/usePlanUsage';
 import { prefetchAgentUsageReport, useAgentUsageReports } from '../../hooks/useAgentUsageReport';
 import { useAppStore } from '../../store/useAppStore';
 import type { AgentProvider } from '../../types';
 import { PROVIDERS } from '../../utils/provider';
 import {
-  claudePlan, codexPlan, deepseekPlan, formatReset, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
   type UsageBalance, type UsagePlan, type UsageWindow,
 } from '../../utils/usage-menu-model';
 import { ProviderIcon } from '../AgentModelPicker';
@@ -16,7 +16,7 @@ import {
 } from '../ui/dropdown-menu';
 
 // DeepSeek Harness has no plan; its row is the API account's balance.
-const PLAN_PROVIDERS = ['claude', 'codex', 'grok', 'qoder', 'deepseek'] as const;
+const PLAN_PROVIDERS = ['claude', 'codex', 'devin', 'grok', 'qoder', 'deepseek'] as const;
 type PlanProvider = (typeof PLAN_PROVIDERS)[number];
 /** Marks drawn in black or white, following the theme. */
 const MONOCHROME = new Set<AgentProvider>(['claude', 'codex', 'kimi', 'grok', 'pi', 'bubble']);
@@ -56,12 +56,15 @@ export function SidebarUsageButton() {
   });
   const claude = usePlanUsage('claude', false);
   const codex = usePlanUsage('codex', false);
+  // Once loaded, keep the active Devin ring in sync with external CLI account switches.
+  const devin = useDevinPlanUsage(provider === 'devin', true);
   const grok = usePlanUsage('grok', false);
   const qoder = usePlanUsage('qoder', false);
   const deepseek = usePlanUsage('deepseek', false);
   const plans: Record<PlanProvider, UsagePlan | null> = {
     claude: claudePlan(claude.report),
     codex: codexPlan(codex.report),
+    devin: devinPlan(devin.report),
     grok: grokPlan(grok.report),
     qoder: qoderPlan(qoder.report),
     deepseek: deepseekPlan(deepseek.report),
@@ -131,13 +134,15 @@ function UsageMenuBody({ open }: { open: boolean }) {
   );
   const claude = usePlanUsage('claude', open);
   const codex = usePlanUsage('codex', open);
+  const devin = useDevinPlanUsage(open);
   const grok = usePlanUsage('grok', open);
   const qoder = usePlanUsage('qoder', open);
   const deepseek = usePlanUsage('deepseek', open);
-  const planSnapshots = { claude, codex, grok, qoder, deepseek };
+  const planSnapshots = { claude, codex, devin, grok, qoder, deepseek };
   const plans: Record<PlanProvider, UsagePlan | null> = {
     claude: claudePlan(claude.report),
     codex: codexPlan(codex.report),
+    devin: devinPlan(devin.report),
     grok: grokPlan(grok.report),
     qoder: qoderPlan(qoder.report),
     deepseek: deepseekPlan(deepseek.report),
