@@ -4176,7 +4176,12 @@ button.aegis-mdx-metadata-key:hover {
 .aegis-new-thread-composer [role="textbox"] { max-height: min(200px, 35vh); }
 
 @container new-thread (max-width: 640px) {
-  .aegis-new-thread-hero { padding-inline: 16px; padding-bottom: 40px; }
+  .aegis-new-thread-hero {
+    min-height: 0;
+    overflow-y: auto;
+    align-items: safe flex-end;
+    padding: 0 16px clamp(8px, 4vh, 40px);
+  }
   .aegis-new-thread-composer-zone { padding-inline: 16px; }
   .aegis-new-thread-heading { font-size: calc(21px * var(--ui-font-scale, 1)); }
   .aegis-new-thread-composer-tray { --new-thread-composer-radius: 20px; }

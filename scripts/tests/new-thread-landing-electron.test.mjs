@@ -144,6 +144,10 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   // No stale Git controls from the previous project while new metadata loads.
   await select('[aria-label^="Switch project:"]','Long');
   await shot('long-project');
+  win.setContentSize(390,600);
+  await until('innerWidth===390 && innerHeight<=600','short narrow viewport');
+  const compact=await measure();
+  assert(Math.abs(compact.height-compact.composer.bottom-16)<2,'long project names keep the composer anchored in short narrow windows: '+JSON.stringify(compact));
   win.setContentSize(390,700);await delay(200);
   const narrow=await measure();assert(Math.abs(narrow.height-narrow.composer.bottom-16)<2);
   await checkContextTray();
