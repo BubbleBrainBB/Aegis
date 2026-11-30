@@ -4,6 +4,10 @@ import { canonicalProjectPath } from './project-paths';
 import type { SessionOrganizationChange, SessionOrganizationSnapshot } from '../../shared/session-organization';
 import type { SessionPullRequest } from '../../shared/types';
 import type { TurnReport } from '../../shared/turn-report';
+import {
+  extractAssistantPreviewFromMessage,
+  extractLatestAssistantPreview,
+} from '../../shared/assistant-preview';
 import Database from 'better-sqlite3';
 import { app } from 'electron';
 import { createHash } from 'crypto';
@@ -623,6 +627,8 @@ export function initialize(): void {
   ensureColumn('sessions', 'handoff_source_session_id', 'TEXT');
   // The agent's report of how its latest turn ended (shared/turn-report.ts), as JSON.
   ensureColumn('sessions', 'turn_report', 'TEXT');
+  // Plain-text snippet of the latest top-level assistant reply, for sidebar previews.
+  ensureColumn('sessions', 'last_assistant_preview', 'TEXT');
   // The task's short number (#128); see assignTaskNumber.
   ensureColumn('sessions', 'task_number', 'INTEGER');
   getDb().exec(`
@@ -720,6 +726,12 @@ export function initialize(): void {
     const markedCopies = markResultsCopiedBeforeMarking();
     if (markedCopies > 0) {
       console.log(`[session-store] Marked ${markedCopies} results copied by earlier forks and handoffs; usage reports no longer count them twice.`);
+    }
+  });
+  runStoredRowPassOnce('last-assistant-preview', () => {
+    const filled = backfillLastAssistantPreviews();
+    if (filled > 0) {
+      console.log(`[session-store] Backfilled ${filled} session assistant previews.`);
     }
   });
 }
@@ -2784,6 +2796,13 @@ export function addMessage(sessionId: string, message: StreamMessage, options?: 
     record.createdAt
   );
 
+  if (message.type === 'assistant') {
+    const preview = extractAssistantPreviewFromMessage(message);
+    if (preview) {
+      getDb().prepare('UPDATE sessions SET last_assistant_preview = ? WHERE id = ?').run(preview, sessionId);
+    }
+  }
+
   if (
     message.type === 'result' ||
     message.type === 'usage_record' ||
@@ -2852,6 +2871,8 @@ export function replaceSessionHistory(sessionId: string, messages: StreamMessage
         record.createdAt
       );
     }
+    const latestPreview = extractLatestAssistantPreview(nextMessages) ?? '';
+    getDb().prepare('UPDATE sessions SET last_assistant_preview = ? WHERE id = ?').run(latestPreview, sessionId);
   });
 
   transaction(messages);
@@ -3946,6 +3967,52 @@ function backfillClaudeSessionModelsFromInitMessages(): number {
   });
   transaction();
   return updates.size;
+}
+
+/**
+ * One-time backfill of `sessions.last_assistant_preview` from each session's
+ * most recent top-level assistant text message. Inspects at most the latest 16
+ * assistant rows per session so even large histories finish quickly.
+ */
+function backfillLastAssistantPreviews(): number {
+  const database = getDb();
+  const pending = database
+    .prepare('SELECT id FROM sessions WHERE last_assistant_preview IS NULL')
+    .all() as Array<{ id: string }>;
+  if (pending.length === 0) return 0;
+
+  const recentAssistantRows = database.prepare(`
+    SELECT data, created_at
+    FROM messages
+    WHERE session_id = ? AND message_type = 'assistant'
+    ORDER BY COALESCE(sort_key, created_at) DESC, created_at DESC
+    LIMIT 16
+  `);
+  const updateStmt = database.prepare('UPDATE sessions SET last_assistant_preview = ? WHERE id = ?');
+
+  let populated = 0;
+  const transaction = database.transaction(() => {
+    for (const session of pending) {
+      let preview: string | null = null;
+      const rows = recentAssistantRows.all(session.id) as Array<{ data: string; created_at: number }>;
+      for (const row of rows) {
+        try {
+          const parsed = readStoredMessagePayload(row.data, row.created_at);
+          const candidate = extractAssistantPreviewFromMessage(parsed);
+          if (candidate) {
+            preview = candidate;
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+      if (preview) populated += 1;
+      updateStmt.run(preview ?? '', session.id);
+    }
+  });
+  transaction();
+  return populated;
 }
 
 export function getClaudeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsageReport {

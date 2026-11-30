@@ -1720,6 +1720,8 @@ export interface SessionInfo {
   /** Set when this session was created by handing off from another agent. */
   /** How the agent says its latest turn ended (shared/turn-report.ts); null when it did not say. */
   turnReport?: import('./turn-report').TurnReport | null;
+  /** Compact plain-text snippet of the latest top-level assistant reply, for sidebar previews. */
+  lastAssistantPreview?: string | null;
   handoffSourceProvider?: AgentProvider | null;
   latestClaudeModelUsage?: LatestClaudeModelUsage;
   /** Set when this session runs on another Mac; everything about it stays there. */
