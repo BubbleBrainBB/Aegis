@@ -555,6 +555,28 @@ app.whenReady().then(async()=>{
   store.addMessage(grok.id,result({model:'claude-sonnet-4-6',costSource:'unavailable',usage:{input_tokens:100,output_tokens:1}}));
   const grokModels=store.getAgentUsageReport('grok',365).models.map(m=>m.model);
   assert(grokModels.includes('Grok')&&!grokModels.includes('claude-sonnet-4-6'),'an SDK alias still falls back to the provider label');
+  // Antigravity: API-equivalent cost for known Gemini/Claude models, including legacy rows saved with empty unpriced costDetails.
+  {
+   const agy=store.createSession({provider:'antigravity',model:'gemini-4-neon',cwd:temp,title:'Antigravity cost'});
+   const legacyUnpriced={reportedUsd:0,estimatedUsd:0,reportedCount:0,estimatedCount:0,unpricedCount:1};
+   const neonUsage={input_tokens:200000,output_tokens:10000,cache_read_input_tokens:4000000,cache_creation_input_tokens:0,total_tokens:4210000};
+   const expectedNeon=(200000*3+4000000*.15+10000*15)/1e6; // 0.60 + 0.60 + 0.15 = $1.35
+   // Legacy row (saved before API pricing existed) + zero-token self-started turn.
+   store.addMessage(agy.id,result({model:'gemini-4-neon',total_cost_usd:0,costSource:'unavailable',costDetails:legacyUnpriced,usage:neonUsage}));
+   store.addMessage(agy.id,result({model:'gemini-4-neon',total_cost_usd:0,costSource:'unavailable',costDetails:legacyUnpriced,usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0,total_tokens:0}}));
+   const agyBeforeUnpriced=store.getAgentUsageReport('antigravity',365);
+   assert.equal(agyBeforeUnpriced.costMode,'estimated','legacy Antigravity rows backfill cleanly and zero-token self-turns stay estimated');
+   near(agyBeforeUnpriced.totals.totalCostUsd,expectedNeon);
+   near(typed(agyBeforeUnpriced),expectedNeon);
+   assert.deepEqual(typeTokens(agyBeforeUnpriced),[200000,4000000,0,10000]);
+   near(store.sumUsageCostUsd('antigravity',store.getSessionHistory(agy.id),agy.model),expectedNeon);
+   // A model without an official API price stays unpriced and surfaces in costCoverage.
+   store.addMessage(agy.id,result({model:'gpt-oss-120b-medium',total_cost_usd:0,costSource:'unavailable',costDetails:legacyUnpriced,usage:{input_tokens:10000,output_tokens:500,cache_read_input_tokens:0,cache_creation_input_tokens:0,total_tokens:10500}}));
+   const agyPartial=store.getAgentUsageReport('antigravity',365);
+   assert.equal(agyPartial.costMode,'partial');
+   near(agyPartial.totals.totalCostUsd,expectedNeon);
+   assert.deepEqual(agyPartial.costCoverage?.unpricedModels,['gpt-oss-120b-medium']);
+  }
   const win=new BrowserWindow({width:1140,height:900,show:false,webPreferences:{backgroundThrottling:false}});
   const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
   const js=code=>win.webContents.executeJavaScript(code);

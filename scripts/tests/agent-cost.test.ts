@@ -66,6 +66,37 @@ near(estimateAgentApiCost('minimax', 'MiniMax-M3', longM3, Date.now(), true), (1
 assert.equal(estimateAgentApiCost('minimax', 'MiniMax-M3', longM3), null, 'a turn aggregate past 512K cannot be tiered');
 near(estimateAgentApiCost('minimax', 'MiniMax-M3.1-Flash', longM3), (100000 * .15 + 450000 * .015 + 1000 * .6) / 1e6);
 assert.equal(estimateAgentApiCost('minimax', 'm:minimax:MiniMax-M4:v:', minimaxUsage), null, 'unknown models stay unpriced');
+// Google Gemini Developer API models (used by Antigravity, Bubble, Pi, OpenCode):
+// uncached input and cached reads are reported separately on Antigravity.
+const agyUsage = { input_tokens: 100_000, output_tokens: 2_000, cache_read_input_tokens: 500_000, cache_creation_input_tokens: 0 };
+assert.deepEqual(usageTokenParts('antigravity', agyUsage), { input: 100_000, cacheRead: 500_000, cacheWrite: 0, output: 2_000 });
+near(estimateAgentApiCost('antigravity', 'gemini-4-neon', agyUsage), (100_000 * 3 + 500_000 * 0.15 + 2_000 * 15) / 1e6);
+near(estimateAgentApiCost('antigravity', 'gemini-4-hydrogen', agyUsage), (100_000 * 1.5 + 500_000 * 0.075 + 2_000 * 7.5) / 1e6);
+// Gemini 4 Carbon / Argon transition from intro ($2/$0.10/$10) to standard ($4/$0.20/$20) on 2026-12-01 UTC.
+const beforeDec2026 = Date.UTC(2026, 10, 29, 12);
+const onDec2026 = Date.UTC(2026, 11, 1, 0);
+for (const model of ['gemini-4-carbon', 'gemini-4-argon']) {
+  near(estimateAgentApiCost('antigravity', model, agyUsage, beforeDec2026), (100_000 * 2 + 500_000 * 0.1 + 2_000 * 10) / 1e6);
+  near(estimateAgentApiCost('antigravity', model, agyUsage, onDec2026), (100_000 * 4 + 500_000 * 0.2 + 2_000 * 20) / 1e6);
+}
+// Gemini 3.8 Flash transitions from intro ($0.75/$0.075/$3.75) to standard ($1.50/$0.15/$7.50) on 2027-01-01 UTC.
+const beforeJan2027 = Date.UTC(2026, 11, 31, 23);
+const onJan2027 = Date.UTC(2027, 0, 1, 0);
+near(estimateAgentApiCost('antigravity', 'gemini-3.8-flash', agyUsage, beforeJan2027), (100_000 * 0.75 + 500_000 * 0.075 + 2_000 * 3.75) / 1e6);
+near(estimateAgentApiCost('antigravity', 'gemini-3.8-flash', agyUsage, onJan2027), (100_000 * 1.5 + 500_000 * 0.15 + 2_000 * 7.5) / 1e6);
+// Gemini 3.1 Pro / 2.5 Pro step up past 200K per request; turn aggregates past 200K stay unpriced.
+near(estimateAgentApiCost('antigravity', 'gemini-3.1-pro', { input_tokens: 50_000, output_tokens: 1_000, cache_read_input_tokens: 100_000 }), (50_000 * 2 + 100_000 * 0.2 + 1_000 * 12) / 1e6);
+assert.equal(estimateAgentApiCost('antigravity', 'gemini-3.1-pro', agyUsage), null, 'turn aggregate past 200K cannot be tiered');
+near(estimateAgentApiCost('antigravity', 'gemini-3.1-pro-preview', agyUsage, Date.now(), true), (100_000 * 4 + 500_000 * 0.4 + 2_000 * 18) / 1e6);
+near(estimateAgentApiCost('antigravity', 'gemini-2.5-flash', agyUsage), (100_000 * 0.3 + 500_000 * 0.03 + 2_000 * 2.5) / 1e6);
+// Antigravity also offers Claude models (priced via CLAUDE_PRICES) and non-API models (stay unpriced).
+near(estimateAgentApiCost('antigravity', 'claude-opus-5-5', agyUsage), (100_000 * 4 + 500_000 * 0.2 + 2_000 * 20) / 1e6);
+near(estimateAgentApiCost('antigravity', 'claude-sonnet-5-5', agyUsage), (100_000 * 2 + 500_000 * 0.1 + 2_000 * 10) / 1e6);
+assert.equal(estimateAgentApiCost('antigravity', 'gpt-oss-120b-medium', agyUsage), null, 'open-weights model has no official API price');
+assert.equal(estimateAgentApiCost('antigravity', 'gemini-pro-orchestrator-neon', agyUsage), null, 'dual-model orchestrator has no per-model split');
+// Qualified Gemini ids from Bubble/OpenRouter work too (Bubble subtracts cached from input).
+near(estimateAgentApiCost('bubble', 'google:gemini-4-hydrogen', usage), (50_000 * 1.5 + 50_000 * 0.075 + 1_000 * 7.5) / 1e6);
+near(estimateAgentApiCost('bubble', 'openrouter:google/gemini-4-argon', usage, onDec2026), (50_000 * 4 + 50_000 * 0.2 + 1_000 * 20) / 1e6);
 const details = emptyCostDetails();
 addAgentCost(details, 'bubble', 'openai:gpt-5.5', usage, 42);
 addAgentCost(details, 'bubble', 'openai:gpt-5.5', usage, undefined);
@@ -93,9 +124,13 @@ for (const [provider, model, record] of [
   ['kimi', 'kimi-code/k3', usage], ['kimi', 'kimi-code/k3', writes], ['kimi', 'kimi-code/k3.1-pro', usage], ['kimi', 'kimi-for-coding/k3.1-pro', writes], ['devin', 'claude-opus-5-5-medium', usage], ['devin', 'gpt-6-1-sol-medium', usage], ['opencode', 'claude-fable-5-2', usage], ['kimi', 'moonshot-cn/kimi-k2.7-code-highspeed', writes],
   ['minimax', 'm:minimax:MiniMax-M3.1-Flash:v:thinking', minimaxUsage], ['minimax', 'MiniMax-M3', { ...minimaxUsage, cache_creation_input_tokens: 1000 }],
   ['opencode', 'claude-sonnet-4-6', usage], ['codex', 'gpt-5.6-sol', { input_tokens: 100000, output_tokens: 2000, cache_read_input_tokens: 30000, cache_creation_input_tokens: 10000 }],
+  ['antigravity', 'gemini-4-neon', agyUsage], ['antigravity', 'gemini-4-hydrogen', agyUsage],
+  ['antigravity', 'gemini-4-carbon', agyUsage], ['antigravity', 'gemini-3.8-flash', agyUsage],
 ] as const) {
   near(sumOf(apiCostWeights(provider, model, record)), estimateAgentApiCost(provider, model, record)!);
 }
+near(sumOf(apiCostWeights('antigravity', 'gemini-4-carbon', agyUsage, beforeDec2026)), estimateAgentApiCost('antigravity', 'gemini-4-carbon', agyUsage, beforeDec2026)!);
+near(sumOf(apiCostWeights('antigravity', 'gemini-4-carbon', agyUsage, onDec2026)), estimateAgentApiCost('antigravity', 'gemini-4-carbon', agyUsage, onDec2026)!);
 // Bubble and Codex count cached input inside input; the split takes it back out.
 assert.deepEqual(usageTokenParts('bubble', usage), { input: 50000, cacheRead: 50000, cacheWrite: 0, output: 1000 });
 assert.deepEqual(usageTokenParts('pi', usage), { input: 100000, cacheRead: 50000, cacheWrite: 0, output: 1000 });

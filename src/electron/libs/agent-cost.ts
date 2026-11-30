@@ -87,6 +87,51 @@ const MINIMAX_PRICES: Record<string, { rates: [number, number, number]; longCont
 };
 const MINIMAX_LONG_CONTEXT_TOKENS = 512_000;
 
+/** Google Gemini Developer API standard paid-tier rates, USD / million
+ * [input, cache read, output], verified 2026-11-29:
+ * https://ai.google.dev/gemini-api/docs/pricing
+ * Thinking tokens bill at the output rate; Gemini has no cache-write token
+ * tier (explicit cache storage is hourly), so written tokens bill as input.
+ * Gemini 4 and 3.8 Flash bill flat across their 1M context window; older Pro
+ * models step up past 200K input tokens per request. */
+interface GeminiPriceEntry {
+  rates: [number, number, number];
+  /** Introductory rates active before `endsAtMs` (UTC). */
+  intro?: { endsAtMs: number; rates: [number, number, number] };
+  /** Per-request long-context rates past `GEMINI_LONG_CONTEXT_TOKENS`. */
+  longContext?: [number, number, number];
+}
+const GEMINI_LONG_CONTEXT_TOKENS = 200_000;
+const GEMINI_4_CARBON_INTRO_END_MS = Date.UTC(2026, 11, 1); // 2026-12-01 00:00 UTC
+const GEMINI_38_FLASH_INTRO_END_MS = Date.UTC(2027, 0, 1);  // 2027-01-01 00:00 UTC
+const GEMINI_PRICES: Record<string, GeminiPriceEntry> = {
+  'gemini-4-neon': { rates: [3, 0.15, 15] },
+  'gemini-4-hydrogen': { rates: [1.5, 0.075, 7.5] },
+  'gemini-4-carbon': {
+    rates: [4, 0.2, 20],
+    intro: { endsAtMs: GEMINI_4_CARBON_INTRO_END_MS, rates: [2, 0.1, 10] },
+  },
+  'gemini-4-argon': {
+    rates: [4, 0.2, 20],
+    intro: { endsAtMs: GEMINI_4_CARBON_INTRO_END_MS, rates: [2, 0.1, 10] },
+  },
+  'gemini-3.8-flash': {
+    rates: [1.5, 0.15, 7.5],
+    intro: { endsAtMs: GEMINI_38_FLASH_INTRO_END_MS, rates: [0.75, 0.075, 3.75] },
+  },
+  'gemini-3.1-pro': { rates: [2, 0.2, 12], longContext: [4, 0.4, 18] },
+  'gemini-3.1-pro-preview': { rates: [2, 0.2, 12], longContext: [4, 0.4, 18] },
+  'gemini-2.5-pro': { rates: [1.25, 0.125, 10], longContext: [2.5, 0.25, 15] },
+  'gemini-2.5-flash': { rates: [0.3, 0.03, 2.5] },
+};
+
+function geminiPriceFor(id: string, atMs: number): { rates: [number, number, number]; longContext?: [number, number, number] } | null {
+  const entry = GEMINI_PRICES[id];
+  if (!entry) return null;
+  const rates = entry.intro && Number.isFinite(atMs) && atMs < entry.intro.endsAtMs ? entry.intro.rates : entry.rates;
+  return { rates, longContext: entry.longContext };
+}
+
 const count = (n: unknown) => validUsd(n) ? n : 0;
 
 // Devin names a model by id with a thinking level on the end and dashes for
@@ -116,7 +161,7 @@ export function usageTokenParts(provider: AgentProvider, usage: Usage | null | u
   const cacheRead = count(usage?.cache_read_input_tokens);
   const cacheWrite = count(usage?.cache_creation_input_tokens);
   // Bubble SDK promptTokens and Devin's inputTokens include cached input;
-  // Pi/Claude/OpenCode/Kimi expose uncached input and cache buckets separately.
+  // Pi/Claude/OpenCode/Kimi/Antigravity expose uncached input and cache buckets separately.
   const includesCache = provider === 'bubble' || provider === 'codex' || provider === 'devin';
   return {
     input: Math.max(0, count(usage?.input_tokens) - (includesCache ? cacheRead + cacheWrite : 0)),
@@ -178,6 +223,14 @@ export function estimateAgentApiCost(
     const rates = long && minimax.longContext ? minimax.longContext : minimax.rates;
     return ((input + write) * rates[0] + read * rates[1] + output * rates[2]) / 1_000_000;
   }
+  const gemini = geminiPriceFor(id, atMs);
+  if (gemini) {
+    const long = allInput > GEMINI_LONG_CONTEXT_TOKENS;
+    // A turn aggregate cannot tell whether one request crossed the boundary.
+    if (long && gemini.longContext && !perRequest) return null;
+    const rates = long && gemini.longContext ? gemini.longContext : gemini.rates;
+    return ((input + write) * rates[0] + read * rates[1] + output * rates[2]) / 1_000_000;
+  }
   const price = API_PRICES[id];
   if (price && kimiWritesByTtl(id)) {
     const cache = (usage as Usage & { cache_creation?: { ephemeral_1h_input_tokens?: number } }).cache_creation;
@@ -236,6 +289,8 @@ export function apiCostWeights(
   }
   const minimax = MINIMAX_PRICES[id];
   if (minimax) return at(minimax.rates[0], minimax.rates[1], minimax.rates[0], minimax.rates[2]);
+  const gemini = geminiPriceFor(id, atMs);
+  if (gemini) return at(gemini.rates[0], gemini.rates[1], gemini.rates[0], gemini.rates[2]);
   const price = API_PRICES[id];
   if (!price) return null;
   return at(price[0], price[1], kimiWritesByTtl(id) ? tiered(price[0], price[0] * 2) : price[0], price[2]);

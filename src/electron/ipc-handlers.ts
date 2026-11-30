@@ -2089,7 +2089,7 @@ function buildSessionCostSummary(session: ReturnType<typeof sessions.getSession>
   );
   const totalTokens = totalInputTokens + totalOutputTokens;
   // The same accounting as Settings > Usage: a Claude result's cost is a running total.
-  const totalCostUsd = sessions.sumUsageCostUsd(session.provider, usageMessages);
+  const totalCostUsd = sessions.sumUsageCostUsd(session.provider, usageMessages, session.model);
   const totalDurationMs = usageMessages.reduce(
     (sum, message) => sum + (message.duration_ms || 0),
     0
