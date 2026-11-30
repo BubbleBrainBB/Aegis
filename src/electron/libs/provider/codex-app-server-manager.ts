@@ -297,6 +297,11 @@ function envTimeout(name: string, fallback: number): number {
 
 const INITIALIZE_TIMEOUT_MS = envTimeout('AEGIS_CODEX_INITIALIZE_TIMEOUT_MS', 20_000);
 const REQUEST_TIMEOUT_MS = envTimeout('AEGIS_CODEX_REQUEST_TIMEOUT_MS', 30_000);
+// thread/start and thread/resume set up the whole thread before answering:
+// config, MCP servers, plugins, and Codex's own state under CODEX_HOME. With a
+// large CODEX_HOME and a slow network that has taken 70-150 s (codex 0.166,
+// measured outside Aegis), so the ordinary request limit failed good starts.
+const THREAD_START_TIMEOUT_MS = envTimeout('AEGIS_CODEX_THREAD_START_TIMEOUT_MS', 300_000);
 // plugin/install may download plugin content (git clone / remote fetch).
 const PLUGIN_INSTALL_TIMEOUT_MS = envTimeout('AEGIS_CODEX_PLUGIN_INSTALL_TIMEOUT_MS', 120_000);
 const TURN_TIMEOUT_MS = envTimeout('AEGIS_CODEX_TURN_TIMEOUT_MS', 300_000);
@@ -1227,7 +1232,7 @@ export class CodexAppServerManager extends EventEmitter {
             ...this.buildThreadPermissionOptions(cwd, options.codexPermissionMode, options.codexExecutionMode, isWorkflowReadOnly(threadId)),
             ...(await this.resolveServiceTierParam(threadId, options.model, options.codexFastMode)),
           },
-          REQUEST_TIMEOUT_MS
+          THREAD_START_TIMEOUT_MS
         )) as Record<string, unknown>;
       } catch (error) {
         if (!this.isResumeFallbackEligible(error)) {
@@ -1351,7 +1356,7 @@ export class CodexAppServerManager extends EventEmitter {
           options.workflowReadOnly === true
         ),
       },
-      REQUEST_TIMEOUT_MS
+      THREAD_START_TIMEOUT_MS
     )) as Record<string, unknown>;
   }
 

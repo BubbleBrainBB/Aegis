@@ -11,6 +11,8 @@
 // Initialize must absorb a cold node boot of the fake binary (~1s on CI).
 process.env.AEGIS_CODEX_INITIALIZE_TIMEOUT_MS = '3000';
 process.env.AEGIS_CODEX_REQUEST_TIMEOUT_MS = '2000';
+// Longer than the request limit, so a slow thread/start can be told apart.
+process.env.AEGIS_CODEX_THREAD_START_TIMEOUT_MS = '4500';
 process.env.AEGIS_CODEX_TURN_TIMEOUT_MS = '4000';
 process.env.AEGIS_CODEX_STOP_CONFIRM_TIMEOUT_MS = '250';
 process.env.AEGIS_CODEX_CONFIG_READ_TIMEOUT_MS = '100';
@@ -2453,11 +2455,61 @@ async function testDesignCanvasInstructions() {
   }
 }
 
+// ── Slow thread start ─────────────────────────────────────────────────────
+// codex sets up MCP servers, plugins and its own state before it answers
+// thread/start or thread/resume; that has taken far longer than an ordinary
+// request, so those two calls get their own limit.
+async function testSlowThreadStart() {
+  console.log('Slow thread start');
+  const REQUEST_LIMIT_MS = Number(process.env.AEGIS_CODEX_REQUEST_TIMEOUT_MS);
+  const answerLate = (manager, result) => (message) => {
+    setTimeout(
+      () => manager.handleStdoutLine(JSON.stringify({ jsonrpc: '2.0', id: message.id, result })),
+      REQUEST_LIMIT_MS + 500
+    );
+    return undefined;
+  };
+
+  {
+    const { manager, responders } = createCapturingManager();
+    responders.set('thread/start', answerLate(manager, { thread: { id: 'p-slow', model: 'fake-model' }, cwd: '/tmp/proj' }));
+    const started = Date.now();
+    const session = await manager.createSession('slow-start', '/tmp/proj', undefined, {});
+    assert.equal(session.providerThreadId, 'p-slow');
+    assert.ok(Date.now() - started > REQUEST_LIMIT_MS, 'the answer came after the ordinary request limit');
+    ok('thread/start answered after the request limit still starts the thread');
+  }
+
+  {
+    const { manager, outbound, responders } = createCapturingManager();
+    responders.set('thread/resume', answerLate(manager, { thread: { id: 'p-saved', model: 'fake-model' }, cwd: '/tmp/proj' }));
+    responders.set('thread/start', () => ({ result: { thread: { id: 'p-fresh', model: 'fake-model' }, cwd: '/tmp/proj' } }));
+    const session = await manager.createSession('slow-resume', '/tmp/proj', 'p-saved', {});
+    assert.equal(session.providerThreadId, 'p-saved', 'a slow resume keeps the saved thread');
+    assert.equal(session.resumeFallback, undefined);
+    assert.ok(!outbound.some((m) => m.method === 'thread/start'), 'no fresh thread after a slow resume');
+    ok('thread/resume answered after the request limit keeps the saved thread');
+  }
+
+  {
+    const { manager, responders } = createCapturingManager();
+    responders.set('thread/start', () => undefined);
+    const started = Date.now();
+    await assert.rejects(
+      manager.createSession('never-starts', '/tmp/proj', undefined, {}),
+      (error) => error instanceof CodexRpcTransportError && error.message === 'Timed out waiting for thread/start'
+    );
+    assert.ok(Date.now() - started >= Number(process.env.AEGIS_CODEX_THREAD_START_TIMEOUT_MS) - 50);
+    ok('thread/start that never answers still times out, at the thread-start limit');
+  }
+}
+
 async function main() {
   await testTurnTerminals();
   await testAutoPermissionMode();
   await testServiceTier();
   await testDesignCanvasInstructions();
+  await testSlowThreadStart();
   await testMcpStatus();
   await testResume();
   await testTwoPhaseStop();

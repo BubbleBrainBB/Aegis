@@ -148,6 +148,10 @@ ok('packaging exclusion');
 
 console.log('\nL1 (injected fake SDK):');
 
+// A short start limit, so the slow-start checks below finish quickly. Set
+// before the adapter loads, which reads it once.
+const TEST_START_LIMIT_MS = 2_000;
+process.env.AEGIS_QODER_START_TIMEOUT_MS = String(TEST_START_LIMIT_MS);
 const { QoderSdkAdapter } = require('../dist-electron/electron/libs/provider/qoder-sdk-adapter.js');
 const { setQoderSdkForTests } = require('../dist-electron/electron/libs/provider/qoder-sdk-loader.js');
 
@@ -295,15 +299,19 @@ function makeFakeQuery(prompt, options, harness) {
   };
 
   const pushInit = () => {
-    if (state.initSent) return;
+    if (state.initSent || harness.neverInit) return;
     state.initSent = true;
-    push({
-      type: 'system',
-      subtype: 'init',
-      session_id: state.sessionId,
-      model: harness.model ?? 'auto',
-      permissionMode: options?.permissionMode ?? 'default',
-    });
+    const send = () =>
+      push({
+        type: 'system',
+        subtype: 'init',
+        session_id: state.sessionId,
+        model: harness.model ?? 'auto',
+        permissionMode: options?.permissionMode ?? 'default',
+      });
+    // A slow CLI start (sign-in, MCP servers, model list) sends it late.
+    if (harness.initDelayMs) setTimeout(send, harness.initDelayMs);
+    else send();
   };
   // The real CLI emits system.init right after spawn, BEFORE any user
   // message — the adapter awaits it prior to dispatching the first turn.
@@ -1033,6 +1041,48 @@ const messageEvents = (events) => events.filter((event) => event.type === 'messa
     'model-config IPC must gate the background warm-up on a machine CLI and never block on it'
   );
   ok('usage probe + IPC warm-up gate source pins');
+}
+
+// ── L1-13: slow start — the start limit, not the CLI's pace, decides ────────
+{
+  const { QODER_START_TIMEOUT_DEFAULT_MS } = require('../dist-electron/electron/libs/provider/qoder-sdk-adapter.js');
+  const sdkSource = read(require.resolve('@qoder-ai/qoder-agent-sdk'));
+  const sdkInitializeMs = Number(/static INITIALIZE_TIMEOUT_MS=([0-9e.]+);/.exec(sdkSource)?.[1]);
+  assert.ok(sdkInitializeMs > 0, "the SDK's own initialize limit is readable");
+  assert.ok(
+    QODER_START_TIMEOUT_DEFAULT_MS > sdkInitializeMs,
+    `the start limit (${QODER_START_TIMEOUT_DEFAULT_MS} ms) must outlast the SDK's initialize limit (${sdkInitializeMs} ms)`
+  );
+  ok("default start limit outlasts the SDK's own initialize limit");
+
+  const { sdk } = makeHarness({ initDelayMs: TEST_START_LIMIT_MS - 800 });
+  setQoderSdkForTests(sdk);
+  const adapter = new QoderSdkAdapter();
+  const started = Date.now();
+  await adapter.startSession({ provider: 'qoder', threadId: 'slow-start', cwd: '/tmp', prompt: 'hello' });
+  assert.ok(Date.now() - started >= TEST_START_LIMIT_MS - 850, 'the start waited for the late system.init');
+  assert.equal(adapter.hasSession('slow-start'), true);
+  await adapter.stopSession('slow-start');
+  ok('a late system.init within the limit still starts the session');
+
+  const silent = makeHarness({ neverInit: true, onTurn: async () => {} });
+  setQoderSdkForTests(silent.sdk);
+  const silentAdapter = new QoderSdkAdapter();
+  const silentStarted = Date.now();
+  // The adapter's start timer is unref'd; Electron keeps the app alive, here this does.
+  const keepAlive = setInterval(() => {}, 1_000);
+  try {
+    await assert.rejects(
+      silentAdapter.startSession({ provider: 'qoder', threadId: 'never-starts', cwd: '/tmp', prompt: 'hello' }),
+      /Qoder session initialization timed out/
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
+  assert.ok(Date.now() - silentStarted >= TEST_START_LIMIT_MS - 50, 'it gave up at the start limit');
+  assert.equal(silentAdapter.hasSession('never-starts'), false, 'no binding survives a failed start');
+  assert.equal(silent.harness.queries[0].state.closeCalls, 1, 'the query is closed');
+  ok('no system.init by the limit fails the start and closes the query');
 }
 
 setQoderSdkForTests(null);
