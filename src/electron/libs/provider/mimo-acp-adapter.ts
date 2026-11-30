@@ -1156,7 +1156,14 @@ export class MimoAcpAdapter implements ProviderAdapter {
         null
       );
     }
-    return options.find((option) => signature(option).includes('reject'))?.optionId || null;
+    // A plain decline answers once: a persistent reject is only ever an
+    // explicit pick, and without a one-time reject the request is cancelled.
+    // A kind decides; words inside an id count only for untyped options.
+    return (
+      options.find((option) => option.kind === 'reject_once')?.optionId ||
+      options.find((option) => !option.kind && /reject|deny/.test(option.optionId.toLowerCase()) && !option.optionId.toLowerCase().includes('always'))?.optionId ||
+      null
+    );
   }
 
   // ── Session updates ──────────────────────────────────────────────────────

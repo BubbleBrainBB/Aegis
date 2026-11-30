@@ -200,6 +200,9 @@ export interface PromptButtons {
   plan?: string;
 }
 
+/** The longest "don't ask again" scope a card shows (and so offers). */
+export const REMEMBER_SCOPE_LIMIT = 600;
+
 const codeBlock = (text: string) => "```\n" + clip(text, 2500).replace(/```/g, "ˋˋˋ") + "\n```";
 
 export function promptCard(request: PermissionRequestPayload, buttons: PromptButtons): El {
@@ -215,8 +218,15 @@ export function promptCard(request: PermissionRequestPayload, buttons: PromptBut
     if (files.length) elements.push(markdown(files.map((f) => `\`${escapeInline(f)}\``).join("\n"), true));
     if (str("reason")) elements.push(markdown(clip(str("reason"), 600), true));
     if (str("cwd")) elements.push(markdown(`In \`${escapeInline(str("cwd"))}\``, true));
+    // When the agent says what "don't ask again" covers (Qoder may save a
+    // rule to its settings for good), the card says so instead of "session".
+    // A scope too long to show whole is not offered here: the desktop card
+    // shows all of it.
+    const remember = str("rememberScope");
+    const canRemember = !!input.canAllowForSession && remember.length <= REMEMBER_SCOPE_LIMIT;
+    if (canRemember && remember) elements.push(markdown(`Don't ask again: ${remember}`, true));
     const row = [button("Allow once", buttons.token("once"), "primary")];
-    if (input.canAllowForSession) row.push(button("Allow for this session", buttons.token("session")));
+    if (canRemember) row.push(button(remember ? "Don't ask again" : "Allow for this session", buttons.token("session")));
     row.push(button("Deny", buttons.token("deny"), "danger"));
     elements.push(buttonRow(row));
     return simpleCard(`Approve ${request.toolName}`, elements, "orange");

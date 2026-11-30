@@ -64,6 +64,7 @@ import {
   type QoderUsageQuotaBucket,
   type QoderUserMessage,
 } from './qoder-sdk-loader';
+import { buildQoderCardHints } from './qoder-approval';
 
 /**
  * QoderSdkAdapter — ProviderAdapter over `@qoder-ai/qoder-agent-sdk` (1.0.15).
@@ -867,7 +868,15 @@ export class QoderSdkAdapter implements ProviderAdapter {
         { once: true }
       );
 
-      this.emit({ type: 'permission_request', threadId, requestId, toolName, input });
+      this.emit({
+        type: 'permission_request',
+        threadId,
+        requestId,
+        toolName,
+        // The tool's own arguments, unchanged; the card's view travels apart.
+        input,
+        card: buildQoderCardHints(toolName, input, session.cwd, options),
+      });
     });
   }
 

@@ -196,7 +196,16 @@ export type ProviderRuntimeEvent =
   // Incremental stdout/stderr from a running tool call. Transient display
   // data for the live tool card — never enters the transcript.
   | { type: 'tool_output_delta'; threadId: string; toolUseId: string; delta: string }
-  | { type: 'permission_request'; threadId: string; requestId: string; toolName: string; input: unknown }
+  | {
+      type: 'permission_request';
+      threadId: string;
+      requestId: string;
+      toolName: string;
+      /** The tool's own arguments, unchanged: host checks and auto-approval read them. */
+      input: unknown;
+      /** Display-only hints for the permission card (Qoder). */
+      card?: import('../../../shared/types').PermissionCardHints;
+    }
   // The provider resolved/abandoned a pending permission request itself
   // (process death, stop, serverRequest/resolved) — UI should drop the card.
   | { type: 'permission_dismissed'; threadId: string; requestId: string }

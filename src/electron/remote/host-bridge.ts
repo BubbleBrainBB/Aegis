@@ -374,6 +374,7 @@ export class RemoteHostBridge {
           sessionId: this.localId(host, permission.sessionId),
           toolUseId: requestId,
           toolName: permission.toolName,
+          remote: true,
           // Too large to send whole: the questions, or the command text, still draw the card.
           input: (permission.input ?? (permission.questions ? { questions: permission.questions } : { command: permission.detail })) as never,
         },

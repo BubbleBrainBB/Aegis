@@ -99,7 +99,7 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
         break;
       }
       case 'permission_request': {
-        void handlePermissionRequest(event.requestId, event.toolName, event.input);
+        void handlePermissionRequest(event.requestId, event.toolName, event.input, event.card);
         break;
       }
       case 'permission_dismissed': {
@@ -152,10 +152,11 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
   async function handlePermissionRequest(
     requestId: string,
     toolName: string,
-    input: unknown
+    input: unknown,
+    card?: import('../../shared/types').PermissionCardHints
   ): Promise<void> {
     try {
-      const result = await options.onPermissionRequest(requestId, toolName, input);
+      const result = await options.onPermissionRequest(requestId, toolName, input, card);
       await service.respondToRequest(threadId, requestId, result);
     } catch (error) {
       console.error('[ProviderService] Permission request failed:', error);

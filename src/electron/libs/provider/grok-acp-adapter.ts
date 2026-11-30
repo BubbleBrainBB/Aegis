@@ -1661,7 +1661,14 @@ export class GrokAcpAdapter implements ProviderAdapter {
     if (decision.behavior === 'allow') {
       return options.find((option) => !lowerKind(option).includes('reject'))?.optionId || options[0]?.optionId || null;
     }
-    return options.find((option) => lowerKind(option).includes('reject'))?.optionId || null;
+    // A plain decline answers once: a persistent reject is only ever an
+    // explicit pick, and without a one-time reject the request is cancelled.
+    // A kind decides; words inside an id count only for untyped options.
+    return (
+      options.find((option) => option.kind === 'reject_once')?.optionId ||
+      options.find((option) => !option.kind && /reject|deny/.test(option.optionId.toLowerCase()) && !option.optionId.toLowerCase().includes('always'))?.optionId ||
+      null
+    );
   }
 
   private emit(event: ProviderRuntimeEvent): void {
