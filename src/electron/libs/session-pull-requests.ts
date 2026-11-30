@@ -20,20 +20,32 @@ function pullRequestUrl(url: string) {
   return { owner: match[1], repo: match[2], number: Number(match[3]) };
 }
 
-export async function listTaskPullRequests(sessionId: string, refresh = false): Promise<SessionPullRequestView[]> {
+/**
+ * A task's PR associations. `refresh` re-reads each from GitHub and stores
+ * what changed, so the sidebar shows the same state as the Environment card;
+ * `onStored` runs once when anything was stored.
+ */
+export async function listTaskPullRequests(sessionId: string, refresh = false, onStored?: () => void): Promise<SessionPullRequestView[]> {
   getSession(sessionId);
   const items = sessions.listSessionPullRequests(sessionId);
   if (!refresh) return items.map(pr => ({ ...pr, lookupStatus: 'cached' }));
+  let stored = false;
   const results = await Promise.all(items.map(async pr => {
     const result = await getGitPullRequestInfo({ cwd: undefined, branch: pr.url, originRepo: pullRequestUrl(pr.url) });
     // A removed worktree must not prevent refreshing an associated PR by URL.
     const samePr = !!result.pr && await samePullRequest(result.pr.url, pr.url);
-    if (samePr && result.pr!.url !== pr.url) sessions.updateSessionPullRequestState(sessionId, { ...pr, ...result.pr! }, pr.url);
+    // Skip an association removed while the lookup ran: the update would match no row anyway.
+    if (samePr && (result.pr!.url !== pr.url || changed(pr, result.pr!)) &&
+        sessions.listSessionPullRequests(sessionId).some(item => item.url === pr.url && item.attachedAt === pr.attachedAt)) {
+      sessions.updateSessionPullRequestState(sessionId, { ...pr, ...result.pr! }, pr.url);
+      stored = true;
+    }
     return { ...pr, ...(samePr ? result.pr : null), lookupStatus: result.status === 'found' && !samePr ? 'unknown' as const : result.status };
   }));
   // Do not resurrect attachments removed while the network request was running
   // (nor ones folded into an association under the PR's new URL).
   const current = sessions.listSessionPullRequests(sessionId);
+  if (stored) onStored?.();
   return results.filter(pr => current.some(item => item.url === pr.url && item.attachedAt === pr.attachedAt));
 }
 
@@ -91,7 +103,7 @@ const SIDEBAR_LOOKUP_CONCURRENCY = 4;
 /** PRs found for live worktree branches that have no explicit association. */
 let branchPullRequests: Record<string, GitPullRequestSummary> = {};
 let sidebarRefreshedAt = 0;
-let sidebarRefresh: Promise<void> | null = null;
+let sidebarRefresh: Promise<boolean> | null = null;
 
 function summary(pr: GitPullRequestSummary): GitPullRequestSummary {
   return {
@@ -116,7 +128,9 @@ async function eachLimited<T>(items: T[], run: (item: T) => Promise<void>) {
   }));
 }
 
-async function refreshSidebarPullRequests() {
+/** Re-reads GitHub for every sidebar PR; resolves true when any answer changed. */
+async function refreshSidebarPullRequests(): Promise<boolean> {
+  let storedChange = false;
   const associations = sessions.listAllSessionPullRequests();
   // An open PR can still change; a merged or closed one is final once its
   // line counts are known (associations made before they were recorded).
@@ -124,6 +138,7 @@ async function refreshSidebarPullRequests() {
     const result = await getGitPullRequestInfo({ cwd: undefined, branch: pr.url, originRepo: pullRequestUrl(pr.url) });
     if (result.pr && (changed(pr, result.pr) || result.pr.url !== pr.url) && await samePullRequest(result.pr.url, pr.url)) {
       sessions.updateSessionPullRequestState(sessionId, { ...pr, ...result.pr }, pr.url);
+      storedChange = true;
     }
   });
   const associated = new Set(associations.map(({ sessionId }) => sessionId));
@@ -136,8 +151,27 @@ async function refreshSidebarPullRequests() {
     const result = await getGitPullRequestInfo({ cwd: row.worktree_path!, branch: env.headBranch, originRepo: env.originRepo });
     if (result.pr) found[row.id] = summary(result.pr);
   });
+  // Lookups finish in any order, so compare per session rather than as one string.
+  const ids = new Set([...Object.keys(found), ...Object.keys(branchPullRequests)]);
+  const branchChange = [...ids].some(id => {
+    const before = branchPullRequests[id], after = found[id];
+    return !before || !after || before.url !== after.url || changed(before, after);
+  });
   branchPullRequests = found;
   sidebarRefreshedAt = Date.now();
+  return storedChange || branchChange;
+}
+
+/**
+ * Re-checks GitHub now, past the once-a-minute limit, after an agent merged
+ * or closed a PR. A refresh already running may have read GitHub before the
+ * change, so this waits for it and runs another. Resolves true when any
+ * sidebar answer changed.
+ */
+export async function refreshSidebarPullRequestsNow(): Promise<boolean> {
+  await sidebarRefresh?.catch(() => false);
+  sidebarRefresh ??= refreshSidebarPullRequests().finally(() => { sidebarRefresh = null; });
+  return sidebarRefresh;
 }
 
 /**

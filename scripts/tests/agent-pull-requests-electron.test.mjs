@@ -43,6 +43,18 @@ app.whenReady().then(async()=>{
   agent.pullRequestCreatedBy(b.id,{type:'assistant',uuid:'t4',message:{content:[{type:'tool_use',id:'t4',name:'Bash',input:{command:['/bin/zsh','-lc','gh pr create --fill']}}]}});
   assert.equal(agent.pullRequestCreatedBy(b.id,result('t4','a pull request for branch "fix" into branch "master" already exists:\n'+url,true)),url,'argv commands and existing PRs');
 
+  // Merging or closing a PR finishes once its output arrives, whatever the exit code.
+  assert.equal(agent.pullRequestStateChangedBy(a.id,call('m1','gh pr merge 240 --merge --delete-branch')),false,'not until the result');
+  assert.equal(agent.pullRequestStateChangedBy(b.id,result('m1','✓ Merged')),false,'another session cannot take the result');
+  assert.equal(agent.pullRequestStateChangedBy(a.id,result('m1','✓ Merged pull request\nfailed to delete local branch',true)),true,'a failed exit still refreshes');
+  assert.equal(agent.pullRequestStateChangedBy(a.id,result('m1','✓ Merged')),false,'a result is consumed once');
+  for(const [id,command] of [['m2','cd repo && gh pr close 3'],['m3','/bin/zsh -lc "gh pr reopen 3"'],['m4','gh pr ready 3'],['m5','gh api -X PUT repos/test/project/pulls/3/merge']]){
+    agent.pullRequestStateChangedBy(a.id,call(id,command));assert.equal(agent.pullRequestStateChangedBy(a.id,result(id,'')),true,command);
+  }
+  for(const [id,command] of [['m6','gh pr view 3'],['m7','grep -rn "gh pr merge" src'],['m8','gh pr create --fill'],['m9','gh api repos/test/project/pulls/3']]){
+    agent.pullRequestStateChangedBy(a.id,call(id,command));assert.equal(agent.pullRequestStateChangedBy(a.id,result(id,'')),false,command);
+  }
+
   // Attaching re-reads the PR and only accepts this workspace's repositories.
   assert.equal(await agent.attachAgentPullRequest(a.id,'https://github.com/other/repo/pull/42'),false,'foreign repository');
   await assert.rejects(agent.attachAgentPullRequest(a.id,url.replace('42','404')),'unknown PR');
@@ -73,7 +85,7 @@ app.whenReady().then(async()=>{
   delete process.env.GH_HOST;
   assert.equal(sessions.listSessionPullRequests(c.id).length,1);
   assert.ok(views().length>0&&views().every(v=>v.startsWith('https://github.com/')),'lookups pin github.com: '+views());
-  sessions.close();console.log('agent-pull-requests: gh pr create detection, repository guard, verification, sidebar association, transferred repository passed');app.exit(0);
+  sessions.close();console.log('agent-pull-requests: gh pr create detection, gh pr merge detection, repository guard, verification, sidebar association, transferred repository passed');app.exit(0);
  }catch(error){console.error(error);app.exit(1)}
 });
 `;

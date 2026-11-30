@@ -11,7 +11,9 @@ export function notifySessionPullRequestsChanged(sessionId: string) {
 
 export function setupSessionPullRequestsIPC() {
   const changed = notifySessionPullRequestsChanged;
-  ipcMainHandle('list-session-pull-requests', (_, sessionId: string, refresh?: boolean) => listTaskPullRequests(sessionId, refresh === true));
+  // A refresh that stored a new state (say, merged) tells the sidebar at once instead of at its next poll.
+  ipcMainHandle('list-session-pull-requests', (_, sessionId: string, refresh?: boolean) =>
+    listTaskPullRequests(sessionId, refresh === true, () => changed(sessionId)));
   ipcMainHandle('list-sidebar-pull-requests', (_, refresh?: boolean) => listSidebarPullRequests(refresh === true));
   ipcMainHandle('list-settled-worktree-sessions', () => listSettledWorktreeSessions());
   ipcMainHandle('attach-session-pull-request', async (_, input: AttachSessionPullRequestInput) => {
