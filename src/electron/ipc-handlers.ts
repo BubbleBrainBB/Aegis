@@ -221,6 +221,7 @@ import { buildWarmSendOptions } from './libs/warm-send-options';
 import { findMachineQoderCli } from './libs/provider/qoder-sdk-loader';
 import { getCodexRuntimeStatus } from './libs/codex-runtime-status';
 import { getClaudePlanUsage } from './libs/claude-plan-usage';
+import { getDevinPlanUsage } from './libs/devin-plan-usage';
 import { getGrokPlanUsage } from './libs/grok-plan-usage';
 import { getDeepseekBalance } from './libs/deepseek-balance';
 import { getOpencodeModelConfig, saveOpencodeModelVisibility } from './libs/opencode-settings';
@@ -7086,6 +7087,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
 
   ipcMainHandle('get-claude-plan-usage', async () => {
     return getClaudePlanUsage();
+  });
+
+  ipcMainHandle('get-devin-plan-usage', async () => {
+    return getDevinPlanUsage();
   });
 
   ipcMainHandle('get-grok-plan-usage', async () => {

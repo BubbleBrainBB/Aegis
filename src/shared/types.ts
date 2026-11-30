@@ -2628,6 +2628,22 @@ export interface ClaudePlanUsageReport {
   extraUsage: ClaudePlanExtraUsage | null;
 }
 
+export interface DevinPlanUsageWindow {
+  /** Percentage of this quota window remaining, 0-100. */
+  remainingPercent: number | null;
+  /** Epoch ms when this quota window resets. */
+  resetsAt: number | null;
+}
+
+export interface DevinPlanUsageReport {
+  source: 'devin-cli-cache';
+  fetchedAt: number;
+  /** Account plan name as reported by Devin CLI (for example "Pro"). */
+  subscriptionTier: string | null;
+  daily: DevinPlanUsageWindow;
+  weekly: DevinPlanUsageWindow;
+}
+
 export interface GrokPlanUsagePeriod {
   /** Server period kind, e.g. 'USAGE_PERIOD_TYPE_WEEKLY'. */
   type: string | null;

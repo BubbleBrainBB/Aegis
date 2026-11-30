@@ -1,6 +1,6 @@
 import type {
   ClaudePlanUsageReport, ClaudePlanUsageWindow, ClaudeUsageReport, CodexRateLimitReport,
-  CodexRateLimitWindow, DeepseekBalanceReport, GrokPlanUsageReport, QoderPlanUsageReport,
+  CodexRateLimitWindow, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport,
 } from '../types';
 
 /** One plan limit window: how much is left and when it resets. */
@@ -76,6 +76,22 @@ export function claudePlan(report: ClaudePlanUsageReport | null): UsagePlan | nu
   return plan(report.subscriptionType, [
     claudeWindow('5-hour', report.fiveHour),
     claudeWindow('Weekly', report.sevenDay),
+  ]);
+}
+
+export function devinPlan(report: DevinPlanUsageReport | null): UsagePlan | null {
+  if (!report) return null;
+  return plan(report.subscriptionTier, [
+    report.daily.remainingPercent === null ? null : {
+      label: 'Daily',
+      remaining: clampPercent(report.daily.remainingPercent),
+      resetsAt: timestampMs(report.daily.resetsAt),
+    },
+    report.weekly.remainingPercent === null ? null : {
+      label: 'Weekly',
+      remaining: clampPercent(report.weekly.remainingPercent),
+      resetsAt: timestampMs(report.weekly.resetsAt),
+    },
   ]);
 }
 

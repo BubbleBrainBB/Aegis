@@ -33,7 +33,7 @@ window.electron={
  getBubbleProvidersConfig:async()=>({providers:[{id:'openai',name:'OpenAI',configured:true,enabled:true,hasApiKey:true,isDefault:true},{id:'google',name:'Google',configured:false,enabled:false,hasApiKey:false}],defaultProviderId:'openai'}),
  getDeepseekKeyStatus:async()=>({hasApiKey:false}),getAgentRuntimeDirectory:async()=>({checkedAt:Date.now(),entries:[]}),
  getAgentUsageReport:async provider=>({rangeDays:365,costMode:'actual',totals:{inputTokens:8000,outputTokens:2000,totalTokens:10000,totalCostUsd:1.25,sessionCount:2,cacheReadTokens:1000,cacheHitRate:.125},models:[],daily:[{date:'2026-09-12',byModel:{},inputTokens:8000,outputTokens:2000,totalTokens:10000,totalCostUsd:1.25,sessionCount:2,cacheReadTokens:1000}]}),
- getCodexRateLimits:async()=>({rateLimits:null,rateLimitsByLimitId:{}}),getClaudePlanUsage:async()=>{throw Error('No subscription');},getGrokPlanUsage:async()=>{throw Error('No subscription');},getQoderPlanUsage:async()=>{throw Error('No subscription');},
+ getCodexRateLimits:async()=>({rateLimits:null,rateLimitsByLimitId:{}}),getClaudePlanUsage:async()=>{throw Error('No subscription');},getDevinPlanUsage:async()=>null,getGrokPlanUsage:async()=>{throw Error('No subscription');},getQoderPlanUsage:async()=>{throw Error('No subscription');},
  getKimiModelConfig:async()=>({defaultModel:null,options:[],availableModels:[]}),
  listCodexMcpStatus:async()=>({ok:true,servers:[{name:'calendar',authStatus:'notLoggedIn',toolNames:[]}]}),
  startCodexMcpOauthLogin:async()=>{qa.calls.push({type:'oauth'});if(qa.failAuth)throw Error('Authorization failed');return {ok:true};},

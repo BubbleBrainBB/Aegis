@@ -84,6 +84,7 @@ export type {
   ClaudePlanUsageReport,
   ClaudePlanUsageWindow,
   ClaudePlanModelWindow,
+  DevinPlanUsageReport,
   GrokPlanUsageReport,
   QoderPlanUsageReport,
   DeepseekBalanceReport,

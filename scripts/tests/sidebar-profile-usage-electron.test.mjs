@@ -30,6 +30,7 @@ const stubs={
  getKimiModelConfig:async()=>({defaultModel:null,options:[],availableModels:[]}),
  getClaudePlanUsage:()=>counted('claude',()=>calls.filter(c=>c==='claude').length===1?new Promise(r=>resolveClaude=()=>r(claude())):claude()),
  getCodexRateLimits:()=>counted('codex',()=>({source:'codex-app-server',fetchedAt:Date.now(),rateLimits:null,rateLimitsByLimitId:{codex:{limitId:'codex',limitName:'Codex',primary:{usedPercent:15,remainingPercent:85,windowDurationMins:300,resetsAt:null},secondary:{usedPercent:36,remainingPercent:64,windowDurationMins:10080,resetsAt:null},credits:null,planType:'pro',rateLimitReachedType:null}}})),
+ getDevinPlanUsage:()=>counted('devin',()=>window.qa.devinLoggedOut?null:({source:'devin-cli-cache',fetchedAt:Date.now(),subscriptionTier:'Pro',daily:{remainingPercent:75,resetsAt:null},weekly:{remainingPercent:40,resetsAt:null}})),
  getGrokPlanUsage:()=>counted('grok',()=>({source:'grok-acp',fetchedAt:Date.now(),creditUsagePercent:10,currentPeriod:{type:'USAGE_PERIOD_TYPE_WEEKLY',startsAt:null,endsAt:null},subscriptionTier:'Pro',onDemandCap:null,onDemandUsed:null,prepaidBalance:null})),
  getQoderPlanUsage:()=>counted('qoder',()=>({source:'qoder-sdk',fetchedAt:Date.now(),totalUsagePercentage:40,userQuota:null,addOnQuota:null,orgResourcePackage:null,expiresAt:null,userType:'pro'})),
  getAgentUsageReport:async(provider,days)=>{calls.push(provider+':'+days);if(days===365&&historyHold)await new Promise(resolve=>pendingHistory.push(resolve));if(fail||provider==='deepseek')throw Error('Unavailable');const tokens=provider==='bubble'?(days===365?12000000:1200000):provider==='claude'&&days===365?7800000:0;return {rangeDays:days,totals:{inputTokens:tokens,outputTokens:0,totalTokens:tokens,totalCostUsd:0,sessionCount:provider==='kimi'?2:tokens?1:0,cacheReadTokens:0,cacheHitRate:0},models:[],daily:[{date:new Date().toISOString().slice(0,10),totalTokens:tokens,byModel:{}}]};},
@@ -75,10 +76,11 @@ app.whenReady().then(async()=>{
   await shot('profile-menu');
   await key('Escape');await click(ring);
   // First open: plan providers are known up front; Claude is still loading.
-  await until('document.querySelectorAll("[data-usage-provider]").length===4');
+  await until('document.querySelectorAll("[data-usage-provider]").length===5');
   await until('document.querySelector('+JSON.stringify(row('codex'))+').textContent.includes("85%")');
   assert.equal(await js('!!document.querySelector('+JSON.stringify(row('claude')+' .usage-skeleton')+')'),true,'slow provider shows a skeleton without blocking others');
   assert.ok((await rowText('codex')).includes('64%') && (await rowText('codex')).includes('Pro'),'codex windows and tier');
+  assert.ok((await rowText('devin')).includes('75%') && (await rowText('devin')).includes('40%'),'devin daily and weekly quota');
   assert.equal(await js('document.querySelectorAll("[aria-label=\\"Tokens, last 30 days\\"] .usage-skeleton").length>0'),true,'ledger waits behind placeholders');
   assert.equal(await js('!!document.querySelector(".usage-refresh-line")'),false,'first load is not a refresh');
   await shot('usage-loading');
@@ -90,7 +92,7 @@ app.whenReady().then(async()=>{
   assert.ok((await rowText('bubble')).includes('1.2M'),'tokens in the ledger');
   assert.ok((await rowText('kimi')).includes('—'),'sessions without token counts');
   assert.ok((await rowText('deepseek')).includes('—') && (await rowStatus('deepseek')).includes('Unavailable'),'unavailable usage is flagged');
-  assert.deepEqual(await js('[...document.querySelectorAll(".usage-idle [data-usage-provider]")].map(e=>e.dataset.usageProvider)'),['opencode','pi','devin','mimo','minimax','antigravity'],'providers with no usage collapse into logos');
+  assert.deepEqual(await js('[...document.querySelectorAll(".usage-idle [data-usage-provider]")].map(e=>e.dataset.usageProvider)'),['opencode','pi','mimo','minimax','antigravity'],'providers with no usage collapse into logos');
   const menuBounds=await rect('.usage-menu');
   const ringBounds=await rect(ring);
   assert.ok(menuBounds.x>=ringBounds.right && menuBounds.bottom<=768 && menuBounds.y>=0,'usage opens beside its ring inside the viewport');
@@ -182,6 +184,11 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('[...document.querySelectorAll("[data-usage-agent]")].map(e=>e.dataset.usageAgent+": "+e.querySelector("[data-usage-agent-own]").textContent)'),
    ['claude: 7.8M tokens','kimi: 2 sessions','bubble: 12M tokens'],'agents without dollars show their own unit; one that failed to load is left out');
   await js('qa.detailObserver.disconnect();qa.store.getState().setShowSettings(false)');await delay(150);
+  await js('(()=>{const id=qa.store.getState().createDraftSession("/projects/devin");const session=qa.store.getState().sessions[id];qa.store.setState({activeWorkspace:"chat",showNewSession:false,activeSessionId:id,sessions:{[id]:{...session,provider:"devin",title:"Quota test"}}})})()');
+  const ringLabel='document.querySelector("[data-rail-usage]").getAttribute("aria-label")';
+  await until(ringLabel+'.includes("40%")');
+  await js('qa.devinLoggedOut=true;qa.refresh()');
+  await until(ringLabel+'==="Usage"');
   assert.deepEqual(errors,[]);console.log('PASS: lazy/independent usage with loading skeleton, plan windows with tiers and tones, token ledger and idle logos, dedicated usage ring and keyboard access, every provider routes, prefetched/persistent yearly details without loading flashes, shared quotas, cache reopen/failure, All agents prefetch, stable geometry throughout refresh/failure/recovery, Settings and small window scrolling');app.exit(0);
  }catch(e){console.error(e,errors);await shot('failure');app.exit(1)}
 });
@@ -190,8 +197,8 @@ try{
  await mkdir(path.join(root,'output/sidebar-profile-usage'),{recursive:true});
  await writeFile(path.join(dir,'index.html'),'<html><body style="margin:0"><div id="root"></div><script>window.qaTimeOffset=0;const realNow=Date.now;Date.now=()=>realNow()+window.qaTimeOffset;window.qaRefreshers=new Map();const realInterval=window.setInterval,realClear=window.clearInterval;window.setInterval=(fn,ms,...args)=>{const id=realInterval(fn,ms,...args);if(ms===60000)window.qaRefreshers.set(id,()=>fn(...args));return id};window.clearInterval=id=>{window.qaRefreshers.delete(id);realClear(id)};</script><script type="module" src="./probe.tsx"></script></body></html>');
  await writeFile(path.join(dir,'probe.tsx'),harness);await writeFile(path.join(dir,'main.cjs'),main);
- // Own dep cache: sharing node_modules/.vite breaks a running dev server.
- server=await createServer({root,configFile:path.join(root,'vite.config.ts'),cacheDir:path.join(dir,'vite-cache'),server:{host:'127.0.0.1',port:0}});await server.listen();
+ // The harness is immutable during the test. A watcher reload would reset the simulated account.
+ server=await createServer({root,configFile:path.join(root,'vite.config.ts'),cacheDir:path.join(dir,'vite-cache'),server:{host:'127.0.0.1',port:0,watch:null,hmr:false}});await server.listen();
  const env={...process.env,QA_URL:new URL(path.relative(root,dir)+'/index.html',server.resolvedUrls.local[0]).href,QA_CAPTURE:path.join(root,'output/sidebar-profile-usage')};delete env.ELECTRON_RUN_AS_NODE;
  await new Promise((resolve,reject)=>{const child=spawn(path.join(root,'node_modules/.bin/electron'),[path.join(dir,'main.cjs')],{env,stdio:'inherit'});const timer=setTimeout(()=>{child.kill();reject(Error('timeout'))},60000);child.on('error',reject);child.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error('exit '+code))})});
 }finally{await server?.close();await rm(dir,{recursive:true,force:true})}

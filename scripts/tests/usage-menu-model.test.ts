@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
-  claudePlan, codexPlan, deepseekPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
 } from '../../src/ui/utils/usage-menu-model';
-import type { ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
+import type { ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
 
 // Claude: 5-hour and weekly windows, tier from the subscription; API accounts have no plan.
 const claude = {
@@ -20,6 +20,22 @@ assert.equal(claudePlan({ ...claude, rateLimitsAvailable: false }), null, 'API a
 assert.equal(claudePlan({ ...claude, fiveHour: null, sevenDay: null }), null);
 assert.equal(claudePlan({ ...claude, fiveHour: { utilization: 100, resetsAt: null }, sevenDay: null })?.windows[0].remaining, 0, 'exhausted quotas stay visible');
 assert.equal(claudePlan({ ...claude, subscriptionType: null })?.tier, null);
+
+// Devin: daily and weekly quota windows come from the CLI's account-status cache.
+const devin = {
+  source: 'devin-cli-cache', fetchedAt: 1, subscriptionTier: 'Pro',
+  daily: { remainingPercent: 80, resetsAt: 1_800_000_000 },
+  weekly: { remainingPercent: 0, resetsAt: null },
+} as DevinPlanUsageReport;
+assert.deepEqual(devinPlan(devin), {
+  tier: 'Pro',
+  windows: [
+    { label: 'Daily', remaining: 80, resetsAt: 1_800_000_000_000 },
+    { label: 'Weekly', remaining: 0, resetsAt: null },
+  ],
+});
+assert.equal(devinPlan(null), null);
+assert.equal(devinPlan({ ...devin, daily: { remainingPercent: null, resetsAt: null }, weekly: { remainingPercent: null, resetsAt: null } }), null);
 
 // Codex: the main bucket's windows, labelled by their real duration.
 const codex = { fetchedAt: 1, rateLimits: null, rateLimitsByLimitId: { codex: {

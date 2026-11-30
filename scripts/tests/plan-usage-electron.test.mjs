@@ -19,6 +19,7 @@ window.electron = {
  getKimiModelConfig: async () => ({ availableModels: [], options: [] }),
  getAgentUsageReport: async () => ({ totals: {totalTokens: 0, sessionCount: 1}, daily: [] }),
  getClaudePlanUsage: () => load('claude'), getCodexRateLimits: () => load('codex'),
+ getDevinPlanUsage: () => load('devin'),
  getGrokPlanUsage: () => load('grok'), getQoderPlanUsage: () => load('qoder'),
 };
 const { ClaudeUsageSettingsContent } = await import('/src/ui/components/settings/ClaudeUsageSettings');
@@ -26,9 +27,17 @@ const { ClaudeUsageSettingsContent } = await import('/src/ui/components/settings
 const { useAppStore } = await import('/src/ui/store/useAppStore');
 useAppStore.getState().setUsageSettingsProvider('claude');
 window.qa = { calls, advance: () => { clock += 60001; }, fail: id => pending[id].reject(Error('Offline')),
+ completeExpiringDevin: () => {
+   const fetchedAt = clock;
+   pending.devin.resolve({ source:'devin-cli-cache', subscriptionTier:'Pro', fetchedAt,
+     daily:{remainingPercent:13,resetsAt:fetchedAt+500}, weekly:{remainingPercent:61,resetsAt:fetchedAt+1500} });
+   setTimeout(() => { clock = fetchedAt + 500; }, 250);
+   setTimeout(() => { clock = fetchedAt + 1500; }, 1250);
+ },
  complete: id => {
  const reports = {
  claude: { source:'claude-agent-sdk', subscriptionType:'pro', rateLimitsAvailable:true, fiveHour:{utilization:25,resetsAt:null}, sevenDay:null, modelScoped:[] },
+  devin: { source:'devin-cli-cache', subscriptionTier:'Pro', daily:{remainingPercent:75,resetsAt:null}, weekly:{remainingPercent:50,resetsAt:null} },
  grok: { source:'grok-acp', subscriptionTier:'X Premium+', creditUsagePercent:25, currentPeriod:null, onDemandCap:0, onDemandUsed:0, prepaidBalance:12 },
  qoder: { source:'qoder-sdk', userType:'pro', totalUsagePercentage:25, userQuota:null, addOnQuota:null, orgResourcePackage:null, expiresAt:null },
  codex: { source:'codex-app-server', rateLimits:{limitId:'codex', planType:'plus',primary:{usedPercent:25,remainingPercent:75,windowDurationMins:300,resetsAt:null}},rateLimitsByLimitId:{} },
@@ -66,7 +75,7 @@ app.whenReady().then(async()=>{
   await win.loadURL(process.env.QA_URL);
   await until('window.qa && qa.calls.claude===1');
   assert.equal(await js('qa.calls.codex || 0'),0,'hidden Codex does not probe');
-  for(const [id,label,title] of [['claude','Claude Code','Claude plan limits'],['grok','Grok Build','Grok plan limits'],['qoder','Qoder','Qoder plan limits'],['codex','Codex CLI','Codex limits']]){
+  for(const [id,label,title] of [['claude','Claude Code','Claude plan limits'],['devin','Devin','Devin plan limits'],['grok','Grok Build','Grok plan limits'],['qoder','Qoder','Qoder plan limits'],['codex','Codex CLI','Codex limits']]){
    if(id!=='claude')await select(label);
    await until('qa.calls.'+id+'===1');
    await js('qa.show(false)');
@@ -90,6 +99,15 @@ app.whenReady().then(async()=>{
    await until(panel(title)+'.includes("Update failed")');
    assert(await js(panel(title)+'.includes("75%")'),'offline retains '+id+' balance');
   }
+  await js('qa.advance()');
+  await select('Devin');
+  await until('qa.calls.devin===3');
+  await js('qa.completeExpiringDevin()');
+  const devinPanel=panel('Devin plan limits');
+  await until(devinPanel+'.includes("13%")');
+  await until('!'+devinPanel+'.includes("13%") && '+devinPanel+'.includes("61%")');
+  await until('!'+devinPanel+'.includes("61%")');
+  assert.equal(await js('qa.calls.devin'),3,'mounted windows expire without a new quota response');
   await select('Grok Build');
   win.setSize(390,750);await delay(100);
   assert(await js('document.documentElement.scrollWidth <= innerWidth'),'no narrow-screen overflow');

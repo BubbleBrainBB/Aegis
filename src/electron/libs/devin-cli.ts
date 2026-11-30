@@ -95,6 +95,26 @@ export function buildDevinEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+export interface DevinQuotaIdentity {
+  userId: string;
+  teamId: string | null;
+}
+
+/** Account identifiers from the default CLI, with the same environment as ACP. */
+export async function getDevinQuotaIdentity(): Promise<DevinQuotaIdentity | null> {
+  const binary = await resolveDevinBinary();
+  if (!binary || !/^devin(?:\.exe)?$/i.test(path.basename(binary))) return null;
+  const status = await execFileStdout(binary, ['auth', 'status'], 10_000);
+  return parseDevinQuotaIdentity(status);
+}
+
+export function parseDevinQuotaIdentity(status: string): DevinQuotaIdentity | null {
+  if (!/^Logged in\b/m.test(status)) return null;
+  const userId = /^\s*User ID:[ \t]*(\S+)[ \t]*$/m.exec(status)?.[1];
+  const team = /^[ \t]*Team ID:[ \t]*([^\r\n]*)$/m.exec(status);
+  return userId && team ? { userId, teamId: team[1].trim() || null } : null;
+}
+
 export function buildDevinLoginCommand(binaryPath: string | null): string {
   return `${binaryPath || 'devin'} auth login`;
 }
