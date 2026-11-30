@@ -214,6 +214,7 @@ export interface CodexModelCatalogEntry {
   model: string;
   displayName: string;
   hidden: boolean;
+  isDefault?: boolean;
   serviceTiers: CodexModelServiceTier[];
   defaultServiceTier: string | null;
   supportedReasoningEfforts: string[];
@@ -222,11 +223,14 @@ export interface CodexModelCatalogEntry {
 
 export { resolveFastTier };
 
-function readCachedCodexFastTier(slug: string): CodexModelServiceTier | null {
+function readCachedCodexFastTier(
+  slug: string,
+  codexHome?: string | null
+): CodexModelServiceTier | null {
   const trimmed = slug.trim();
   if (!trimmed || trimmed === '(default)') return null;
   try {
-    const cachePath = join(homedir(), '.codex', 'models_cache.json');
+    const cachePath = join(codexHome?.trim() || join(homedir(), '.codex'), 'models_cache.json');
     if (!existsSync(cachePath)) return null;
     const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
       models?: Array<{
@@ -545,6 +549,10 @@ export class CodexAppServerManager extends EventEmitter {
 
     this.writeMessage({ method: 'initialized' });
     this.initialized = true;
+
+    // Warm the authoritative model catalog (including serviceTiers for Fast
+    // mode and supportedReasoningEfforts) without blocking spawn completion.
+    void this.listModels().catch(() => {});
 
     if (isDev()) {
       console.log('[Codex AppServer] initialized');
@@ -1032,7 +1040,11 @@ export class CodexAppServerManager extends EventEmitter {
         cursor ? { cursor } : {},
         REQUEST_TIMEOUT_MS
       )) as Record<string, unknown>;
-      const items = this.readArray(response, 'items') ?? this.readArray(response, 'models') ?? [];
+      const items =
+        this.readArray(response, 'data') ??
+        this.readArray(response, 'items') ??
+        this.readArray(response, 'models') ??
+        [];
       for (const raw of items) {
         const obj = this.asObject(raw);
         if (!obj) continue;
@@ -1056,20 +1068,29 @@ export class CodexAppServerManager extends EventEmitter {
           model,
           displayName: this.readString(obj, 'displayName') || this.readString(obj, 'display_name') || model,
           hidden: obj.hidden === true,
+          isDefault: obj.isDefault === true || obj.is_default === true,
           serviceTiers: tiers,
           defaultServiceTier:
             this.readString(obj, 'defaultServiceTier') || this.readString(obj, 'default_service_tier'),
-          supportedReasoningEfforts: (this.readArray(obj, 'supportedReasoningEfforts') ?? [])
+          supportedReasoningEfforts: (
+            this.readArray(obj, 'supportedReasoningEfforts') ??
+            this.readArray(obj, 'supported_reasoning_efforts') ??
+            []
+          )
             .map((effort) => {
               const effortObj = this.asObject(effort);
               return (
+                this.readString(effortObj, 'reasoningEffort') ??
+                this.readString(effortObj, 'reasoning_effort') ??
                 this.readString(effortObj, 'effort') ??
                 this.readString(effortObj, 'id') ??
                 (typeof effort === 'string' ? effort : null)
               );
             })
             .filter((effort): effort is string => Boolean(effort)),
-          defaultReasoningEffort: this.readString(obj, 'defaultReasoningEffort'),
+          defaultReasoningEffort:
+            this.readString(obj, 'defaultReasoningEffort') ||
+            this.readString(obj, 'default_reasoning_effort'),
         });
       }
       cursor = this.readString(response, 'nextCursor');
@@ -1101,7 +1122,8 @@ export class CodexAppServerManager extends EventEmitter {
       const target = model?.trim();
       entry = target
         ? catalog.find((candidate) => candidate.model === target || candidate.id === target)
-        : catalog.find((candidate) => !candidate.hidden);
+        : catalog.find((candidate) => candidate.isDefault && !candidate.hidden) ??
+          catalog.find((candidate) => !candidate.hidden);
       tier = entry ? resolveFastTier(entry) : null;
     } catch (error) {
       if (isDev()) {
@@ -1111,7 +1133,7 @@ export class CodexAppServerManager extends EventEmitter {
 
     const key = model?.trim() || '(default)';
     if (!tier) {
-      const cached = readCachedCodexFastTier(key);
+      const cached = readCachedCodexFastTier(key, this.codexHome);
       if (cached) tier = cached;
     }
 

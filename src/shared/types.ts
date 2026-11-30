@@ -194,6 +194,7 @@ export interface CodexModelConfig {
     defaultReasoningEffort?: CodexReasoningEffort | null;
     supportedReasoningLevels?: CodexReasoningLevelOption[];
     supportsFastMode?: boolean;
+    fastTierDescription?: string;
     /** Lower numbers are higher priority in Codex's own listing. */
     priority?: number | null;
   }>;
