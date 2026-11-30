@@ -42,6 +42,7 @@ import { LiveWidgetDrafts, WorkingFooter } from './AssistantWorkstream';
 import { PromptInput } from './PromptInput';
 import { NewThreadLanding } from './NewThreadLanding';
 import { NewThreadProjectHeading } from './NewThreadProjectHeading';
+import { buildNewThreadStarterSuggestions } from './NewThreadStarterSuggestions';
 import { openNoProjectChat, openProjectNewChat } from '../utils/project-new-chat';
 import { SessionHandoffProviderRoute } from './SessionHandoffIndicator';
 import { ComposerContextPills } from './ComposerContextPills';
@@ -2158,6 +2159,7 @@ export function ChatPane({
                   sessionId={sessionId}
                   menuSide="top"
                   composerSurface="landing"
+                  starterSuggestions={isMainBotPane ? undefined : buildNewThreadStarterSuggestions(threadStarterProject)}
                   footer={isMainBotPane ? undefined : (
                     <ComposerContextPills
                       cwd={threadStarterCwd || null}

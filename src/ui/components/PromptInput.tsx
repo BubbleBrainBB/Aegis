@@ -50,6 +50,7 @@ import { TaskMentionMenu } from './TaskMentionMenu';
 import { RemoteModelControl, RemotePermissionControl, useRemoteSelection } from './RemoteAgentPicker';
 import { useRemoteTarget } from '../hooks/useRemoteHosts';
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from './ComposerPromptEditor';
+import { NewThreadStarterSuggestions, type NewThreadStarterSuggestion } from './NewThreadStarterSuggestions';
 import {
   EMPTY_PROMPT_HISTORY_NAV,
   collectPromptHistory,
@@ -139,6 +140,7 @@ export function PromptInput({
   composerSurface = 'chat',
   footer,
   leadingControls,
+  starterSuggestions,
   idlePlaceholder = 'message to agent',
 }: {
   sessionId?: string | null;
@@ -156,6 +158,8 @@ export function PromptInput({
   footer?: ReactNode;
   /** Extra controls after the attach button (the design dock's style and variations). */
   leadingControls?: ReactNode;
+  /** Suggested prompts shown above a landing composer. */
+  starterSuggestions?: NewThreadStarterSuggestion[];
   /** The empty composer's prompt when nothing else is going on. */
   idlePlaceholder?: string;
 } = {}) {
@@ -781,6 +785,16 @@ export function PromptInput({
       editorRef.current?.setCursorIndex(0);
     });
   }, []);
+
+  const applyStarterSuggestion = useCallback((text: string) => {
+    if (isBusy || prompt.trim() || attachments.length > 0 || reviewComments.length > 0 || designSelection || sessionGoal.drafting) return;
+    setPrompt(text);
+    setCursorIndex(text.length);
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setCursorIndex(text.length);
+    });
+  }, [isBusy, prompt, attachments.length, reviewComments.length, designSelection, sessionGoal.drafting]);
 
   const openModelSetup = useCallback(() => {
     const setup = agentSelection.modelSetup;
@@ -1727,6 +1741,13 @@ export function PromptInput({
           model: selectedModel || undefined, codexPermissionMode: agentSelection.codexPermissionMode,
           codexReasoningEffort: agentSelection.codexReasoningEffort || undefined, codexFastMode: agentSelection.codexFastMode,
         })} />}
+        {isLandingSurface && starterSuggestions?.length ? (
+          <NewThreadStarterSuggestions
+            items={starterSuggestions}
+            disabled={isBusy || Boolean(prompt.trim()) || attachments.length > 0 || reviewComments.length > 0 || Boolean(designSelection) || sessionGoal.drafting}
+            onSelect={applyStarterSuggestion}
+          />
+        ) : null}
         <div className={composerOuterClass}>
           {projectFileMentions.hasMentionQuery ? (
             <div className="absolute inset-x-0 bottom-full z-40">

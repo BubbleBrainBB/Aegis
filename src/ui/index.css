@@ -4028,6 +4028,87 @@ button.aegis-mdx-metadata-key:hover {
   margin-inline: auto;
 }
 
+.aegis-new-thread-starters {
+  margin: 0 0 10px;
+}
+
+.aegis-new-thread-starters ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.aegis-new-thread-starters li {
+  min-width: 0;
+}
+
+.aegis-new-thread-starters button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+
+.aegis-new-thread-starter-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.aegis-new-thread-starter-copy {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+.aegis-new-thread-starter-title {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.aegis-new-thread-starter-description {
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .aegis-new-thread-starters button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    color: var(--text-primary);
+  }
+
+  .aegis-new-thread-starters button:hover:not(:disabled) .aegis-new-thread-starter-title,
+  .aegis-new-thread-starters button:hover:not(:disabled) .aegis-new-thread-starter-icon {
+    color: var(--text-primary);
+  }
+}
+
+.aegis-new-thread-starters button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.aegis-new-thread-starters button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .aegis-new-thread-composer-tray {
   border-radius: var(--new-thread-composer-radius, 24px);
 }
@@ -4087,10 +4168,20 @@ button.aegis-mdx-metadata-key:hover {
 .aegis-new-thread-composer [role="textbox"] { max-height: min(200px, 35vh); }
 
 @container new-thread (max-width: 640px) {
-  .aegis-new-thread-hero { padding-inline: 16px; padding-bottom: 64px; }
+  .aegis-new-thread-hero { padding-inline: 16px; padding-bottom: 40px; }
   .aegis-new-thread-composer-zone { padding-inline: 16px; }
   .aegis-new-thread-heading { font-size: calc(21px * var(--ui-font-scale, 1)); }
   .aegis-new-thread-composer-tray { --new-thread-composer-radius: 20px; }
+  .aegis-new-thread-starters ul {
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+  .aegis-new-thread-starters li { flex: 0 0 min(82%, 320px); }
+  .aegis-new-thread-starters button { min-height: 48px; align-items: flex-start; }
+  .aegis-new-thread-starter-icon { margin-top: 2px; }
 }
 
 @container new-thread (max-width: 480px) {
