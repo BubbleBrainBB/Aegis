@@ -2399,6 +2399,14 @@ button.md-inline-file-code:hover .md-inline-file-code-label {
 /* GitHub-style markdown for PR descriptions/comments: images stay inline
    (bot comments embed 16px badge logos inside headings — a block img would
    split the heading), sized by their own width/height attributes. */
+.project-markdown-preview.pr-markdown {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.7;
+}
+
 .pr-markdown img {
   display: inline-block;
   max-width: 100%;

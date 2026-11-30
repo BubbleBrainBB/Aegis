@@ -235,6 +235,7 @@ export function App() {
   const codexModelConfig = useCodexModelConfig();
   const [windowShellRounded, setWindowShellRounded] = useState(getDefaultWindowShellRounded);
   // Session id of a side chat pending destructive-close confirmation.
+  const [reviewSidebarHost, setReviewSidebarHost] = useState<HTMLDivElement | null>(null);
   const [sideChatCloseRequest, setSideChatCloseRequest] = useState<string | null>(null);
   const [rightUtilityPanelWidth, setRightUtilityPanelWidthState] = useState(getDefaultRightUtilityPanelWidth);
   const [browserNativeOverlaySources, setBrowserNativeOverlaySources] = useState<Set<string>>(
@@ -1125,7 +1126,7 @@ export function App() {
           title-bar row; the sidebar, the main view and the right pane share
           one surface, divided by full-height hairlines. */}
       <div className="flex min-h-0 min-w-0 flex-1">
-      <Sidebar />
+      <Sidebar reviewSidebarRef={setReviewSidebarHost} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Shared chat surface: the wallpaper lives here so it spans both the
@@ -1199,7 +1200,7 @@ export function App() {
       ) : activeWorkspace === 'prs' ? (
         <MainSheet>
           <Suspense fallback={null}>
-            <PullRequestsView />
+            <PullRequestsView sidebarHost={reviewSidebarHost} />
           </Suspense>
         </MainSheet>
       ) : chatLayoutMode === 'split' || (activeSession && !showNewSession) ? (
