@@ -10138,6 +10138,7 @@ function buildSessionInfoFromRow(
     teamId: row.team_id || null,
     handoffSourceProvider: (row.handoff_source_provider as AgentProvider | null) || null,
     turnReport: parseTurnReport(row.turn_report),
+    lastAssistantPreview: row.last_assistant_preview?.trim() || null,
     latestClaudeModelUsage,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

@@ -460,6 +460,8 @@ export interface SessionView {
   runtimeNotice?: 'completed' | 'error';
   /** How the agent says its latest turn ended; null when it did not say (shared/turn-report.ts). */
   turnReport?: import('../shared/turn-report').TurnReport | null;
+  /** Compact plain-text snippet of the latest top-level assistant reply, for sidebar previews. */
+  lastAssistantPreview?: string | null;
   createdAt?: number;
   updatedAt: number;
 }

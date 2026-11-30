@@ -78,6 +78,8 @@ export interface SessionRow {
   handoff_pending: number | null;
   /** JSON TurnReport (shared/turn-report.ts): how the agent says its latest turn ended. */
   turn_report?: string | null;
+  /** Plain-text preview of the latest top-level assistant reply ('' = checked, none yet; NULL = not backfilled). */
+  last_assistant_preview?: string | null;
   handoff_source_session_id: string | null;
   allowed_tools: string | null;
   last_prompt: string | null;

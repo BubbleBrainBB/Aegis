@@ -37,7 +37,7 @@ try {
   const store = require(path.join(root, 'dist-electron/electron/libs/session-store.js'));
   const Database = require(path.join(root, 'node_modules/better-sqlite3'));
   const raw = () => new Database(path.join(profile, 'sessions.db'));
-  const PASSES = ['externalized-message-payloads', 'message-metadata', 'results-copied-before-marking', 'search-index-text'];
+  const PASSES = ['externalized-message-payloads', 'last-assistant-preview', 'message-metadata', 'results-copied-before-marking', 'search-index-text'];
   const remembered = () => {
     const db = raw();
     const names = db.prepare('SELECT name FROM stored_row_passes ORDER BY name').all().map((row) => row.name);

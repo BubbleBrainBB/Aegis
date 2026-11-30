@@ -9,6 +9,10 @@ import { rendererStateStorage } from '../utils/renderer-state-storage';
 import { toast } from 'sonner';
 import { agentBrowserRevealDecision } from '../utils/agent-browser-reveal';
 import { normalizeSessionTitleInput } from '../../shared/session-rename';
+import {
+  extractAssistantPreviewFromMessage,
+  extractLatestAssistantPreview,
+} from '../../shared/assistant-preview';
 import * as tree from './layout-tree';
 import type { PaneId, SplitEdge, WorkspaceLayout } from './layout-tree';
 import {
@@ -594,6 +598,7 @@ function freshSessionViewFromInfo(info: import('../../shared/types').SessionInfo
     device: info.device,
     remoteSettings: info.remoteSettings,
     turnReport: info.turnReport ?? null,
+    lastAssistantPreview: info.lastAssistantPreview ?? null,
     latestClaudeModelUsage: info.latestClaudeModelUsage,
     messages: [],
     hydrated: false,
@@ -3228,6 +3233,10 @@ function handleSessionList(
       device: session.device,
       remoteSettings: session.remoteSettings,
       turnReport: session.turnReport ?? null,
+      lastAssistantPreview:
+        session.lastAssistantPreview !== undefined
+          ? session.lastAssistantPreview
+          : existing?.lastAssistantPreview ?? null,
       backgroundTasks: existing?.backgroundTasks,
       latestClaudeModelUsage: session.latestClaudeModelUsage,
       messages: existing?.messages || [],
@@ -3689,6 +3698,9 @@ function handleSessionHistory(
           ...session,
           status,
           messages: sanitizedMessages,
+          lastAssistantPreview:
+            extractLatestAssistantPreview(sanitizedMessages) ??
+            (hasMore === true ? session.lastAssistantPreview ?? null : null),
           latestClaudeModelUsage: extractLatestClaudeModelUsage(sanitizedMessages, session.model),
           hydrated: true,
           historyCursor: cursor ?? null,
@@ -4077,12 +4089,15 @@ function handleStreamMessage(
               : stampedMessage;
         const nextMessages = currentSession.messages.slice();
         nextMessages[existingIndex] = mergedMessage;
+        const mergedPreview =
+          mergedMessage.type === 'assistant' ? extractAssistantPreviewFromMessage(mergedMessage) : null;
         return {
           ...state,
           sessions: {
             ...state.sessions,
             [sessionId]: {
               ...currentSession,
+              ...(mergedPreview ? { lastAssistantPreview: mergedPreview } : {}),
               latestClaudeModelUsage:
                 mergedMessage.type === 'result' && currentSession.provider === 'claude' && mergedMessage.modelUsage
                   ? extractLatestClaudeModelUsage([mergedMessage], currentSession.model) || currentSession.latestClaudeModelUsage
@@ -4097,12 +4112,15 @@ function handleStreamMessage(
       }
     }
 
+    const appendedPreview =
+      stampedMessage.type === 'assistant' ? extractAssistantPreviewFromMessage(stampedMessage) : null;
     return {
       ...state,
       sessions: {
         ...state.sessions,
         [sessionId]: {
           ...currentSession,
+          ...(appendedPreview ? { lastAssistantPreview: appendedPreview } : {}),
           latestClaudeModelUsage:
             stampedMessage.type === 'result' && currentSession.provider === 'claude' && stampedMessage.modelUsage
               ? extractLatestClaudeModelUsage([stampedMessage], currentSession.model) || currentSession.latestClaudeModelUsage

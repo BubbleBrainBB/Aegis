@@ -31,14 +31,14 @@ const task=(id,title,project,extra={})=>[id,{...base,id,isDraft:false,title,cwd:
 const fixed=[
  task('failed','Create a detailed voxel art model and keep every layer editable','test-opus-5.5',{runtimeNotice:'error',updatedAt:now-day*20}),
  task('waiting','Run the release script','coworker',{updatedAt:now-day*30,permissionRequests:[{sessionId:'waiting',toolUseId:'t1',toolName:'Bash',input:{command:'npm run release'}}]}),
- task('running','Rewrite the sidebar as a task page','coworker',{status:'running',provider:'codex',updatedAt:now-60000}),
- task('review','Move Search below New Task','coworker',{runtimeNotice:'completed',updatedAt:now-day*2,number:128}),
+ task('running','Rewrite the sidebar as a task page','coworker',{status:'running',provider:'codex',updatedAt:now-60000,lastAssistantPreview:'Updating SidebarActiveTasks rows to render two-line assistant previews with uniform height and top-aligned metadata.'}),
+ task('review','Move Search below New Task','coworker',{runtimeNotice:'completed',updatedAt:now-day*2,number:128,lastAssistantPreview:'Moved the Search row right under New Task, kept the keyboard shortcut tooltip, and verified both light and dark themes pass.'}),
  task('done','Give this article a cyberpunk title','test',{updatedAt:now-day*4}),
  // Ran since you last closed it and you have read the answer: still yours to close.
- task('seen','Explain why the build is slow','insight-daily',{updatedAt:now-day*5.5}),
+ task('seen','Explain why the build is slow','insight-daily',{updatedAt:now-day*5.5,lastAssistantPreview:'The slowest step is recompiling untouched native bindings.'}),
  // A finished task whose sub-task still waits for review: the whole family stays in Active.
  task('parent','Ship the sidebar redesign','launch-site',{updatedAt:now-day*3.5}),
- task('child-a','Draw the tree line','launch-site',{runtimeNotice:'completed',updatedAt:now-day*3,createdAt:now-day*3.4}),
+ task('child-a','Draw the tree line','launch-site',{runtimeNotice:'completed',updatedAt:now-day*3,createdAt:now-day*3.4,lastAssistantPreview:'Aligned the rounded tree hook to the child title icon center.'}),
  task('child-b','Measure the row height','launch-site',{updatedAt:now-day*3.2,createdAt:now-day*3.5}),
 ];
 const sub=(id,child)=>[id,{id,parentSessionId:'parent',childSessionId:child,detachedAt:null,kind:'session',status:'started'}];
@@ -110,6 +110,12 @@ app.whenReady().then(async()=>{
    'a finished parent stays with all its sub-tasks, in the order they started');
   assert.equal(await js('document.querySelectorAll("[data-active-family=parent] [class*=rounded-bl]").length'),1,'the last sub-task hooks the tree line');
   assert.equal(sidebarRows.indexOf('parent'),sidebarRows.indexOf('review')+1,'a family stands where its latest member does');
+  // Active rows show a 2-line preview snippet with uniform height and no project/path suffix.
+  assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=review] [data-active-task-preview]").textContent'),'Moved the Search row right under New Task, kept the keyboard shortcut tooltip, and verified both light and dark themes pass.');
+  assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-active-task-project]")'),false,'project folder names stay in the hover card, not on Active rows');
+  assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=parent] [data-active-task-preview]").textContent'),'','no folder path fallback when no reply preview exists yet');
+  assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=waiting] [data-active-task-preview]").textContent'),'Run npm run release','waiting task surfaces what it needs in the preview slot');
+  assert.equal(await js('(()=>{const a=document.querySelector("[data-active-tasks] [data-session-id=review]").getBoundingClientRect().height,b=document.querySelector("[data-active-tasks] [data-session-id=parent]").getBoundingClientRect().height;return a>=60&&Math.abs(a-b)<1})()'),true,'empty preview and 2-line preview share uniform row height');
   await shot('sidebar');
   // While its agent names a task, its title is a loading bar, in the sidebar and the title bar; the name replaces it.
   const pending=(id,on)=>js('qa.store.setState(s=>({sessions:{...s.sessions,'+id+':{...s.sessions.'+id+',titlePending:'+on+'}}}))');

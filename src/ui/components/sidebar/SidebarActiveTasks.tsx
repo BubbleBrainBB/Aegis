@@ -59,7 +59,7 @@ export function SidebarActiveTasks() {
   }
 
   return (
-    <div className="space-y-px" data-active-tasks>
+    <div className="space-y-0.5" data-active-tasks>
       {families.map(({ root, children }) => (
         <div key={root.id} data-active-family={root.id}>
           <ActiveTaskRow
@@ -80,7 +80,7 @@ export function SidebarActiveTasks() {
               <span
                 aria-hidden="true"
                 className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
-                  index === children.length - 1 ? 'h-[calc(50%-0.5px)] rounded-bl-[6px] border-b' : 'bottom-0'
+                  index === children.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
                 }`}
               />
             </div>
@@ -111,8 +111,16 @@ const ActiveTaskRow = memo(function ActiveTaskRow({
   // The PR list replaces the task preview while it is open.
   const [pullRequestsOpen, setPullRequestsOpen] = useState(false);
   const now = useMinuteClock();
-  const failed = state === 'needs-input' && taskAttention(session)?.tone === 'error';
+  const attention = state === 'needs-input' ? taskAttention(session) : null;
+  const failed = attention?.tone === 'error';
   const titleReveal = useTaskTitleReveal(session.titlePending);
+  const replyPreview = session.lastAssistantPreview?.trim() || null;
+  const secondaryText = attention?.text || replyPreview;
+  const secondaryToneClass = attention
+    ? attention.tone === 'error'
+      ? 'text-[var(--error)]'
+      : 'text-[var(--warning)]'
+    : 'text-[var(--text-muted)]';
 
   return (
     <SessionHoverCard
@@ -141,35 +149,43 @@ const ActiveTaskRow = memo(function ActiveTaskRow({
             event.preventDefault();
             void openMenu({ x: event.clientX, y: event.clientY });
           }}
-          className={`no-drag flex h-7 cursor-pointer items-center gap-2 rounded-md pl-2 pr-1.5 text-[13px] transition-colors duration-150 focus-visible:outline-none ${
+          className={`no-drag flex cursor-pointer flex-col gap-0.5 rounded-[10px] px-2 pt-1.5 pb-2 transition-colors duration-150 focus-visible:outline-none ${
             selected
               ? 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] focus-visible:bg-[var(--sidebar-item-hover)]'
+              : 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]'
           }`}
           style={nested ? { marginLeft: CHILD_INDENT } : undefined}
         >
-          <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={failed} />
-          {session.titlePending ? (
-            <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
-          ) : (
-            <span className={`min-w-0 flex-1 truncate ${titleReveal}`}>{session.title}</span>
-          )}
-          <SessionWorktreeMarks
-            session={session}
-            worktreeAction={worktreeAction}
-            pullRequests={pullRequests}
-            onPullRequestsOpenChange={setPullRequestsOpen}
-          />
-          {state === 'needs-input' && !failed ? (
-            // What it waits for is yours to do: said in words, where the age would be.
-            <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>
-              {NEEDS_YOU_LABEL}
-            </span>
-          ) : (
-            <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
-              {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
-            </span>
-          )}
+          <div className="flex h-5 w-full min-w-0 items-center gap-2 text-[13px] leading-5">
+            <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={failed} />
+            {session.titlePending ? (
+              <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
+            ) : (
+              <span className={`min-w-0 flex-1 truncate font-normal ${titleReveal}`}>{session.title}</span>
+            )}
+            <SessionWorktreeMarks
+              session={session}
+              worktreeAction={worktreeAction}
+              pullRequests={pullRequests}
+              onPullRequestsOpenChange={setPullRequestsOpen}
+            />
+            {state === 'needs-input' && !failed ? (
+              // What it waits for is yours to do: said in words, where the age would be.
+              <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>
+                {NEEDS_YOU_LABEL}
+              </span>
+            ) : (
+              <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
+                {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
+              </span>
+            )}
+          </div>
+          <div
+            className={`line-clamp-2 min-h-8 w-full pl-6 text-[12px] leading-4 ${secondaryToneClass}`}
+            data-active-task-preview
+          >
+            {secondaryText}
+          </div>
         </div>
       }
     />
