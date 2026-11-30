@@ -36,7 +36,8 @@ import { setupSessionProjectIPC } from './ipc/session-project';
 import { broadcastSessionEvent } from './ipc/session-windows';
 import { getGitPullRequestInfo, parseGitHubRepoFromRemote } from './libs/git-pull-requests';
 import { notifySessionPullRequestsChanged, setupSessionPullRequestsIPC } from './ipc/session-pull-requests';
-import { attachAgentPullRequest, pullRequestCreatedBy } from './libs/agent-pull-requests';
+import { attachAgentPullRequest, pullRequestCreatedBy, pullRequestStateChangedBy } from './libs/agent-pull-requests';
+import { refreshSidebarPullRequestsNow } from './libs/session-pull-requests';
 import { observeAgentWorktree } from './libs/agent-worktrees';
 import { registerDesignIpc } from './design/ipc';
 import { deleteSessionDesigns, markDesignCommentSent, moveSessionDesigns, settleDesignTurn } from './design/service';
@@ -12517,6 +12518,13 @@ function startRunner(
         if (createdPullRequest) {
           void attachAgentPullRequest(session.id, createdPullRequest)
             .then((created) => { if (created) notifySessionPullRequestsChanged(session.id); })
+            .catch(() => undefined);
+        }
+        // After the agent merges or closes a PR, show it in the sidebar now
+        // rather than at the next poll. The PR may belong to another session.
+        if (pullRequestStateChangedBy(session.id, attributedMessage)) {
+          void refreshSidebarPullRequestsNow()
+            .then((changed) => { if (changed) notifySessionPullRequestsChanged(session.id); })
             .catch(() => undefined);
         }
         observeAgentWorktree(session.id, attributedMessage, (path) => {

@@ -48,6 +48,7 @@ app.whenReady().then(async()=>{
   sessions.close();sessions.initialize();assert.equal((await service.listTaskPullRequests(a.id))[0].url,url,'SQLite persistence');
   git('checkout','-b','other');setMode('merged');
   assert.equal((await service.listTaskPullRequests(a.id,true))[0].state,'merged','refresh by URL survives branch change');
+  assert.equal(sessions.listSessionPullRequests(a.id)[0].state,'merged','refresh stores the new state for the sidebar');
   setMode('auth');const failed=await service.listTaskPullRequests(a.id,true);assert.equal(failed.length,1);assert.equal(failed[0].lookupStatus,'unknown');
   setMode('none');assert.equal((await service.listTaskPullRequests(a.id,true))[0].lookupStatus,'not_found');
   service.detachTaskPullRequest(a.id,url,first.pr.attachedAt+1);assert.equal(sessions.listSessionPullRequests(a.id).length,1,'stale Undo cannot remove attachment');
@@ -73,8 +74,12 @@ app.whenReady().then(async()=>{
   setMode('found',{number:43});
   const attached=await js('window.electron.attachSessionPullRequest('+JSON.stringify({...input,headBranch:'other',url:url.replace('/42','/43')})+')');
   assert.equal(attached.created,true);assert.equal((await js('window.electron.listSessionPullRequests('+JSON.stringify(a.id)+')')).length,1);
+  setMode('merged',{number:43});
+  assert.equal((await js('window.electron.listSessionPullRequests('+JSON.stringify(a.id)+',true)'))[0].state,'merged');
+  assert.equal((await js('window.electron.listSessionPullRequests('+JSON.stringify(a.id)+',true)'))[0].state,'merged');
+  assert.deepEqual(await js('window.changes'),[a.id,a.id],'a refresh that stores a new state broadcasts once');
   await js('window.electron.detachSessionPullRequest('+JSON.stringify(a.id)+','+JSON.stringify(attached.pr.url)+','+attached.pr.attachedAt+')');
-  assert.deepEqual(await js('window.changes'),[a.id,a.id]);
+  assert.deepEqual(await js('window.changes'),[a.id,a.id,a.id]);
   assert.equal((await js('window.electron.listSessionPullRequests('+JSON.stringify(a.id)+')')).length,0);
   await service.attachTaskPullRequest({...input,headBranch:'other',url:url.replace('/42','/43')});
   sessions.deleteSession(a.id);assert.equal(sessions.listSessionPullRequests(a.id).length,0,'task deletion cascades');
@@ -102,7 +107,17 @@ app.whenReady().then(async()=>{
   const sidebarPrs=await service.listSidebarPullRequests(true);
   assert.deepEqual(sidebarPrs[d.id].map(pr=>[pr.url,pr.state]),[[newPr(8),'merged']],'sidebar refresh follows the rename');
   assert.equal(sessions.listSessionPullRequests(d.id)[0].url,newPr(8));
-  sessions.close();win.destroy();console.log('session-pull-requests: command execution, error classification, validation, SQLite persistence, multiple PRs, race guards, preload/IPC/broadcast, deletion, renamed owner passed');app.exit(0);
+  // An agent's gh pr merge refreshes the sidebar at once, past the once-a-minute limit.
+  const e=sessions.createSession({title:'Merged by agent',cwd:moved,provider:'antigravity'});
+  sessions.attachSessionPullRequest(e.id,{number:9,title:'Verified PR',state:'open',url:newPr(9),isDraft:false,additions:12,deletions:3,repoRoot:movedRoot,headBranch:'feature/pr',attachedAt:4});
+  setMode('found',{owner:'new-owner'});
+  assert.equal(await service.refreshSidebarPullRequestsNow(),false,'nothing changed');
+  setMode('merged',{owner:'new-owner'});
+  assert.equal((await service.listSidebarPullRequests(true))[e.id][0].state,'open','the poll is rate-limited');
+  assert.equal(await service.refreshSidebarPullRequestsNow(),true,'a forced refresh sees the merge');
+  assert.equal((await service.listSidebarPullRequests(false))[e.id][0].state,'merged');
+  assert.equal(sessions.listSessionPullRequests(e.id)[0].state,'merged');
+  sessions.close();win.destroy();console.log('session-pull-requests: command execution, error classification, validation, SQLite persistence, multiple PRs, race guards, preload/IPC/broadcast, deletion, renamed owner, forced refresh passed');app.exit(0);
  }catch(error){console.error(error);app.exit(1)}
 });
 `;

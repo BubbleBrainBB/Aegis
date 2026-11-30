@@ -8,11 +8,16 @@ const exec = promisify(execFile);
 
 // gh run as a command (start, after a shell operator, or as `zsh -lc`'s
 // script), not the words inside a grep pattern or commit message.
-const PR_CREATE_COMMAND = /(?:^|(?<!\\)[;&|(\n]|\s-\w*c\s+['"]?)\s*gh\s+pr\s+create\b/;
+const COMMAND_START = String.raw`(?:^|(?<!\\)[;&|(\n]|\s-\w*c\s+['"]?)\s*`;
+const PR_CREATE_COMMAND = new RegExp(`${COMMAND_START}gh\\s+pr\\s+create\\b`);
+// Commands that change a PR's state, including a merge through the REST API.
+const PR_STATE_COMMAND = new RegExp(`${COMMAND_START}gh\\s+(?:pr\\s+(?:merge|close|reopen|ready)\\b|api\\b[^\\n;&|]*/pulls/\\d+/merge\\b)`);
 const PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)/gi;
 
 /** `gh pr create` calls still waiting for their output, by tool_use id. */
 const pendingCreates = new Map<string, string>();
+/** `gh pr merge`-like calls still waiting for their output, by tool_use id. */
+const pendingStateChanges = new Map<string, string>();
 
 export function commandOf(input: Record<string, unknown>): string {
   for (const value of [input.command, input.cmd, input.shellCommand, input.shell_command]) {
@@ -41,6 +46,25 @@ export function pullRequestCreatedBy(sessionId: string, message: StreamMessage):
     }
   }
   return created;
+}
+
+/**
+ * True once a command the agent ran to merge, close, reopen or mark a PR
+ * ready has finished, whatever its exit code (gh can exit 1 after merging,
+ * when deleting the local branch fails). The PR may belong to any session.
+ */
+export function pullRequestStateChangedBy(sessionId: string, message: StreamMessage): boolean {
+  if ((message.type !== 'assistant' && message.type !== 'user') || !Array.isArray(message.message.content)) return false;
+  let finished = false;
+  for (const block of message.message.content) {
+    if (block.type === 'tool_use' && PR_STATE_COMMAND.test(commandOf(block.input ?? {}))) {
+      pendingStateChanges.set(block.id, sessionId);
+    } else if (block.type === 'tool_result' && pendingStateChanges.get(block.tool_use_id) === sessionId) {
+      pendingStateChanges.delete(block.tool_use_id);
+      finished = true;
+    }
+  }
+  return finished;
 }
 
 async function git(cwd: string, args: string[]) {
