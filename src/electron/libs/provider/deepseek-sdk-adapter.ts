@@ -72,6 +72,15 @@ import type {
 import { WidgetDraftTracker } from '../widget-draft';
 
 /**
+ * How long the runtime may take to answer `initialize`. It answers only after
+ * every plugin has loaded and every MCP server has connected and listed its
+ * tools (dsh-mcp-client gives a server no connect limit of its own), so one
+ * slow server, such as an `npx` package that has to download first, holds up
+ * the start. The SDK's own default is 10 s, which failed such starts.
+ */
+export const DEEPSEEK_INITIALIZE_TIMEOUT_MS = 120_000;
+
+/**
  * DeepSeek Harness SDK adapter.
  *
  * Drives a per-thread DSH runtime from the bundled, installed, or source profile
@@ -846,6 +855,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
         shutdownTimeoutMs: 500,
         disposeEofGraceMs: 1500,
         disposeGraceMs: 1500,
+        initializeTimeoutMs: DEEPSEEK_INITIALIZE_TIMEOUT_MS,
         env: {
           ...runtimeEnv,
           // Electron's process.execPath is Electron itself; run as plain node.

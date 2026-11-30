@@ -115,7 +115,21 @@ const CAPABILITIES: ProviderAdapterCapabilities = {
 
 /** P9b: ~140ms typical in streamInput mode; 2s is the safety bound. */
 const STOP_SETTLE_TIMEOUT_MS = 2_000;
-const INIT_TIMEOUT_MS = 30_000;
+/**
+ * How long a session start waits for the CLI's system.init. The CLI starts on
+ * the first user message and sends it only after sign-in, its MCP servers and
+ * the model list are ready. The SDK allows 120 s for its own `initialize`
+ * (INITIALIZE_TIMEOUT_MS in @qoder-ai/qoder-agent-sdk); this is longer, so a
+ * slow start gets the SDK's full allowance and the SDK's own error comes first.
+ */
+export const QODER_START_TIMEOUT_DEFAULT_MS = 150_000;
+// The env override exists for the test harness only.
+const QODER_START_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.AEGIS_QODER_START_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : QODER_START_TIMEOUT_DEFAULT_MS;
+})();
+/** The skill-list probe is not on a start path: it falls back to no skills. */
+const SKILL_LIST_TIMEOUT_MS = 30_000;
 
 /** Plan-usage cache TTL — same cadence as the Claude/Grok plan probes. */
 const PLAN_USAGE_TTL_MS = 45_000;
@@ -633,7 +647,7 @@ export class QoderSdkAdapter implements ProviderAdapter {
         new Promise<never>((_resolve, reject) => {
           initTimer = setTimeout(
             () => reject(new Error('Qoder session initialization timed out.')),
-            INIT_TIMEOUT_MS
+            QODER_START_TIMEOUT_MS
           );
           initTimer.unref?.();
         }),
@@ -1071,7 +1085,7 @@ export class QoderSdkAdapter implements ProviderAdapter {
           new Promise<never>((_resolve, reject) => {
             const timer = setTimeout(
               () => reject(new Error('Qoder skill listing timed out.')),
-              INIT_TIMEOUT_MS
+              SKILL_LIST_TIMEOUT_MS
             );
             timer.unref?.();
           }),
