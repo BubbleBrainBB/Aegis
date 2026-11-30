@@ -47,7 +47,13 @@ app.whenReady().then(async()=>{
  // What the General page reads, so its screenshots show the page rather than load errors.
  const prefs=require(path.join(root,'dist-electron/electron/libs/app-preferences.js'));
  ipcMain.handle('get-app-preferences',()=>prefs.getAppPreferences());ipcMain.handle('get-app-version',()=>'0.0.0');
- ipcMain.handle('get-notification-settings',()=>({enabled:true,onlyWhenUnfocused:true,inputRequired:true,approvalRequired:true}));ipcMain.handle('pull-requests-list',()=>({prs:[],fetchedAt:Date.now(),cached:false}));
+ ipcMain.handle('get-notification-settings',()=>({enabled:true,onlyWhenUnfocused:true,inputRequired:true,approvalRequired:true}));
+ const prs=['Update the navigation','Fix the file tree'].map((title,i)=>({id:'test/repo#'+(i+1),repo:'test/repo',number:i+1,title,author:'reviewer',isDraft:false,state:'OPEN',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),role:i?'reviewing':'authored',url:'https://github.com/test/repo/pull/'+(i+1),headRefName:'fix/navigation',baseRefName:'main',additions:2,deletions:4}));
+ ipcMain.handle('pull-requests-list',()=>({prs,fetchedAt:Date.now(),cached:false}));
+ ipcMain.handle('pull-requests-detail',(_,q)=>({...prs[q.number-1],body:'Keep the selected file visible when switching between the summary and the diff.',comments:[{author:'reviewer',kind:'comment',createdAt:prs[0].createdAt,body:'Verified the sidebar keeps the selected file after switching tabs.'}],commentCount:1,reviewers:[],checks:{state:'success',summary:'Checks successful',items:[{name:'build-and-deploy',state:'passed'},{name:'astro-verify',state:'passed'}]}}));
+ ipcMain.handle('pull-requests-commits',()=>({commits:['Start the file tree','Keep the selected file visible'].map((messageHeadline,i)=>({oid:'abcd123'+i,author:'reviewer',authoredDate:prs[0].createdAt,messageHeadline}))}));
+ ipcMain.handle('pull-requests-diff',()=>({diff:'diff --git a/sidebar.ts b/sidebar.ts\n--- a/sidebar.ts\n+++ b/sidebar.ts\n@@ -1 +1 @@\n-old\n+new\n'}));
+
  const win=new BrowserWindow({width:1280,height:820,show:true,titleBarStyle:'hidden',trafficLightPosition:{x:15,y:15},webPreferences:{backgroundThrottling:false,preload:path.join(root,'dist-electron/electron/preload.cjs')}});
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
  const js=code=>win.webContents.executeJavaScript(code,true);
@@ -70,8 +76,62 @@ app.whenReady().then(async()=>{
 
   // History with somewhere to go forward: My Tasks → Pull Requests, then back to My Tasks.
   await js('[...document.querySelectorAll(".aegis-sidebar button")].find(b=>b.getAttribute("aria-label")==="My Tasks").click()');await until('qa.app.getState().activeWorkspace==="tasks"','My Tasks');
+  const taskList='document.querySelector("[data-sidebar-scroll-region]")';
+  await js('(()=>{const base=qa.app.getState().sessions.s1, sessions={s1:base};for(let i=0;i<35;i++){const id="task-"+i;sessions[id]={...base,id,title:"Task "+i,runtimeNotice:"completed"}}qa.app.setState({sessions})})()');
+  await until(taskList+'.scrollHeight>'+taskList+'.clientHeight+120','scrollable Home tasks');
+  await js(taskList+'.scrollTop=120');
+  const homeWidth=await js(taskList+'.getBoundingClientRect().width');
   await click('nav[aria-label="Sections"] button[aria-label="Pull Requests"]');await until('qa.app.getState().activeWorkspace==="prs"','Pull Requests');
+  const review='section[aria-label="Code Review"]';
+  const reviewList='document.querySelector('+JSON.stringify(review)+')';
+  await until(reviewList+'?.querySelectorAll("input").length===1','Code Review list mounted');
+  assert.equal(await js(taskList+'.getClientRects().length'),0,'task list hidden during review');
+  assert.equal(await js('Math.round('+reviewList+'.getBoundingClientRect().left-document.querySelector("nav[aria-label=Sections]").getBoundingClientRect().right)'),0,'PR list directly beside rail');
+  await until(reviewList+'.innerText.includes("Fix the file tree")','PR list populated');
+  await js('[...'+reviewList+'.querySelectorAll("button")].find(b=>b.textContent.includes("Fix the file tree")).click()');
+  await until('document.querySelector("h1")?.textContent==="Fix the file tree"','second PR detail');
+  await until('document.body.innerText.includes("build-and-deploy")','summary checks loaded');
+  await until('document.body.innerText.includes("View 2 commits")','activity loaded');
+  const activityOption=label=>'[...document.querySelectorAll("[role=menuitemradio]")].find(b=>b.textContent==='+JSON.stringify(label)+')';
+  const chooseActivity=async label=>{await click('[aria-label="Filter activity"]');await until('!!'+activityOption(label),'activity option '+label);await js(activityOption(label)+'.click()');await until('!document.querySelector("[role=menuitemradio]")','activity menu closed')};
+  await chooseActivity('Commits');
+  await until('document.body.innerText.includes("Start the file tree") && !document.querySelector("article")','commit history');
+  await chooseActivity('Comments');
+  await until('!!document.querySelector("article") && !document.body.innerText.includes("Start the file tree")','comments filter');
+  await chooseActivity('All activity');
+  const groupHeading=reviewList+'.querySelector("h3 button")';
+  await js(groupHeading+'.click()');
+  await until('!'+reviewList+'.innerText.includes("Update the navigation")','collapsed authored group');
+  await js(groupHeading+'.click()');
+  await until(reviewList+'.innerText.includes("Update the navigation")','expanded authored group');
+  await shot('code-review-summary');
+  await click('[aria-label="Pull request list options"]');
+  await until('!!document.querySelector("[role=menuitemradio]")','list options open');
+  await shot('code-review-options');
+  win.setSize(1780,980);
+  await until(reviewList+'.getBoundingClientRect().width>400','review list grows at reference width');
+  await shot('code-review-reference-wide');
+  win.setSize(1280,820);
+  await until(reviewList+'.getBoundingClientRect().width<350','review list adapts to smaller window');
+  const authoredSection='[...document.querySelectorAll("[role=menuitemcheckbox]")].find(b=>b.textContent==="Authored by me")';
+  await js(authoredSection+'.click()');
+  await until('!'+reviewList+'.innerText.includes("Update the navigation") && '+reviewList+'.innerText.includes("Fix the file tree")','review section independent');
+  await js(authoredSection+'.click()');
+  await until(reviewList+'.innerText.includes("Update the navigation")','authored section restored');
+  await js('[...document.querySelectorAll("[role=menuitemradio]")].find(b=>b.textContent==="Compact").click()');
+  await until('!'+reviewList+'.innerText.includes("reviewer")','compact rows hide author metadata');
+  await js('[...document.querySelectorAll("[role=tab]")].find(b=>b.textContent.startsWith("Changes")).click()');
+  await until('document.body.innerText.includes("sidebar.ts")','file diff rendered');
+  assert.ok(await js(reviewList+'.getBoundingClientRect().width')>=300,'list stays visible beside diff');
+  await shot('code-review');
+  await click('[aria-label="Collapse sidebar"]');
+  await until(reviewList+'.getClientRects().length===0','review list collapses');
+  assert.equal(await js('qa.app.getState().sidebarCollapsed'),false,'Review toggle preserves Home preference');
+  await click('[aria-label="Expand sidebar"]');
+  await until(reviewList+'.getBoundingClientRect().width>0','review list reopens');
   await click(back);await until('qa.app.getState().activeWorkspace==="tasks"','back to My Tasks');
+  assert.equal(await js(taskList+'.scrollTop'),120,'Home restores its task scroll position');
+  assert.equal(await js(taskList+'.getBoundingClientRect().width'),homeWidth,'Home restores its panel width');
   assert.equal(await js('document.querySelector('+JSON.stringify(forward)+').disabled'),false,'Forward is available before Settings');
 
   // Settings: the rail stays with nothing current; the sidebar panel holds the nav; the page is the main column,
@@ -120,6 +180,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js(titlebar),['Back','Forward'],'Settings shows only Back and Forward');
   await click(back);
   assert.deepEqual(await js(titlebar),['Collapse sidebar','Back','Forward'],'the toggle is back outside Settings');
+  await click('nav[aria-label="Sections"] button[aria-label="Home"]');
   await js('qa.app.getState().setSidebarCollapsed(true)');await delay(450);
   assert.equal(await js('document.querySelector(".aegis-sidebar-panel").getAttribute("aria-hidden")'),'true');
   await openSettings();await delay(450);
@@ -129,6 +190,11 @@ app.whenReady().then(async()=>{
   await click(back);await delay(450);
   assert.equal(await js('document.querySelector(".aegis-sidebar-panel").getAttribute("aria-hidden")'),'true','the sidebar collapses again after Settings');
   assert.equal(await js('qa.app.getState().sidebarCollapsed'),true);
+  await click('nav[aria-label="Sections"] button[aria-label="Pull Requests"]');
+  await until('!!'+reviewList,'Review opens with its own list when Home is collapsed');
+  await click('nav[aria-label="Sections"] button[aria-label="Home"]');
+  assert.equal(await js('qa.app.getState().sidebarCollapsed'),true,'Home restores its collapsed state');
+
   await js('qa.app.getState().setSidebarCollapsed(false)');await delay(450);
   await openSettings();
 

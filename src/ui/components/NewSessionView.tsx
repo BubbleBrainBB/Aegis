@@ -45,6 +45,7 @@ import { ClaudePlanModePill } from './ClaudePlanModePill';
 import { DeepseekAgentPresetPicker } from './DeepseekAgentPresetPicker';
 import { NewThreadLanding } from './NewThreadLanding';
 import { NewThreadProjectHeading } from './NewThreadProjectHeading';
+import { buildNewThreadStarterSuggestions, NewThreadStarterSuggestions } from './NewThreadStarterSuggestions';
 import { ComposerContextPills } from './ComposerContextPills';
 import { useComposerAgentSelection } from '../hooks/useComposerAgentSelection';
 import { useComposerCapabilityMenu } from '../hooks/useClaudeSkillAutocomplete';
@@ -514,6 +515,17 @@ export function NewSessionView() {
     !modelSetupRequired;
 
   const projectName = cwd ? cwd.split('/').filter(Boolean).pop() || cwd : '';
+  const starterSuggestions = useMemo(() => buildNewThreadStarterSuggestions(projectName), [projectName]);
+  const starterSuggestionsDisabled = pendingStart || Boolean(prompt.trim()) || attachments.length > 0 || sessionGoal.drafting;
+  const handleStarterSelect = useCallback((text: string) => {
+    if (starterSuggestionsDisabled) return;
+    setPrompt(text);
+    setCursorIndex(text.length);
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setCursorIndex(text.length);
+    });
+  }, [starterSuggestionsDisabled]);
 
   const handleKeyDown = (e: ReactKeyboardEvent) => {
     if (isImeComposingEvent(e, isComposingRef)) {
@@ -583,6 +595,11 @@ export function NewSessionView() {
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col">
       <NewThreadLanding heading={<NewThreadProjectHeading cwd={cwd} disabled={pendingStart} onSelectProject={handleCwdChange} onSelectNoProject={handleNoProject} />}>
+            <NewThreadStarterSuggestions
+              items={starterSuggestions}
+              disabled={starterSuggestionsDisabled}
+              onSelect={handleStarterSelect}
+            />
             <div className="group relative aegis-new-thread-composer-tray">
               {projectFileMentions.hasMentionQuery ? (
                 <div className="absolute inset-x-0 bottom-full z-40 mb-1">

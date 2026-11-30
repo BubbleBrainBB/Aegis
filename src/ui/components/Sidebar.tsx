@@ -121,7 +121,7 @@ export function TitlebarControls() {
 const EMPTY_PALETTE_PROJECTS: PaletteProject[] = [];
 const EMPTY_PALETTE_THREADS: PaletteThread[] = [];
 
-export function Sidebar() {
+export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDivElement | null) => void }) {
   const {
     activeSessionId,
     sidebarWidth,
@@ -237,7 +237,8 @@ export function Sidebar() {
     };
   }, []);
 
-  const sidebarHidden = sidebarCollapsed;
+  const reviewing = activeWorkspace === 'prs' && !showSettings;
+  const sidebarHidden = sidebarCollapsed || reviewing;
 
   const handleProjectFolderSelect = async () => {
     const selected = await window.electron.selectDirectory();
@@ -505,7 +506,10 @@ export function Sidebar() {
           onOpenSettings={() => setShowSettings(true)}
         />
 
+        {reviewing && <div ref={reviewSidebarRef} className={sidebarCollapsed ? 'hidden' : 'flex min-h-0'} />}
         <div
+          hidden={reviewing}
+          inert={sidebarHidden}
           className="aegis-sidebar-panel-slot relative flex h-full min-h-0 flex-shrink-0 self-stretch overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
           style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
         >

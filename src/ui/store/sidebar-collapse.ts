@@ -1,7 +1,7 @@
 import { useAppStore } from './useAppStore';
 import { useDesignStore } from './useDesignStore';
 
-type AppView = Pick<ReturnType<typeof useAppStore.getState>, 'sidebarCollapsed' | 'showSettings' | 'activeWorkspace'>;
+type AppView = Pick<ReturnType<typeof useAppStore.getState>, 'sidebarCollapsed' | 'reviewSidebarCollapsed' | 'showSettings' | 'activeWorkspace'>;
 type DesignView = Pick<ReturnType<typeof useDesignStore.getState>, 'sectionSidebarOpen'>;
 
 /** The Design section is its own space: the task sidebar steps aside for it. */
@@ -17,6 +17,7 @@ function inDesignSection(app: AppView): boolean {
  */
 export function sidebarShowsCollapsed(app: AppView, design: DesignView): boolean {
   if (app.showSettings) return false;
+  if (app.activeWorkspace === 'prs') return app.reviewSidebarCollapsed;
   return inDesignSection(app) ? !design.sectionSidebarOpen : app.sidebarCollapsed;
 }
 
@@ -29,6 +30,8 @@ export function useSidebarCollapsed(): boolean {
 export function toggleSidebar(): void {
   const app = useAppStore.getState();
   const design = useDesignStore.getState();
-  if (inDesignSection(app)) design.setSectionSidebarOpen(!design.sectionSidebarOpen);
+  if (app.showSettings) return;
+  if (app.activeWorkspace === 'prs') useAppStore.setState({ reviewSidebarCollapsed: !app.reviewSidebarCollapsed });
+  else if (inDesignSection(app)) design.setSectionSidebarOpen(!design.sectionSidebarOpen);
   else app.setSidebarCollapsed(!app.sidebarCollapsed);
 }

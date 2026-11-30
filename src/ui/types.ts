@@ -492,6 +492,7 @@ export interface AppState {
   newSessionKey: number;
   /** Recently viewed threads (null = new-session landing). Used by header back/forward. */
   sidebarCollapsed: boolean;
+  reviewSidebarCollapsed: boolean;
   sidebarWidth: number;
   sidebarWidthVersion: number;
   globalError: string | null;
