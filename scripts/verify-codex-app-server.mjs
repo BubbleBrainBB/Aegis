@@ -402,6 +402,61 @@ async function testServiceTier() {
     'Fast unavailability must not be injected as assistant chat text'
   );
   ok('adapter does not surface Fast unavailability in the transcript');
+
+  // v2 model/list wire shape: `data` array + `reasoningEffort` option entries
+  const { manager: m4, outbound: out4, responders: r4, collect: collect4 } = createCapturingManager();
+  const catalogUpdates = collect4('model_catalog_updated');
+  seedSession(m4, 't4', 'p4', { model: 'gpt-6.2-astra' });
+  r4.set('model/list', () => ({
+    result: {
+      data: [
+        {
+          id: 'gpt-6.2-sol',
+          model: 'gpt-6.2-sol',
+          displayName: 'GPT-6.2-Sol',
+          hidden: false,
+          isDefault: true,
+          defaultServiceTier: null,
+          serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }],
+          defaultReasoningEffort: 'high',
+          supportedReasoningEfforts: [
+            { reasoningEffort: 'low', description: 'Low' },
+            { reasoningEffort: 'high', description: 'High' },
+          ],
+        },
+        {
+          id: 'gpt-6.2-astra',
+          model: 'gpt-6.2-astra',
+          displayName: 'GPT-6.2-Astra',
+          hidden: false,
+          isDefault: false,
+          defaultServiceTier: null,
+          serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }],
+          defaultReasoningEffort: 'high',
+          supportedReasoningEfforts: [
+            { reasoningEffort: 'high', description: 'High' },
+            { reasoningEffort: 'xhigh', description: 'Extra High' },
+          ],
+        },
+      ],
+      nextCursor: null,
+    },
+  }));
+  r4.set('turn/start', () => ({ result: { turn: { id: 'turn-v2' } } }));
+  await m4.sendTurn('t4', 'hello', undefined, undefined, undefined, {
+    model: 'gpt-6.2-astra',
+    codexFastMode: true,
+  });
+  assert.equal(catalogUpdates.length, 1, 'model/list emits model_catalog_updated');
+  assert.equal(catalogUpdates[0].models.length, 2, 'model/list parses v2 data array');
+  assert.deepEqual(
+    catalogUpdates[0].models[1].supportedReasoningEfforts,
+    ['high', 'xhigh'],
+    'model/list parses reasoningEffort field from ReasoningEffortOption'
+  );
+  const v2Turn = out4.find((m) => m.method === 'turn/start');
+  assert.equal(v2Turn.params.serviceTier, 'priority', 'v2 model/list data resolves priority tier');
+  ok('v2 model/list data + reasoningEffort → catalog + serviceTier priority');
 }
 
 // ── P0-4: MCP status parse + routing ──────────────────────────────────────

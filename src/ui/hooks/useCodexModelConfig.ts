@@ -32,6 +32,7 @@ function normalizeCodexModelConfig(raw: Partial<CodexModelConfig> | null | undef
             description: level.description,
           })),
           supportsFastMode: model.supportsFastMode === true,
+          fastTierDescription: model.fastTierDescription?.trim() || undefined,
           priority: typeof model.priority === 'number' ? model.priority : null,
         }))
       : Array.from(new Set([defaultModel, ...options].filter((value): value is string => Boolean(value)))).map(

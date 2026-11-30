@@ -1624,21 +1624,30 @@ export function useComposerAgentSelection(input?: {
     return loadPreferredCodexFastMode(codexModelConfig, model) === true;
   });
 
-  // Sync fast mode when model changes
+  // Sync fast mode when model, catalog eligibility, or session state changes.
+  // An explicit session-level value takes precedence over the global per-model
+  // preference so background catalog refreshes (e.g. window focus) cannot
+  // clobber the active session's Fast mode toggle.
   useEffect(() => {
-    if (supportsCodexFastModeCheck && model) {
-      const preferred = loadPreferredCodexFastMode(codexModelConfig, model);
-      setCodexFastModeState(preferred === true);
-    } else {
+    if (!supportsCodexFastModeCheck || !model) {
       setCodexFastModeState(false);
+      return;
     }
-  }, [supportsCodexFastModeCheck, codexModelConfig, model]);
-
-  useEffect(() => {
     if (provider === 'codex' && input?.provider === 'codex' && input.codexFastMode != null) {
-      setCodexFastModeState(input.codexFastMode && supportsCodexFastModeCheck);
+      setCodexFastModeState(input.codexFastMode);
+      return;
     }
-  }, [input?.codexFastMode, input?.provider, input?.selectionKey, provider, supportsCodexFastModeCheck]);
+    const preferred = loadPreferredCodexFastMode(codexModelConfig, model);
+    setCodexFastModeState(preferred === true);
+  }, [
+    supportsCodexFastModeCheck,
+    codexModelConfig,
+    model,
+    provider,
+    input?.provider,
+    input?.codexFastMode,
+    input?.selectionKey,
+  ]);
 
   const setCodexFastMode = useCallback(
     (enabled: boolean) => {

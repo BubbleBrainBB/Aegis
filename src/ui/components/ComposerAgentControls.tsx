@@ -2,6 +2,7 @@ import { useAppReducedMotion } from '../hooks/useAppReducedMotion';
 import { CLAUDE_REASONING_EFFORT_LABELS, CLAUDE_REASONING_EFFORT_OPTIONS } from '../utils/claude-reasoning';
 import { type FC, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { Tooltip as TooltipPrimitive } from '@base-ui-components/react/tooltip';
 import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import { toast } from 'sonner';
 import * as DropdownMenu from '@/ui/components/ui/dropdown-menu';
@@ -644,11 +645,29 @@ function ModelSubContent({
   );
 }
 
+function formatFastModeTooltip(description?: string): { title: string; subtitle: string } {
+  const trimmed = description?.trim();
+  if (!trimmed) {
+    return { title: 'Fast mode', subtitle: 'More usage' };
+  }
+  const parts = trimmed
+    .split(/\s*[,·]\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    const [first, ...rest] = parts;
+    const rawSub = rest.join(' · ');
+    const subtitle = rawSub.charAt(0).toUpperCase() + rawSub.slice(1);
+    return { title: first, subtitle };
+  }
+  return { title: parts[0], subtitle: 'More usage' };
+}
+
 const panelItemClass = 'flex cursor-default items-center gap-2 rounded-[var(--radius-lg)] px-2.5 py-2 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-tertiary)]';
 
 function EffortModelPanel<T extends string>({
   modelOptions, selectedModel, onSelectModel, efforts, effort, onEffortChange,
-  formatEffort, effortLabel = 'Reasoning', onResetEffort, loadingText, fast = false, onFastChange, preserveEffortOrder = false,
+  formatEffort, effortLabel = 'Reasoning', onResetEffort, loadingText, fast = false, fastDescription, onFastChange, preserveEffortOrder = false,
 }: {
   modelOptions: ComposerModelOption[];
   selectedModel: string | null;
@@ -661,6 +680,7 @@ function EffortModelPanel<T extends string>({
   onResetEffort?: () => void;
   loadingText?: string | null;
   fast?: boolean;
+  fastDescription?: string;
   onFastChange?: (value: boolean) => void;
   preserveEffortOrder?: boolean;
 }) {
@@ -679,6 +699,7 @@ function EffortModelPanel<T extends string>({
   const reducedMotion = useAppReducedMotion();
   const showingModels = view === 'models';
   const currentModel = modelOptions.find((option) => option.value === selectedModel);
+  const fastTooltip = formatFastModeTooltip(fastDescription);
 
   useLayoutEffect(() => {
     const element = showingModels ? models.current : compact.current;
@@ -716,12 +737,39 @@ function EffortModelPanel<T extends string>({
               <div className="effort-picker-toolbar">
                 <div className="effort-picker-toolbar-slot">
                   {onFastChange && (
-                    <DropdownMenu.Item disabled={showingModels} closeOnClick={false}
-                      className="effort-picker-icon-button" role="menuitemcheckbox" aria-checked={fast}
-                      aria-label="Fast mode" title={fast ? 'Turn off Fast mode' : 'Fast mode · Increased usage'}
-                      data-active={fast || undefined} onSelect={() => onFastChange(!fast)}>
-                      {fast ? <FastModeIcon /> : <Zap />}
-                    </DropdownMenu.Item>
+                    <TooltipPrimitive.Root disableHoverablePopup disabled={showingModels}>
+                      <TooltipPrimitive.Trigger
+                        delay={150}
+                        closeDelay={60}
+                        render={<span className="inline-flex" />}
+                      >
+                        <DropdownMenu.Item
+                          disabled={showingModels}
+                          closeOnClick={false}
+                          className="effort-picker-icon-button"
+                          role="menuitemcheckbox"
+                          aria-checked={fast}
+                          aria-label="Fast mode"
+                          data-active={fast || undefined}
+                          onSelect={() => onFastChange(!fast)}
+                        >
+                          {fast ? <FastModeIcon /> : <Zap />}
+                        </DropdownMenu.Item>
+                      </TooltipPrimitive.Trigger>
+                      <TooltipPrimitive.Portal>
+                        <TooltipPrimitive.Positioner
+                          className="z-[10000] pointer-events-none"
+                          side="top"
+                          align="center"
+                          sideOffset={10}
+                        >
+                          <TooltipPrimitive.Popup className="effort-picker-fast-tooltip">
+                            <div className="effort-picker-fast-tooltip-title">{fastTooltip.title}</div>
+                            <div className="effort-picker-fast-tooltip-subtitle">{fastTooltip.subtitle}</div>
+                          </TooltipPrimitive.Popup>
+                        </TooltipPrimitive.Positioner>
+                      </TooltipPrimitive.Portal>
+                    </TooltipPrimitive.Root>
                   )}
                 </div>
                 <DropdownMenu.Item ref={modelButton} disabled={showingModels} closeOnClick={false}
@@ -962,14 +1010,15 @@ const CodexAgentSubContent: FC<{
   const selectedConfig = models.find((entry) => entry.name === selectedModel);
   const defaultEffort = selectedConfig?.defaultReasoningEffort;
   const canResetEffort = defaultEffort != null && codexEffortOptionsForModel(models, selectedModel).includes(defaultEffort);
-  const supportsFastMode = models.find((entry) => entry.name === selectedModel)?.supportsFastMode === true;
+  const supportsFastMode = selectedConfig?.supportsFastMode === true;
   return <EffortModelPanel
     modelOptions={models.map((codexModel) => ({ key: `codex:${codexModel.name}`, value: codexModel.name, label: formatCodexModelLabel(codexModel.name, codexModel.label) }))}
     selectedModel={selectedModel} onSelectModel={onSelectModel}
     efforts={codexEffortOptionsForModel(models, selectedModel)} effort={codexReasoningEffort}
     onEffortChange={onCodexReasoningEffortChange} formatEffort={formatCodexReasoningEffortLabel} preserveEffortOrder
     onResetEffort={canResetEffort ? () => onCodexReasoningEffortChange(defaultEffort) : undefined}
-    fast={supportsFastMode && codexFastMode} onFastChange={supportsFastMode ? onCodexFastModeChange : undefined} />;
+    fast={supportsFastMode && codexFastMode} fastDescription={selectedConfig?.fastTierDescription}
+    onFastChange={supportsFastMode ? onCodexFastModeChange : undefined} />;
 };
 
 export function ComposerAgentModelPicker({

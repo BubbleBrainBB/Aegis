@@ -20,7 +20,7 @@ window.qaEvents=[];
 for(const type of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','input','focusout'])document.addEventListener(type,e=>{if(e.target?.type!=='range')return;window.qaEvents.push(type+(e.clientX!==undefined?'@'+Math.round(e.clientX)+'/'+e.buttons:'')+'='+e.target.value);window.qaEvents=window.qaEvents.slice(-40);},true);
 const names = ['claude','codex','grok','kimi','bubble','deepseek','pi','opencode','qoder'];
 const choices = Object.fromEntries(names.map(p=>[p, Array.from({length:10},(_,i)=>({key:p+i,value:p+i,label:p+' model '+i,description:'Model description '+i}))]));
-const codexModels=choices.codex.map((m,i)=>({name:m.value,label:i===0?'GPT-6 Astra':m.label,defaultReasoningEffort:'high',supportsFastMode:i===0,supportedReasoningLevels:(i===1?['low','high']:i===2?[]:i===3?['high']:i===4?['high','turbo','low']:['low','medium','high','xhigh']).map(effort=>({effort}))}));
+const codexModels=choices.codex.map((m,i)=>({name:m.value,label:i===0?'GPT-6 Astra':m.label,defaultReasoningEffort:'high',supportsFastMode:i===0,fastTierDescription:i===0?'2x speed, increased usage':undefined,supportedReasoningLevels:(i===1?['low','high']:i===2?[]:i===3?['high']:i===4?['high','turbo','low']:['low','medium','high','xhigh']).map(effort=>({effort}))}));
 function Harness(){
  const [provider,setProvider]=useState('codex');
  const [models,setModels]=useState(Object.fromEntries(names.map(p=>[p,p+'0'])));
@@ -164,6 +164,10 @@ app.whenReady().then(async()=>{
   assert.equal(await js('qa.efforts.codex'),'high','releasing a cancelled drag does not write configuration');
   await click(slider);await focusSlider();await press('Home','qa.efforts.codex','low');
   await clickUntil('[aria-label="Reset reasoning to default"]','qa.efforts.codex','high','reset returns to the default effort');
+  const fastBtnRect=await js('(()=>{const r=document.querySelector(\'[aria-label="Fast mode"]\').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
+  win.webContents.sendInputEvent({type:'mouseMove',x:fastBtnRect.x,y:fastBtnRect.y});
+  await settle('document.querySelector(".effort-picker-fast-tooltip-title")?.textContent','2x speed','fast mode hover shows speed tooltip');
+  assert.equal(await js('document.querySelector(".effort-picker-fast-tooltip-subtitle")?.textContent'),'Increased usage');
   await clickUntil('[aria-label="Fast mode"]','qa.fast',true,'fast mode turns on');
   assert.equal(await js('document.querySelector(\'[aria-label="Fast mode"]\').getAttribute("aria-checked")'),'true');
   await assertStable(closedTrigger);
