@@ -292,6 +292,27 @@ app.whenReady().then(async () => {
     await delay(60);
     assert.deepEqual(await submitted(), [{ behavior: 'allow', scope: 'once' }], 'a real click after the guard runs its row');
 
+    // Keep Enter down as the next queued request replaces the first.
+    await mount('claude', 2);
+    await settle();
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    const enterDown = { type: 'keyDown', ...enter, text: '\r' };
+    await cdp.sendCommand('Input.dispatchKeyEvent', enterDown);
+    assert.deepEqual(await submitted(), [{ behavior: 'allow', scope: 'once' }]);
+
+    await mount('acp');
+    await settle();
+    assert.equal(await focused(), 'card');
+    await cdp.sendCommand('Input.dispatchKeyEvent', { ...enterDown, autoRepeat: true });
+    assert.deepEqual(await submitted(), [], 'holding Enter cannot approve the next request');
+    await js('document.querySelector("[data-permission-primary]").focus()');
+    await cdp.sendCommand('Input.dispatchKeyEvent', { ...enterDown, autoRepeat: true });
+    await cdp.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
+    assert.deepEqual(await submitted(), [], 'holding Enter cannot activate the focused approval button');
+    await press('Enter');
+    assert.deepEqual(await submitted(), [{ behavior: 'allow', scope: 'once', updatedInput: { optionId: 'allow' } }],
+      'a fresh Enter approves the second request once');
+
     // A delegated agent's request names that agent, not the parent session's.
     assert.equal(await js('window.qa.agentName({ provider: "bubble" }, "claude")'), 'Bubble');
     assert.equal(await js('window.qa.agentName({}, "claude")'), 'Claude Code');

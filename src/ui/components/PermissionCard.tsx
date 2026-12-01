@@ -88,6 +88,12 @@ export function PermissionCard({ model, pendingCount = 1, onSubmit, onStop }: Pe
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A held Enter can keep repeating after the next request takes focus.
+    // Cancel the native button activation as well as the card shortcut.
+    if (event.key === 'Enter' && event.repeat) {
+      event.preventDefault();
+      return;
+    }
     // A key's own activation is never a leftover mouse press.
     earlyPress.current = false;
     if (event.nativeEvent.isComposing) return;
