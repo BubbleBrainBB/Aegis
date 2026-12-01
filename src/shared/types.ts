@@ -1827,6 +1827,36 @@ export interface PermissionRequestPayload {
   toolUseId: string;
   toolName: string;
   input: PermissionRequestInput;
+  /**
+   * Asked by a session on another Mac. Its answer carries allow/deny and
+   * scope only (the host's command schema is strict), so the card offers
+   * nothing that would be dropped on the way, such as a decline note.
+   */
+  remote?: boolean;
+  /**
+   * The agent that asks, when it is not the session's own: a delegate's
+   * request shows in its parent's composer but comes from the delegate.
+   */
+  provider?: AgentProvider;
+  /** Display-only hints for a request whose input stays the tool's own arguments (Qoder). */
+  card?: PermissionCardHints;
+}
+
+/**
+ * What the permission card may show about a request beyond its raw tool
+ * arguments. Display only: nothing here is sent back to the agent, and the
+ * host's checks (workflow policy, auto-approval) still read the raw input.
+ */
+export interface PermissionCardHints {
+  /** The agent's own phrasing of the ask. */
+  title?: string;
+  /** Why it asks: the agent's description of the call or its decision reason. */
+  description?: string;
+  cwd?: string;
+  /** What "don't ask again" covers; without it the choice isn't offered. */
+  rememberScope?: string;
+  /** A decline can carry the user's note back to the model. */
+  acceptsDeclineMessage?: boolean;
 }
 
 export interface PermissionResponsePayload {
@@ -1937,6 +1967,13 @@ export interface CodexApprovalPermissionInput {
   canAllowForSession?: boolean;
   /** Open on the decline option: approving takes a deliberate choice. */
   defaultToNo?: boolean;
+  /**
+   * What "don't ask again" covers, in the agent's terms ("Saved to your
+   * Qoder settings"). The card says nothing about scope it wasn't told.
+   */
+  rememberScope?: string;
+  /** A decline can carry the user's note back to the model. */
+  acceptsDeclineMessage?: boolean;
 }
 
 export interface AcpPermissionOption {

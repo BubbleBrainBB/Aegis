@@ -576,7 +576,12 @@ export class FeishuBridge {
     } else if (kind === "tool") {
       // No updatedInput: the runner keeps the tool's real input (the card fields are display only).
       result = { behavior: "allow", scope: action === "session" ? "session" : "once" };
-      outcome = action === "session" ? `Allowed for this session by ${who}.` : `Allowed once by ${who}.`;
+      const remember = typeof input.rememberScope === "string" ? input.rememberScope : "";
+      outcome = action !== "session"
+        ? `Allowed once by ${who}.`
+        : remember
+          ? `Allowed by ${who}; won't ask again: ${remember}`
+          : `Allowed for this session by ${who}.`;
     } else if (kind === "acp" && action.startsWith("acp:")) {
       const optionId = action.slice(4);
       const option = (input.options as { optionId: string; name: string; kind?: string }[]).find((o) => o.optionId === optionId);

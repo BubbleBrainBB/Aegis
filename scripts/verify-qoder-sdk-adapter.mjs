@@ -465,7 +465,7 @@ const messageEvents = (events) => events.filter((event) => event.type === 'messa
     onTurn: async (q) => {
       const decision = await q.options.canUseTool(
         'Bash',
-        { command: 'rm -rf /tmp/qoder-fake' },
+        { command: 'rm -rf /tmp/qoder-fake', run_in_background: true },
         {
           toolUseID: 'tool-1',
           signal: new AbortController().signal,
@@ -489,6 +489,13 @@ const messageEvents = (events) => events.filter((event) => event.type === 'messa
   const request = events.find((event) => event.type === 'permission_request');
   assert.equal(request.requestId, 'tool-1');
   assert.equal(request.toolName, 'Bash');
+  // The tool's own arguments reach the host unchanged: the workflow policy,
+  // the canvas auto-approval, the phone and Feishu all read them. What the
+  // permission card shows travels apart, as display-only hints.
+  assert.deepEqual(request.input, { command: 'rm -rf /tmp/qoder-fake', run_in_background: true }, 'raw tool arguments');
+  const { requestsBackgroundExecution } = require('../dist-electron/electron/libs/workflow/session-hooks.js');
+  assert.equal(requestsBackgroundExecution(request.input), true, 'the workflow policy still sees run_in_background');
+  assert.equal(request.card?.rememberScope, 'Allows Bash, in this task', 'card hints carry the scope');
   await adapter.respondToRequest('t3', 'tool-1', { behavior: 'allow' });
   await waitFor(() => resultEvents(events).length === 1, 4000, 'result after allow');
   ok('canUseTool → permission_request → allow resolves the turn (P6c)');

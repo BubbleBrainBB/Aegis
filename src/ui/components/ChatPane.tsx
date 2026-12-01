@@ -2024,6 +2024,12 @@ export function ChatPane({
     removePermissionRequest(sessionId, toolUseId);
   };
 
+  // The permission card's Stop turn: the request is declined first, then
+  // the turn stops the same way the composer's stop button stops it.
+  const stopTurn = useCallback(() => {
+    if (sessionId) sendEvent({ type: 'session.stop', payload: { sessionId } });
+  }, [sessionId]);
+
   const permissionQueue = session?.permissionRequests || [];
   const activePermissionRequest = permissionQueue[0] || null;
 
@@ -2636,7 +2642,7 @@ export function ChatPane({
           {session.readOnly ? null : approvalsOnly ? (
             activePermissionRequest ? (
               <div className="aegis-chat-composer px-8 pb-4">
-                <ComposerPendingPermissionPanel request={activePermissionRequest} pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} />
+                <ComposerPendingPermissionPanel request={activePermissionRequest} pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />
               </div>
             ) : null
           ) : (
@@ -2649,7 +2655,7 @@ export function ChatPane({
               {sessionId ? <ComputerUseGrantBadge sessionId={sessionId} grants={session?.computerUseGrants || []} /> : null}
               {!activePermissionRequest && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
               <PromptInput sessionId={sessionId} approvalPending={!!activePermissionRequest}
-                approvalPanel={activePermissionRequest ? <ComposerPendingPermissionPanel request={activePermissionRequest} pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} /> : undefined} />
+                approvalPanel={activePermissionRequest ? <ComposerPendingPermissionPanel request={activePermissionRequest} pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} /> : undefined} />
             </div>
             </ImageStudioComposerHome>
           )}

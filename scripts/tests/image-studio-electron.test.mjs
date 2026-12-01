@@ -269,9 +269,10 @@ try{
  await until('!!document.querySelector(".image-studio-picture img")','result appears before turn completion');
  assert.equal(await js('document.querySelectorAll(".image-generation-placeholder").length'),0,'result removes both pending placeholders while Working continues');
  await js('qa.store.getState().setRightPanelFullscreen("images");qa.update("grok",{permissionRequests:[{sessionId:"grok",toolUseId:"approval",toolName:"Check image dimensions",input:{kind:"acp-permission",provider:"grok",title:"Check image dimensions",question:"Check image dimensions",options:[{optionId:"once",kind:"allow_once",name:"Allow once"},{optionId:"reject",kind:"reject_once",name:"Reject"}]}}]})');
- await until('!!document.querySelector(".image-studio-composer-slot button[title=once]")','approval visible in fullscreen');
- await delay(150);await shot('canvas-permission');
- await click('.image-studio-composer-slot button[title="once"]');
+ await until('!!document.querySelector(".image-studio-composer-slot [data-permission-kind=allow_once]")','approval visible in fullscreen');
+ // Past the card's input guard: clicks in its first moments are ignored.
+ await delay(450);await shot('canvas-permission');
+ await click('.image-studio-composer-slot [data-permission-kind="allow_once"]');
  assert.equal(await js('qa.approvals[0].payload.sessionId'),'grok');
  assert.equal(await js('qa.approvals[0].payload.result.updatedInput.optionId'),'once');
  assert.equal(await js('qa.store.getState().sessions.grok.permissionRequests.length'),0);

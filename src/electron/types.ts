@@ -203,7 +203,9 @@ export interface RunnerOptions {
   onPermissionRequest: (
     toolUseId: string,
     toolName: string,
-    input: unknown
+    input: unknown,
+    /** Display-only hints for the permission card; never sent back to the agent. */
+    card?: import('../shared/types').PermissionCardHints
   ) => Promise<import('../shared/types').PermissionResult>;
   /**
    * The provider resolved/abandoned a pending permission request itself

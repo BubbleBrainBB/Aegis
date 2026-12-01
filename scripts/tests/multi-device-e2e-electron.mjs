@@ -70,7 +70,7 @@ app.whenReady().then(async () => {
       await until(() => fs.existsSync(path.join(TMP, 'stop-host')), 'stop', 400000);
       await delay(800);
       await shot('host-after');
-      done({ ok: true, cardGone: !(await text()).includes('Approve once'), devices: (await js('window.electron.remoteCompanion("status")')).devices.map((d) => d.name) });
+      done({ ok: true, cardGone: !(await js('!!document.querySelector("[data-permission-card]")')), devices: (await js('window.electron.remoteCompanion("status")')).devices.map((d) => d.name) });
     } else {
       const link = await until(() => fs.existsSync(path.join(TMP, 'offer.txt')) && fs.readFileSync(path.join(TMP, 'offer.txt'), 'utf8'), 'offer');
       await js('window.__statuses = []; window.electron.onServerEvent((e) => { if (e.type === "session.status" || e.type === "runner.error") window.__statuses.push(e); }); 0');
@@ -128,10 +128,10 @@ app.whenReady().then(async () => {
       }, 'remote id', 20000);
       const prompt = 'Use the Bash tool to run exactly: echo hello-from-macbook > DONE.txt  Then say the word finished.';
       await js('window.electron.sendClientEvent(' + JSON.stringify({ type: 'session.continue', payload: { sessionId: remoteId, prompt } }) + '); 0');
-      await until(async () => { const t = await text(); return t.includes('Approve once'); }, 'approval card', 120000);
+      await until(() => js('!!document.querySelector("[data-permission-card]")'), 'approval card', 120000);
       await delay(500);
       await shot('3-approval');
-      const clicked = await js(\`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Approve once'); if (!b) return [...document.querySelectorAll('button')].map((x) => x.textContent.trim()).filter(Boolean).slice(-12); b.click(); return true; })()\`);
+      const clicked = await js(\`(() => { const b = document.querySelector('[data-permission-choice="0"]'); if (!b) return [...document.querySelectorAll('button')].map((x) => x.textContent.trim()).filter(Boolean).slice(-12); b.click(); return true; })()\`);
       log('allow clicked', JSON.stringify(clicked));
       await until(() => fs.existsSync(path.join(PROJECT, 'DONE.txt')), 'file written on the host', 120000);
       await until(async () => /finished/i.test(await text()), 'answer shown', 120000);
@@ -188,7 +188,7 @@ app.whenReady().then(async () => {
       });
       await until(async () => {
         if (fs.existsSync(path.join(PROJECT, 'PLAN_OK.txt'))) return true;
-        if ((await text()).includes('Approve once')) await press('Approve once');
+        await page(() => document.querySelector('[data-permission-choice="0"]')?.click());
         return false;
       }, 'plan carried out on the host', 180000);
       const planApproved = true;

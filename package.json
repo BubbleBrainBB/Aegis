@@ -147,6 +147,8 @@
     "verify:devin-plan-usage": "npx tsx scripts/tests/devin-plan-usage.test.ts",
     "verify:claude-plan-usage": "npx tsx scripts/tests/claude-plan-usage.test.ts",
     "verify:decision-panel": "node scripts/tests/decision-panel-electron.test.mjs",
+    "verify:permission-card": "npx tsx scripts/tests/permission-card.test.ts && npx tsx scripts/tests/acp-plain-decline.test.ts",
+    "verify:permission-card-ui": "node scripts/tests/permission-card-electron.test.mjs",
     "verify:mimo-acp-adapter": "npx tsx scripts/tests/mimo-acp-adapter.test.ts",
     "verify:minimax-acp-adapter": "npx tsx scripts/tests/minimax-acp-adapter.test.ts",
     "verify:antigravity-acp-adapter": "npx tsx scripts/tests/antigravity-acp-adapter.test.ts && npx tsx scripts/tests/antigravity-woken-turn.test.ts",
@@ -330,6 +332,8 @@
     "verify:devin-plan-usage",
     "verify:claude-plan-usage",
     "verify:decision-panel",
+    "verify:permission-card",
+    "verify:permission-card-ui",
     "verify:question-answers",
     "verify:answer-fold",
     "verify:worktree-bootstrap",
@@ -408,6 +412,7 @@
     "verify:new-tab-menu"
   ],
   "linuxTestSuites": [
+    "verify:permission-card",
     "check:icons",
     "verify:theme-variables",
     "verify:review-diff-panel",

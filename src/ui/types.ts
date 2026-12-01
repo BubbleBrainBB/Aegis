@@ -43,6 +43,7 @@ export type {
   PermissionRequestInput,
   ContentBlock,
   PermissionRequestPayload,
+  PermissionCardHints,
   PermissionResult,
   QuestionAnswerSelection,
   ClientEvent,

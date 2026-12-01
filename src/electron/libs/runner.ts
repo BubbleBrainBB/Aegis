@@ -238,6 +238,15 @@ function buildClaudeToolApprovalInput(
     filePath,
     ...(hints.description?.trim() ? { permissionSummary: [hints.description.trim()] } : {}),
     canAllowForSession: !hints.suppressAlwaysAllowRule,
+    // Matches buildClaudeToolApprovalKey: the remembered approval is keyed
+    // on this command (or file), held by this task's runner.
+    rememberScope: command
+      ? 'Only this exact command, in this task'
+      : filePath
+        ? `Only ${toolName} on this file, in this task`
+        : `Every ${toolName} call, in this task`,
+    // Claude reads a deny's message as the tool result.
+    acceptsDeclineMessage: true,
     ...(hints.defaultToNo ? { defaultToNo: true } : {}),
   };
 }

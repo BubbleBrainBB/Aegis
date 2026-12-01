@@ -13006,7 +13006,7 @@ function startRunner(
         },
       });
     },
-    onPermissionRequest: async (toolUseId, toolName, input) => {
+    onPermissionRequest: async (toolUseId, toolName, input, card) => {
       // Workflow members (plan §6.2–6.3): read-only roles may not write, run
       // commands or call MCP tools, and nobody may start work that outlives
       // the turn. These are answered here, never shown to the user.
@@ -13065,6 +13065,9 @@ function startRunner(
           toolUseId,
           toolName,
           input: input as PermissionRequestInput,
+          // A delegate asks in its parent's composer; the card names the delegate.
+          ...(delegateTarget ? { provider } : {}),
+          ...(card ? { card } : {}),
         },
       });
 

@@ -307,6 +307,34 @@ try {
     click(bridge, transport.calls.cards.at(-1).card, "session");
     assert.deepEqual(runtime.log.responses.at(-1).result, { behavior: "allow", scope: "session" });
 
+    // Qoder sends its own tool arguments: approving it stays on the Mac, as before.
+    bridge.capture({ type: "permission.request", payload: { sessionId: "s1", toolUseId: "p3", toolName: "Bash", input: { command: "echo one\necho two" } } });
+    await wait(20);
+    const qoderCard = transport.calls.cards.at(-1).card;
+    assert(!json(qoderCard).includes("Allow once"), "a raw tool request is approved on the Mac");
+
+    // An approval that says what "don't ask again" covers shows that scope,
+    // and the receipt repeats it instead of "for this session".
+    const scoped = { ...toolInput, rememberScope: "Allows Bash(npm test), saved to your settings" };
+    bridge.capture({ type: "permission.request", payload: { sessionId: "s1", toolUseId: "p4", toolName: "Bash", input: scoped } });
+    await wait(20);
+    const scopedCard = transport.calls.cards.at(-1).card;
+    assert(json(scopedCard).includes("saved to your settings"), "the card shows the scope");
+    assert(!json(scopedCard).includes("Allow for this session"), "a stated scope is not called a session grant");
+    const receipt = click(bridge, scopedCard, "session");
+    assert.deepEqual(runtime.log.responses.at(-1).result, { behavior: "allow", scope: "session" });
+    assert(!json(receipt.card).includes("for this session"), "the receipt does not call it a session grant");
+    assert(json(receipt.card).includes("saved to your settings"), "the receipt states the scope");
+
+    // A scope too long to show whole is not offered here at all.
+    const longScope = { ...toolInput, rememberScope: "Allows " + Array.from({ length: 60 }, (_, i) => `Bash(npm run task-${i}:*)`).join(", ") + "; switches to bypassPermissions mode, saved to your settings" };
+    bridge.capture({ type: "permission.request", payload: { sessionId: "s1", toolUseId: "p5", toolName: "Bash", input: longScope } });
+    await wait(20);
+    const longCard = transport.calls.cards.at(-1).card;
+    assert(!json(longCard).includes("Don't ask again"), "no persistent choice when its scope can't be shown whole");
+    assert(!json(longCard).includes("Allow for this session"));
+    click(bridge, longCard, "once");
+
     const question = { questions: [{ question: "Which env?", options: [{ label: "staging" }, { label: "prod" }] }] };
     bridge.capture({ type: "permission.request", payload: { sessionId: "s1", toolUseId: "q1", toolName: "AskUserQuestion", input: question } });
     await wait(20);
