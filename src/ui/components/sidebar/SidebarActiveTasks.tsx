@@ -8,6 +8,7 @@ import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
 import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, taskAttention, type SidebarSessionState } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
+import { PinFilled } from '../icons';
 import { TaskStatusMenu } from '../TaskStatusMenu';
 import { TaskTitleLoading, useTaskTitleReveal } from '../TaskTitleLoading';
 import { SessionHoverCard, SessionWorktreeMarks } from '../SessionHoverCard';
@@ -162,6 +163,9 @@ const ActiveTaskRow = memo(function ActiveTaskRow({
               <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
             ) : (
               <span className={`min-w-0 flex-1 truncate font-normal ${titleReveal}`}>{session.title}</span>
+            )}
+            {session.pinned && (
+              <PinFilled role="img" aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
             )}
             <SessionWorktreeMarks
               session={session}

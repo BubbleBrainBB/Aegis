@@ -20,7 +20,14 @@ import '/src/ui/index.css';
 const emptyResult=()=>{const done=()=>{};const result=Promise.resolve([]);for(const key of ['then','catch','finally'])done[key]=result[key].bind(result);return done};
 const autoStub=()=>new Proxy(function(){},{get:(_,k)=>k==='then'?undefined:autoStub(),apply:emptyResult});
 const org={sessions:{seen:{archived:false,unread:false,sectionId:null,manualStatus:null,keptOpen:true}},sections:[],projectSources:{}};const changes=[];
-const stubs={getUserProfile:async()=>({displayName:'BubbleBrain',handle:'bubblebrain',customized:true}),getBubbleProvidersConfig:async()=>({providers:[]}),getGitBranch:async cwd=>cwd==='/projects/coworker'?{ok:true,branch:'feat/search-row'}:{ok:false},
+const stubs={
+ showSessionMenu:async({items})=>{const pin=items.find(item=>item.id==='pin');if(pin){window.qa.pinMenuLabel=pin.label;return pin.id}},
+ sendClientEvent:event=>{
+  if(event.type!=='session.togglePin')return;
+  const state=useAppStore.getState(),{sessionId}=event.payload;
+  state.handleServerEvent({type:'session.pinned',payload:{sessionId,pinned:!state.sessions[sessionId].pinned}});
+ },
+ getUserProfile:async()=>({displayName:'BubbleBrain',handle:'bubblebrain',customized:true}),getBubbleProvidersConfig:async()=>({providers:[]}),getGitBranch:async cwd=>cwd==='/projects/coworker'?{ok:true,branch:'feat/search-row'}:{ok:false},
  listSidebarPullRequests:async()=>({review:[{number:41,title:'Move Search',state:'merged',url:'https://github.com/acme/coworker/pull/41'},{number:42,title:'Search follow-up',state:'open',url:'https://github.com/acme/coworker/pull/42'}]}),onSessionPullRequestsChanged:()=>()=>{},
  getSessionOrganization:async()=>structuredClone(org),onSessionOrganizationChanged:()=>()=>{},
  changeSessionOrganization:async change=>{changes.push(change);if(change.kind==='status')org.sessions[change.sessionId]={archived:false,unread:false,sectionId:null,...org.sessions[change.sessionId],manualStatus:change.status};return structuredClone(org)}};
@@ -338,6 +345,24 @@ app.whenReady().then(async()=>{
   assert.equal(await js('qa.store.getState().sessions[qa.store.getState().activeSessionId].cwd'),'/projects/podcasts');
   assert.equal(await js('!!document.querySelector("[data-chat-stub]")'),true);
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),false,'an unsent chat is not a task yet');
+  // Use the Active row's context menu, then move the pointer off the row.
+  const runningRow='document.querySelector("[data-active-tasks] [data-session-id=running]")';
+  const pinIcon=runningRow+'.querySelector("[aria-label=Pinned]")';
+  async function toggleRunningPin(expected){
+   await js(runningRow+'.scrollIntoView({block:"nearest"})');
+   const r=await rect(runningRow), x=Math.round(r.x+60), y=Math.round(r.y+8);
+   win.webContents.sendInputEvent({type:'mouseMove',x,y});
+   for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,x,y,button:'right',clickCount:1});
+   await until('qa.store.getState().sessions.running.pinned==='+expected);
+   assert.equal(await js('qa.pinMenuLabel'),expected?'Pin':'Unpin');
+   win.webContents.sendInputEvent({type:'mouseMove',x:600,y:10});
+   await until('!'+runningRow+'.matches(":hover")');
+  }
+  await toggleRunningPin(true);
+  assert.equal(await js('!!'+pinIcon+'?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})'),true,'a pinned Active task shows its pin after the pointer leaves');
+  await shot('sidebar-pinned');
+  await toggleRunningPin(false);
+  assert.equal(await js('!!'+pinIcon),false,'unpin removes the indicator');
   // Dark.
   await js('qa.store.getState().setTheme("dark")');await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');await shot('page-dark');
   assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the Active list, Change status, the Project filter, the My Tasks page and its breadcrumb');app.exit(0);
