@@ -203,6 +203,7 @@ try {
       if (run.status === 'awaiting_confirmation') {
         assert(['proposal', 'saved'].includes(scenario), 'direct assignment unexpectedly required confirmation');
         assert(!run.steps.some((s) => s.sessionId), 'worker dispatched before confirmation');
+        assert.deepEqual(run.unsupported, [], 'the read-only task and project planner controls are supported');
         if (scenario === 'proposal' && !revised) {
           await waitUI.getByText('Adjust plan', { exact: true }).click();
           await waitUI
