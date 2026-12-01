@@ -23,9 +23,11 @@ export async function resolveHtmlPreviewUrl({
 export async function openUrlInBrowserSession({
   sessionId,
   url,
+  refreshIfCurrent = false,
 }: {
   sessionId: string;
   url: string;
+  refreshIfCurrent?: boolean;
 }): Promise<void> {
   const current = await window.electron.browser.getState({ sessionId });
   if (!current.page) {
@@ -38,6 +40,7 @@ export async function openUrlInBrowserSession({
   await window.electron.browser.navigate({
     sessionId,
     url,
+    reuseIfCurrent: !refreshIfCurrent,
   });
 }
 
@@ -45,11 +48,13 @@ export async function openHtmlFileInBrowserTab({
   cwd,
   filePath,
   sessionId,
+  refreshIfCurrent,
 }: {
   cwd: string;
   filePath: string;
   sessionId: string;
+  refreshIfCurrent?: boolean;
 }): Promise<void> {
   const url = await resolveHtmlPreviewUrl({ cwd, filePath });
-  await openUrlInBrowserSession({ sessionId, url });
+  await openUrlInBrowserSession({ sessionId, url, refreshIfCurrent });
 }

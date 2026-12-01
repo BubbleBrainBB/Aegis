@@ -82,7 +82,7 @@ interface BrowserPanelProps {
   onToggleFullscreen: () => void;
 }
 
-/** What the panel shows before the main process reports: the remembered page, suspended. */
+/** Last-known address for the toolbar while waiting for the main process. */
 function rememberedState(sessionId: string, remembered: RememberedPage | null): BrowserSessionState {
   return {
     sessionId,
@@ -157,15 +157,19 @@ function SiteMark({ page }: { page: BrowserSessionState['page'] }) {
   return <Globe className={`${iconClass} text-[var(--text-muted)]`} aria-hidden="true" />;
 }
 
-export function BrowserPanel({
+export function BrowserPanel(props: BrowserPanelProps) {
+  const id = props.browserSessionId ?? props.sessionId ?? '__standalone-browser__';
+  return <BrowserSessionPanel key={id} {...props} browserSessionId={id} />;
+}
+
+function BrowserSessionPanel({
   sessionId,
-  browserSessionId: browserSessionIdProp,
+  browserSessionId,
   collapsed,
   width,
   isFullscreen,
   onToggleFullscreen,
-}: BrowserPanelProps) {
-  const browserSessionId = browserSessionIdProp ?? sessionId ?? '__standalone-browser__';
+}: BrowserPanelProps & { browserSessionId: string }) {
   const overlayOpen = useBrowserNativeOverlay();
   const requestChatInjection = useAppStore((s) => s.requestChatInjection);
   const createDraftSession = useAppStore((s) => s.createDraftSession);
@@ -178,8 +182,11 @@ export function BrowserPanel({
 
   const rememberPage = useBrowserStateStore((s) => s.remember);
   const rememberedPages = useBrowserStateStore((s) => s.pages);
-  const [sessionState, setSessionState] = useState<BrowserSessionState>(() =>
-    rememberedState(browserSessionId, useBrowserStateStore.getState().pages[browserSessionId] ?? null)
+  const [reportedState, setSessionState] = useState<BrowserSessionState | null>(null);
+  const remembered = rememberedPages[browserSessionId] ?? null;
+  const sessionState = useMemo(
+    () => reportedState ?? rememberedState(browserSessionId, remembered),
+    [reportedState, browserSessionId, remembered]
   );
   const page = sessionState.page;
   const [address, dispatchAddress] = useReducer(updateAddressField, emptyAddressField);
@@ -406,8 +413,8 @@ export function BrowserPanel({
   }, [browserSessionId, requestChatInjection, resolveChatTargetId]);
 
   const statusLine = useMemo(
-    () => browserStatusLine({ localError, page, open: sessionState.open }),
-    [localError, page, sessionState.open]
+    () => reportedState || localError ? browserStatusLine({ localError, page, open: sessionState.open }) : null,
+    [reportedState, localError, page, sessionState.open]
   );
 
   // ===== Viewport bounds sync =====

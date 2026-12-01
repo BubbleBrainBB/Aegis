@@ -30,9 +30,12 @@ async function until(check, label, ms = 8000) {
 
 app.whenReady().then(async () => {
   const { browserManager } = require('../../dist-electron/electron/browserManager.js');
+  const requests = new Map();
   const server = http.createServer((req, res) => {
+    requests.set(req.url, (requests.get(req.url) ?? 0) + 1);
+    res.setHeader('cache-control', 'no-store');
     res.setHeader('content-type', 'text/html');
-    res.end(`<!doctype html><title>Page ${req.url}</title><h1>${req.url}</h1><a href="/linked">link</a>`);
+    res.end(`<!doctype html><title>Page ${req.url}</title><h1>${req.url}</h1><input id="draft"><a href="/linked">link</a>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -67,6 +70,20 @@ app.whenReady().then(async () => {
     assert.equal(state('A').page.phase, 'live');
     assert.equal(shownChildren(), 1, 'the page view is on the window');
     assert.ok(pushes.some((push) => push.sessionId === 'A' && push.page && push.page.loading), 'loading is pushed');
+
+    const firstView = live('A');
+    await firstView.executeJavaScript('document.querySelector("#draft").value = "unsent"');
+    for (let i = 0; i < 5; i++) {
+      browserManager.hide({ sessionId: 'A' });
+      browserManager.open({ sessionId: 'A', initialUrl: `${base}/a` });
+      browserManager.setPanelBounds({ sessionId: 'A', viewport });
+      browserManager.navigate({ sessionId: 'A', url: `${base}/a`, reuseIfCurrent: true });
+    }
+    await win.loadURL('about:blank');
+    browserManager.setPanelBounds({ sessionId: 'A', viewport });
+    assert.equal(firstView, live('A'), 'switches and a host UI reload keep the original page');
+    assert.equal(await firstView.executeJavaScript('document.querySelector("#draft").value'), 'unsent');
+    assert.equal(requests.get('/a'), 1, 'revealing an existing preview does not fetch it again');
 
     // The browser partition refuses what it should never grant, and its
     // synchronous checks only report what is allowed outright.
@@ -192,6 +209,9 @@ app.whenReady().then(async () => {
     });
     assert.equal(sawActive, true);
     assert.equal(state('B').agentActive, false);
+    await target.webContents.loadURL(`${base}/agent-next`);
+    target.webContents.navigationHistory.goBack();
+    await until(() => live('B').getURL() === `${base}/agent` && !live('B').isLoading(), 'agent page goes back');
     const agentContents = live('B');
     browserManager.releaseAgentSession('B');
     assert.equal(live('B'), agentContents, 'the page the agent left stays live after the turn');
@@ -211,28 +231,57 @@ app.whenReady().then(async () => {
     browserManager.setPanelBounds({ sessionId: 'C', viewport });
     await until(() => state('C').page.title === 'Page /c', 'C loads');
     assert.equal(shownChildren(), 1, 'one page on the window at a time');
-    assert.ok(live('A'), 'the previous session waits for its idle timer');
+    assert.ok(live('A'), 'switching chats keeps the previous page live');
+
+    const timers = require('node:test').mock.timers;
+    timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    try {
+      const inactive = live('A');
+      browserManager.setPanelBounds({ sessionId: 'A', viewport });
+      browserManager.setPanelBounds({ sessionId: 'C', viewport });
+      timers.tick(45 * 60_000);
+      assert.equal(live('A'), inactive, '45 minutes off screen below budget keeps the same document');
+    } finally {
+      timers.reset();
+    }
 
     // Close tears the page down.
     browserManager.close({ sessionId: 'C' });
     assert.equal(state('C').page, null);
     assert.equal(state('C').open, false);
     assert.equal(shownChildren(), 0);
-    // Live off-screen pages stay within budget: the longest unseen go first.
-    for (let i = 1; i <= 7; i += 1) {
-      browserManager.open({ sessionId: `P${i}`, initialUrl: `${base}/p${i}` });
-      browserManager.setPanelBounds({ sessionId: `P${i}`, viewport });
-      await until(() => state(`P${i}`).page.title === `Page /p${i}`, `P${i} loads`);
+    async function showChat(i) {
+      const id = `P${i}`;
+      browserManager.open({ sessionId: id, initialUrl: `${base}/p${i}` });
+      browserManager.setPanelBounds({ sessionId: id, viewport });
+      await until(() => state(id).page.title === `Page /p${i}` && !live(id).isLoading(), `${id} loads`);
     }
-    assert.equal(live('B'), null, 'the longest unseen page is suspended first');
-    assert.equal(live('A'), null, 'then the next longest unseen');
-    assert.equal(state('A').page.phase, 'suspended');
-    for (let i = 1; i <= 7; i += 1) assert.ok(live(`P${i}`), `P${i} stays live`);
-    // Coming back to a suspended page loads it again and keeps the budget.
-    browserManager.setPanelBounds({ sessionId: 'A', viewport });
-    await until(() => live('A') && !live('A').isLoading() && live('A').getURL() === `${base}/after-crash`, 'A wakes');
-    assert.equal(live('P1'), null, 'waking one page suspends the longest unseen other');
-    assert.ok(live('P7'), 'the page just left stays live');
+    for (let i = 1; i <= 31; i++) await showChat(i);
+    assert.equal(live('B'), agentContents, '32 detached pages are within budget');
+    await showChat(32);
+    assert.equal(live('B'), null, 'the unselected tab is evicted first');
+    assert.ok(live('A'), 'the recently selected tab in another chat stays live');
+    await showChat(33);
+    assert.ok(live('A'), 'protected tabs can temporarily exceed the budget');
+
+    const realNow = Date.now;
+    const future = realNow() + 31 * 60_000;
+    try {
+      Date.now = () => future;
+      browserManager.hide({ sessionId: 'P33' });
+      assert.equal(live('A'), null, 'an expired selection can be evicted under pressure');
+      assert.ok(live('P33'), 'the active selection is protected even with the panel hidden');
+    } finally {
+      Date.now = realNow;
+    }
+    const resumed = browserManager.acquireAgentTarget('B');
+    await resumed.restore;
+    assert.notEqual(resumed.webContents, agentContents);
+    assert.equal(resumed.webContents.getURL(), `${base}/agent`);
+    assert.equal(resumed.webContents.navigationHistory.canGoForward(), true, 'restores history at the original index');
+    resumed.webContents.navigationHistory.goForward();
+    await until(() => state('B').page.url === `${base}/agent-next`, 'restored forward entry works');
+    browserManager.releaseAgentSession('B');
 
     // Deleting a chat closes its browser pages, extra tabs included.
     browserManager.open({ sessionId: 'P3:browser:extra', initialUrl: `${base}/extra` });
@@ -269,7 +318,7 @@ app.whenReady().then(async () => {
     assert.equal(remembered.page.url, 'about:blank');
     browserManager.close({ sessionId: 'R' });
 
-    console.log('PASS browser manager: lifecycle, find, zoom, page shortcuts, hidden navigation, kept load errors, crash recovery, agent pages, panel handoff, live page budget, close, draft re-key');
+    console.log('PASS browser manager: lifecycle, find, zoom, page shortcuts, hidden navigation, kept load errors, crash recovery, agent pages, warm preview reuse, idle retention, 32 detached pages, protected selections, history restoration, close, draft re-key');
   } catch (error) {
     console.error(error);
     code = 1;

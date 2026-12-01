@@ -5,7 +5,11 @@ import { browserShortcutFor, type BrowserShortcut } from './shortcuts';
 
 const ERR_ABORTED = -3;
 
-export type LoadOutcome = 'loaded' | 'aborted' | 'failed' | 'retired';
+function isAborted(error: unknown): boolean {
+  return error instanceof Error && /ERR_ABORTED|\(-3\)/.test(error.message);
+}
+
+export type LoadOutcome = 'loaded' | 'aborted' | 'failed' | 'retired' | 'superseded';
 
 export interface PageViewEvents {
   /** The view changed what it shows (navigation, title, favicon, loading). */
@@ -45,6 +49,9 @@ export function pageBackground(): string {
 export class PageView {
   readonly view: WebContentsView;
   private retired = false;
+  private navigationVersion = 0;
+  private pendingUrl: string | null = null;
+  private expectedStart: string | null = null;
 
   constructor(private readonly events: PageViewEvents) {
     this.view = new WebContentsView({
@@ -65,7 +72,8 @@ export class PageView {
   }
 
   get alive(): boolean {
-    return !this.retired && !this.view.webContents.isDestroyed();
+    // Native teardown can clear webContents before a pending load settles.
+    return !this.retired && this.view.webContents?.isDestroyed() === false;
   }
 
   facts(favicons?: string[]): ViewFacts {
@@ -81,15 +89,46 @@ export class PageView {
     };
   }
 
-  async load(url: string): Promise<LoadOutcome> {
+  async load(url: string, history?: Electron.RestoreOptions): Promise<LoadOutcome> {
     if (!this.alive) return 'retired';
+    const version = ++this.navigationVersion;
+    this.pendingUrl = url;
+    this.expectedStart = url;
+    let outcome: LoadOutcome = 'loaded';
     try {
-      await this.view.webContents.loadURL(url);
-      return this.alive ? 'loaded' : 'retired';
+      if (history) {
+        try {
+          await this.contents.navigationHistory.restore(history);
+        } catch (error) {
+          // Chromium can install the entire stack before the selected entry fails
+          // to load. Only fall back when restore could not install any entries.
+          if (!this.alive || version !== this.navigationVersion || isAborted(error)
+            || this.contents.navigationHistory.length() > 0) throw error;
+          this.expectedStart = url;
+          await this.contents.loadURL(url);
+        }
+      } else {
+        await this.contents.loadURL(url);
+      }
     } catch (error) {
-      if (!this.alive) return 'retired';
-      return error instanceof Error && /ERR_ABORTED|\(-3\)/.test(error.message) ? 'aborted' : 'failed';
+      outcome = isAborted(error) ? 'aborted' : 'failed';
     }
+    if (!this.alive) return 'retired';
+    if (version !== this.navigationVersion) return 'superseded';
+    this.pendingUrl = null;
+    this.expectedStart = null;
+    return outcome;
+  }
+
+  /** A native Stop, Reload or history traversal takes ownership from load(). */
+  supersedeLoad(): void {
+    this.navigationVersion++;
+    this.pendingUrl = null;
+    this.expectedStart = null;
+  }
+
+  isAtOrLoading(url: string): boolean {
+    return (this.pendingUrl ?? this.contents.getURL()) === url;
   }
 
   setBackground(color: string): void {
@@ -101,7 +140,7 @@ export class PageView {
     if (this.retired) return;
     this.retired = true;
     const contents = this.view.webContents;
-    if (contents.isDestroyed()) return;
+    if (!contents || contents.isDestroyed()) return;
     try {
       if (contents.isLoading()) contents.stop();
       contents.close({ waitForBeforeUnload: false });
@@ -125,13 +164,26 @@ export class PageView {
     });
     contents.on('page-favicon-updated', live((_event, favicons: string[]) => this.events.facts(this.facts(favicons))));
     contents.on('did-start-loading', live(() => this.events.started()));
-    contents.on('did-stop-loading', report);
+    contents.on('did-start-navigation', live((event) => {
+      if (!event.isMainFrame || event.isSameDocument) return;
+      // A link, the agent or native history controls can also take over an in-flight load.
+      if (this.expectedStart !== event.url) this.supersedeLoad();
+      this.expectedStart = null;
+      this.pendingUrl = event.url;
+    }));
+    contents.on('did-redirect-navigation', live((event) => {
+      if (event.isMainFrame) this.pendingUrl = event.url;
+    }));
+    contents.on('did-stop-loading', live(() => {
+      if (!contents.isLoadingMainFrame()) this.pendingUrl = null;
+      report();
+    }));
     contents.on('did-navigate', report);
     contents.on('did-navigate-in-page', report);
     contents.on(
       'did-fail-load',
       live((_event, code: number, _description: string, url: string, mainFrame: boolean) => {
-        if (mainFrame && code !== ERR_ABORTED) this.events.failed(code, url);
+        if (mainFrame && code !== ERR_ABORTED && (!this.pendingUrl || this.pendingUrl === url)) this.events.failed(code, url);
       })
     );
     contents.on('context-menu', live((_event, params: ContextMenuParams) => this.events.contextMenu(params)));

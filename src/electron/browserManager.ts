@@ -1,9 +1,8 @@
 // In-app browser, one page per browser session (a chat's browser utility
 // tab). The panel in the renderer reports where the page should appear; this
 // manager keeps a native page view for it, shows at most one on the window,
-// suspends pages nobody has looked at for a while (or the longest unseen ones
-// once too many are live), and lends pages to browser_use (which may drive
-// them with the panel closed).
+// suspends inactive pages when the detached page budget is exceeded, and
+// lends pages to browser_use (which may drive them with the panel closed).
 
 import { Menu, clipboard, shell, type BrowserWindow, type ContextMenuParams, type WebContents } from 'electron';
 import { BLANK_PAGE, resolveAddress, webSearchUrl } from '../shared/browser-address';
@@ -37,7 +36,7 @@ import {
   suspend,
 } from './browser/browser-page';
 import { pageBackground, PageView } from './browser/page-view';
-import { installBrowserSessionPolicy } from './browser/session-policy';
+import { hasBrowserMediaOrDownload, installBrowserSessionPolicy } from './browser/session-policy';
 import { nextZoom, type BrowserShortcut } from './browser/shortcuts';
 import { ViewPlacement } from './browser/view-placement';
 import { isLocalFileUrl } from './libs/html-preview';
@@ -45,14 +44,8 @@ import { normalizeExternalUrl } from './util';
 
 export { BROWSER_SESSION_PARTITION };
 
-/** A page nobody has looked at for this long gives up its renderer process. */
-const IDLE_SUSPEND_MS = 10 * 60_000;
-/**
- * Off-screen pages kept live at once, so switching away from a dev server page
- * and back keeps its state. The page on screen, design mode's and the ones an
- * agent is driving don't count; past this the longest unseen are suspended.
- */
-const LIVE_PAGE_BUDGET = 6;
+const DETACHED_PAGE_BUDGET = 32;
+const SELECTED_TAB_GRACE_MS = 30 * 60_000;
 const NOT_LIVE = 'This page is not active right now.';
 const READOUT_TEXT_LIMIT = 20_000;
 const READOUT_SELECTION_LIMIT = 8_000;
@@ -82,6 +75,11 @@ type Listener<T> = (value: T) => void;
 /** The chat's base tab uses the chat id; extra tabs append their 'browser:…' id. */
 function isChatBrowserSession(sessionId: string, chatSessionId: string): boolean {
   return sessionId === chatSessionId || sessionId.startsWith(`${chatSessionId}:browser:`);
+}
+
+function chatForTab(sessionId: string): string {
+  const suffix = sessionId.lastIndexOf(':browser:');
+  return suffix < 0 ? sessionId : sessionId.slice(0, suffix);
 }
 
 /** Main-process addresses: file: must point at this machine. */
@@ -135,10 +133,13 @@ export class BrowserManager {
   /** The session whose page the panel shows, and where. */
   private foreground: string | null = null;
   private viewport: BrowserViewport | null = null;
-  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** When each live page last went off screen, as an ever-growing sequence. */
-  private readonly offscreenOrder = new Map<string, number>();
-  private offscreenSequence = 0;
+  private budgetTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly selectedByChat = new Map<string, { sessionId: string; selectedAt: number }>();
+  private lastSelected: string | null = null;
+  private readonly lastActivity = new WeakMap<PageView, number>();
+  private activitySequence = 0;
+  private readonly savedHistory = new WeakMap<BrowserPage, Electron.RestoreOptions>();
+  private readonly restores = new WeakMap<PageView, Promise<void>>();
   /** Design mode keeps its session's page alive. */
   private readonly pinned = new Set<string>();
   /** browser_use keeps its session's page alive until the turn ends. */
@@ -159,13 +160,25 @@ export class BrowserManager {
     this.window = window;
     this.placement.setWindow(window);
     if (!window) {
-      for (const sessionId of [...this.views.keys()]) this.dropView(sessionId);
+      this.notifyHostReset();
+      this.pinned.clear();
+      this.agentHolds.clear();
+      this.agentDepth.clear();
+      this.foreground = null;
+      this.viewport = null;
+      this.chromeFocus = null;
+      this.lastSelected = null;
+      this.selectedByChat.clear();
+      if (this.budgetTimer) clearTimeout(this.budgetTimer);
+      this.budgetTimer = null;
+      for (const sessionId of [...this.views.keys()]) {
+        this.session(sessionId).agentActive = false;
+        this.suspendSession(sessionId);
+      }
       this.placement.closeAgentHost();
       return;
     }
-    // A full reload of the app's renderer skips React cleanup, so nothing
-    // would hide the native view or let its session suspend. Reset here; the
-    // panel reopens what it needs after boot.
+    // A host reload skips React cleanup. Detach the views until the new panel reports its bounds.
     const contents = window.webContents;
     const onNavigate = () => this.handleHostRendererReload();
     contents.on('did-navigate', onNavigate);
@@ -175,13 +188,13 @@ export class BrowserManager {
     if (this.foreground && this.viewport) this.bringForward(this.foreground, this.viewport);
   }
 
-  /** Called before page state resets on an app renderer reload (design mode cleans up here). */
+  /** Called before detaching the page on a host renderer reload (design mode cleans up here). */
   onHostRendererReload(listener: () => void): () => void {
     this.hostReloadListeners.add(listener);
     return () => this.hostReloadListeners.delete(listener);
   }
 
-  private handleHostRendererReload(): void {
+  private notifyHostReset(): void {
     for (const listener of this.hostReloadListeners) {
       try {
         listener();
@@ -189,11 +202,14 @@ export class BrowserManager {
         console.error('[browser] host reload listener failed:', error);
       }
     }
+  }
+
+  private handleHostRendererReload(): void {
+    this.notifyHostReset();
     this.pinned.clear();
-    this.placement.hide();
-    this.foreground = null;
+    this.detachForeground();
     this.viewport = null;
-    for (const sessionId of this.sessions.keys()) this.suspendSession(sessionId);
+    this.trimLivePages();
   }
 
   subscribe(listener: Listener<BrowserSessionState>): () => void {
@@ -229,8 +245,12 @@ export class BrowserManager {
   }
 
   dispose(): void {
-    for (const timer of this.idleTimers.values()) clearTimeout(timer);
-    this.idleTimers.clear();
+    this.unhookHost?.();
+    this.unhookHost = null;
+    if (this.budgetTimer) clearTimeout(this.budgetTimer);
+    this.budgetTimer = null;
+    this.selectedByChat.clear();
+    this.lastSelected = null;
     this.placement.hide();
     for (const sessionId of [...this.views.keys()]) this.dropView(sessionId);
     this.placement.closeAgentHost();
@@ -262,11 +282,10 @@ export class BrowserManager {
   }
 
   close(input: BrowserSessionInput): BrowserSessionState {
-    this.cancelIdle(input.sessionId);
-    if (this.foreground === input.sessionId) {
-      this.placement.hide();
-      this.foreground = null;
-    }
+    const chat = chatForTab(input.sessionId);
+    if (this.selectedByChat.get(chat)?.sessionId === input.sessionId) this.selectedByChat.delete(chat);
+    if (this.lastSelected === input.sessionId) this.lastSelected = null;
+    if (this.foreground === input.sessionId) this.foreground = null;
     this.dropView(input.sessionId);
     const session = this.session(input.sessionId);
     session.open = false;
@@ -310,14 +329,12 @@ export class BrowserManager {
         const owner = this.viewOwners.get(view);
         if (owner) owner.sessionId = newId;
       }
-      const order = this.offscreenOrder.get(oldId);
-      this.offscreenOrder.delete(oldId);
-      if (order !== undefined) this.offscreenOrder.set(newId, order);
-      const timer = this.idleTimers.get(oldId);
-      if (timer) {
-        clearTimeout(timer);
-        this.idleTimers.delete(oldId);
+      const selected = this.selectedByChat.get(fromChatId);
+      if (selected?.sessionId === oldId) {
+        this.selectedByChat.delete(fromChatId);
+        this.selectedByChat.set(toChatId, { ...selected, sessionId: newId });
       }
+      if (this.lastSelected === oldId) this.lastSelected = newId;
       if (this.agentHolds.delete(oldId)) this.agentHolds.add(newId);
       const depth = this.agentDepth.get(oldId);
       this.agentDepth.delete(oldId);
@@ -326,7 +343,6 @@ export class BrowserManager {
       this.pinned.delete(oldId);
       if (this.foreground === oldId) this.foreground = newId;
       if (this.chromeFocus === oldId) this.chromeFocus = newId;
-      if (timer) this.scheduleIdle(newId);
       this.publish(newId);
     }
   }
@@ -334,10 +350,9 @@ export class BrowserManager {
   hide(input: BrowserSessionInput): void {
     if (!this.sessions.get(input.sessionId)?.open) return;
     if (this.foreground === input.sessionId) {
-      this.placement.hide();
-      this.foreground = null;
+      this.detachForeground();
     }
-    this.scheduleIdle(input.sessionId);
+    this.trimLivePages();
   }
 
   getState(input: BrowserSessionInput): BrowserSessionState {
@@ -355,10 +370,9 @@ export class BrowserManager {
     const viewport = validViewport(input.viewport);
     if (!session.open || !viewport) {
       if (this.foreground === input.sessionId) {
-        this.placement.hide();
-        this.foreground = null;
+        this.detachForeground();
         this.viewport = viewport;
-        this.scheduleIdle(input.sessionId);
+        this.trimLivePages();
       }
       return copySession(session);
     }
@@ -370,13 +384,16 @@ export class BrowserManager {
     const url = resolveForLoad(input.url);
     const session = this.session(input.sessionId);
     const page = this.ensurePage(session);
+    let view = this.views.get(input.sessionId);
+    if (input.reuseIfCurrent && !page.error && (view?.alive ? view.isAtOrLoading(url) : page.url === url)) {
+      return copySession(session);
+    }
+    this.savedHistory.delete(page);
     retarget(page, url);
     // A page that still has a view loads right away, on screen or not, so
     // the address it shows is never overwritten by what it had before.
-    let view = this.views.get(input.sessionId);
     if (!view && this.foreground === input.sessionId) view = this.createView(input.sessionId);
     if (view) {
-      this.cancelIdle(input.sessionId);
       if (this.foreground === input.sessionId && this.viewport) this.placement.show(view, this.viewport);
       void this.loadInto(input.sessionId, view, url);
     } else {
@@ -388,15 +405,22 @@ export class BrowserManager {
   reload(input: BrowserSessionInput & { ignoreCache?: boolean }): BrowserSessionState {
     const view = this.views.get(input.sessionId);
     if (view?.alive) {
+      view.supersedeLoad();
       if (input.ignoreCache) view.contents.reloadIgnoringCache();
       else view.contents.reload();
-    } else if (this.foreground === input.sessionId) this.wake(input.sessionId);
+    } else if (this.sessions.get(input.sessionId)?.open) {
+      // The error overlay can hide a tab even while its toolbar is visible.
+      this.wake(input.sessionId);
+    }
     return this.getState(input);
   }
 
   stop(input: BrowserSessionInput): BrowserSessionState {
     const view = this.views.get(input.sessionId);
-    if (view?.alive && view.contents.isLoading()) view.contents.stop();
+    if (view?.alive && view.contents.isLoading()) {
+      view.supersedeLoad();
+      view.contents.stop();
+    }
     return this.getState(input);
   }
 
@@ -438,14 +462,20 @@ export class BrowserManager {
   }
 
   goBack(input: BrowserSessionInput): BrowserSessionState {
-    const history = this.views.get(input.sessionId)?.contents.navigationHistory;
-    if (history?.canGoBack()) history.goBack();
+    const view = this.views.get(input.sessionId);
+    if (view?.alive && view.contents.navigationHistory.canGoBack()) {
+      view.supersedeLoad();
+      view.contents.navigationHistory.goBack();
+    }
     return this.getState(input);
   }
 
   goForward(input: BrowserSessionInput): BrowserSessionState {
-    const history = this.views.get(input.sessionId)?.contents.navigationHistory;
-    if (history?.canGoForward()) history.goForward();
+    const view = this.views.get(input.sessionId);
+    if (view?.alive && view.contents.navigationHistory.canGoForward()) {
+      view.supersedeLoad();
+      view.contents.navigationHistory.goForward();
+    }
     return this.getState(input);
   }
 
@@ -535,13 +565,16 @@ export class BrowserManager {
   acquireAgentTarget(sessionId: string): BrowserAgentTarget {
     const page = this.ensurePage(this.session(sessionId));
     this.agentHolds.add(sessionId);
-    this.cancelIdle(sessionId);
     const existing = this.views.get(sessionId);
     const view = existing ?? this.createView(sessionId);
     const visible = this.foreground === sessionId && this.placement.visible === view && !!this.viewport;
     if (!visible) this.placement.park(view);
-    const needsLoad = !existing && page.url !== BLANK_PAGE && view.contents.getURL() !== page.url;
-    const restore = needsLoad ? this.loadInto(sessionId, view, page.url) : Promise.resolve();
+    this.updateBackgroundThrottling(sessionId);
+    this.lastActivity.set(view, ++this.activitySequence);
+    const restore = !existing && (page.url !== BLANK_PAGE || this.savedHistory.has(page))
+      ? this.restorePage(sessionId, view, page)
+      : this.restores.get(view) ?? Promise.resolve();
+    this.trimLivePages();
     this.publish(sessionId);
     return { tabId: page.id, webContents: view.contents, restore, visible };
   }
@@ -553,6 +586,7 @@ export class BrowserManager {
    */
   releaseAgentSession(sessionId: string): void {
     this.agentHolds.delete(sessionId);
+    this.updateBackgroundThrottling(sessionId);
     const session = this.sessions.get(sessionId);
     const onScreen = this.foreground === sessionId && this.placement.visible !== null;
     if (session && !onScreen) {
@@ -561,7 +595,7 @@ export class BrowserManager {
       session.agentActive = false;
       this.agentDepth.delete(sessionId);
       this.publish(sessionId);
-      this.scheduleIdle(sessionId);
+      this.trimLivePages();
     }
     if (!this.agentHolds.size) this.placement.closeAgentHost();
   }
@@ -614,15 +648,15 @@ export class BrowserManager {
     }
   }
 
-  /** Design mode pins its session so idle suspension keeps its page and inspector. */
+  /** Keep the design inspector active even when a dialog temporarily covers it. */
   setSessionPinned(sessionId: string, pinned: boolean): void {
     if (pinned) {
       this.pinned.add(sessionId);
-      this.cancelIdle(sessionId);
     } else {
       this.pinned.delete(sessionId);
-      if (this.foreground !== sessionId) this.scheduleIdle(sessionId);
+      if (this.foreground !== sessionId) this.trimLivePages();
     }
+    this.updateBackgroundThrottling(sessionId);
   }
 
   // ===== Internals =====
@@ -662,21 +696,52 @@ export class BrowserManager {
     return page && view?.alive ? { page, view } : null;
   }
 
+  private updateBackgroundThrottling(sessionId: string): void {
+    const view = this.views.get(sessionId);
+    if (!view?.alive) return;
+    const throttle = this.foreground !== sessionId && !this.agentHolds.has(sessionId) && !this.pinned.has(sessionId);
+    if (view.contents.getBackgroundThrottling() !== throttle) view.contents.setBackgroundThrottling(throttle);
+  }
+
+  private backgroundTab(sessionId: string): void {
+    const view = this.views.get(sessionId);
+    if (view?.alive && this.agentHolds.has(sessionId)) this.placement.park(view);
+    this.updateBackgroundThrottling(sessionId);
+  }
+
+  private detachForeground(): void {
+    const previous = this.foreground;
+    this.placement.hide();
+    this.foreground = null;
+    if (previous) this.backgroundTab(previous);
+  }
+
   private bringForward(sessionId: string, viewport: BrowserViewport): void {
     const previous = this.foreground;
+    const changed = previous !== sessionId;
     this.foreground = sessionId;
     this.viewport = viewport;
     const view = this.wake(sessionId);
-    if (view) this.placement.show(view, viewport);
-    // After the switch: scheduleIdle skips whatever is in the foreground.
-    if (previous && previous !== sessionId) this.scheduleIdle(previous);
+    if (!view) return;
+    this.placement.show(view, viewport);
+    if (!changed) return;
+    if (previous) this.backgroundTab(previous);
+    this.updateBackgroundThrottling(sessionId);
+    const now = Date.now();
+    if (this.lastSelected) {
+      const previous = this.selectedByChat.get(chatForTab(this.lastSelected));
+      if (previous) previous.selectedAt = now;
+    }
+    this.lastSelected = sessionId;
+    this.selectedByChat.set(chatForTab(sessionId), { sessionId, selectedAt: now });
+    this.lastActivity.set(view, ++this.activitySequence);
+    this.trimLivePages();
   }
 
   /** Makes sure an open session's page has a view, loading it again when it had none. */
   private wake(sessionId: string): PageView | null {
     const session = this.sessions.get(sessionId);
     if (!session?.open || !session.page) return null;
-    this.cancelIdle(sessionId);
     const existing = this.views.get(sessionId);
     if (existing?.alive) {
       absorb(session.page, existing.facts());
@@ -689,8 +754,19 @@ export class BrowserManager {
   private wakeView(sessionId: string): PageView {
     const view = this.createView(sessionId);
     const page = this.sessions.get(sessionId)?.page;
-    if (page) void this.loadInto(sessionId, view, page.url);
+    if (page) void this.restorePage(sessionId, view, page);
     return view;
+  }
+
+  private restorePage(sessionId: string, view: PageView, page: BrowserPage): Promise<void> {
+    const history = this.savedHistory.get(page);
+    const restore = this.loadInto(sessionId, view, page.url, history).finally(() => {
+      if (view.alive && this.savedHistory.get(page) === history) this.savedHistory.delete(page);
+      this.restores.delete(view);
+      this.trimLivePages();
+    });
+    this.restores.set(view, restore);
+    return restore;
   }
 
   private createView(sessionId: string): PageView {
@@ -751,66 +827,81 @@ export class BrowserManager {
     const view = this.views.get(sessionId);
     if (!view) return;
     this.views.delete(sessionId);
-    this.offscreenOrder.delete(sessionId);
     this.placement.remove(view);
     view.retire();
   }
 
-  private async loadInto(sessionId: string, view: PageView, url: string): Promise<void> {
+  private async loadInto(sessionId: string, view: PageView, url: string, history?: Electron.RestoreOptions): Promise<void> {
     const page = this.sessions.get(sessionId)?.page;
     if (!page) return;
     navigationStarted(page);
     this.publish(sessionId);
-    const outcome = await view.load(url);
-    if (outcome === 'retired' || this.views.get(sessionId) !== view) return;
+    const outcome = await view.load(url, history);
+    const owner = this.viewOwners.get(view);
+    if (!owner || this.views.get(owner.sessionId) !== view || outcome === 'retired' || outcome === 'superseded') return;
     if (outcome === 'failed') {
       // did-fail-load usually explains the failure already; keep that message.
       loadFailed(page, page.error ?? GENERIC_LOAD_FAILURE);
-    } else {
+    } else if (outcome === 'loaded') {
+      page.error = null;
       absorb(page, view.facts());
+    } else {
+      // Native events report the actual page after an aborted load.
+      return;
     }
-    this.publish(sessionId);
+    this.publish(owner.sessionId);
   }
 
-  /** A live page just went off screen: start its idle timer and keep the live set within budget. */
-  private scheduleIdle(sessionId: string): void {
-    if (!this.views.has(sessionId) || this.foreground === sessionId) return;
-    if (this.pinned.has(sessionId) || this.agentHolds.has(sessionId)) return;
-    this.cancelIdle(sessionId);
-    this.offscreenOrder.set(sessionId, ++this.offscreenSequence);
-    const timer = setTimeout(() => {
-      this.idleTimers.delete(sessionId);
-      this.suspendSession(sessionId);
-    }, IDLE_SUSPEND_MS);
-    timer.unref();
-    this.idleTimers.set(sessionId, timer);
-    this.trimLivePages();
-  }
-
-  /** Suspends the longest unseen off-screen pages beyond LIVE_PAGE_BUDGET. */
+  /** Like Codex, count all live detached tabs, then choose only unprotected victims. */
   private trimLivePages(): void {
-    const unseen = [...this.views.keys()].filter(
-      (sessionId) => sessionId !== this.foreground && !this.pinned.has(sessionId) && !this.agentHolds.has(sessionId)
-    );
-    if (unseen.length <= LIVE_PAGE_BUDGET) return;
-    unseen.sort((a, b) => (this.offscreenOrder.get(a) ?? 0) - (this.offscreenOrder.get(b) ?? 0));
-    for (const sessionId of unseen.slice(0, unseen.length - LIVE_PAGE_BUDGET)) {
-      this.cancelIdle(sessionId);
-      this.suspendSession(sessionId);
-    }
-  }
+    if (this.budgetTimer) clearTimeout(this.budgetTimer);
+    this.budgetTimer = null;
+    const detached = [...this.views].filter(([id]) => id !== this.foreground);
+    const excess = detached.length - DETACHED_PAGE_BUDGET;
+    if (excess <= 0) return;
 
-  private cancelIdle(sessionId: string): void {
-    const timer = this.idleTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
-    this.idleTimers.delete(sessionId);
+    const now = Date.now();
+    const currentChat = this.lastSelected && chatForTab(this.lastSelected);
+    const candidates: { id: string; rank: number; activity: number }[] = [];
+    let retryAt = Infinity;
+    for (const [id, view] of detached) {
+      if (!view.alive || id === this.lastSelected || this.pinned.has(id) || this.agentHolds.has(id)) continue;
+      const chat = chatForTab(id);
+      const selected = this.selectedByChat.get(chat);
+      const wasSelected = selected?.sessionId === id;
+      if (wasSelected && selected.selectedAt + SELECTED_TAB_GRACE_MS > now) {
+        retryAt = Math.min(retryAt, selected.selectedAt + SELECTED_TAB_GRACE_MS);
+        continue;
+      }
+      const contents = view.contents;
+      if (this.restores.has(view) || contents.isLoading() || contents.isCurrentlyAudible()
+        || contents.isBeingCaptured() || hasBrowserMediaOrDownload(contents)) {
+        // Only recheck while over budget. Capture and download state may change off screen.
+        retryAt = Math.min(retryAt, now + 5_000);
+        continue;
+      }
+      const rank = chat === currentChat ? 2 : wasSelected ? 1 : 0;
+      candidates.push({ id, rank, activity: this.lastActivity.get(view) ?? 0 });
+    }
+    candidates.sort((a, b) => a.rank - b.rank || a.activity - b.activity);
+    for (const { id } of candidates.slice(0, excess)) this.suspendSession(id);
+    if (candidates.length < excess && Number.isFinite(retryAt)) {
+      this.budgetTimer = setTimeout(() => this.trimLivePages(), Math.max(1, retryAt - now));
+      this.budgetTimer.unref();
+    }
   }
 
   private suspendSession(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session || this.foreground === sessionId || this.pinned.has(sessionId) || this.agentHolds.has(sessionId)) return;
+    const page = this.sessions.get(sessionId)?.page;
+    const view = this.views.get(sessionId);
+    if (page && view?.alive) {
+      const history = view.contents.navigationHistory;
+      const index = history.getActiveIndex();
+      const entries = history.getAllEntries();
+      if (entries[index]?.url === page.url) this.savedHistory.set(page, { entries, index });
+    }
     this.dropView(sessionId);
-    if (session.page) suspend(session.page);
+    if (page) suspend(page);
     this.publish(sessionId);
   }
 

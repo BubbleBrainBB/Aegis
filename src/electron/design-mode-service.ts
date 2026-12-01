@@ -37,7 +37,6 @@ interface DesignSessionState {
   tabId: string;
   projectRoot: string;
   pollTimer: NodeJS.Timeout | null;
-  capabilities: DesignCapabilities;
   /** Ownership token — stale disables must not tear down a successor. */
   token: number;
   world: InspectorWorld;
@@ -79,25 +78,22 @@ function runIn(wc: WebContents, world: InspectorWorld, code: string): Promise<un
 }
 
 const DRAIN = 'window.__aegisDesignDrain ? window.__aegisDesignDrain() : null';
+const DISABLE_AND_DRAIN = `(() => {
+  window.__aegisDesignSetEnabled?.(false);
+  window.__aegisDesignClearSelection?.();
+  return ${DRAIN};
+})()`;
 
 export class DesignModeService {
   private readonly sessions = new Map<string, DesignSessionState>();
   private listener: ((event: DesignModeEvent) => void) | null = null;
 
   constructor() {
-    // A host renderer reload resets the UI to designTarget=null, but our poll
-    // timers would keep running and re-inject the inspector into freshly
-    // created runtimes — page clicks hijacked while the toolbar shows design
-    // mode as off. Dispose every design session alongside the native views.
-    browserManager.onHostRendererReload(() => this.disposeAll('host-reload'));
-  }
-
-  private disposeAll(reason: string): void {
-    for (const state of this.sessions.values()) {
-      if (state.pollTimer) clearInterval(state.pollTimer);
-      this.emit({ kind: 'disabled', sessionId: state.sessionId, tabId: state.tabId, reason });
-    }
-    this.sessions.clear();
+    // The host toolbar resets on reload, but the guest document and its
+    // injected capture listeners survive. Retire them just like a user disable.
+    browserManager.onHostRendererReload(() => {
+      for (const state of [...this.sessions.values()]) void this.disable(state, 'host-reload');
+    });
   }
 
   subscribe(listener: (event: DesignModeEvent) => void): () => void {
@@ -137,33 +133,35 @@ export class DesignModeService {
     }
     const world = worldFor(url);
 
-    try {
-      await runIn(wc, world, INSPECTOR_SCRIPT);
-    } catch (error) {
-      return { ok: false, message: `Failed to inject inspector: ${error instanceof Error ? error.message : String(error)}` };
-    }
-
-    const capabilities = await this.probeCapabilities(wc, url, world);
     const key = keyOf(input);
     const existing = this.sessions.get(key);
     if (existing?.pollTimer) clearInterval(existing.pollTimer);
 
+    // Register before injection. A host reload during injection or the
+    // capability probe must also be able to disable this inspector.
     const state: DesignSessionState = {
       sessionId: input.sessionId,
       tabId: input.tabId,
       projectRoot: input.projectRoot,
       pollTimer: null,
-      capabilities,
       token: nextSessionToken++,
       world,
     };
+    this.sessions.set(key, state);
+    browserManager.setSessionPinned(state.sessionId, true);
+    try {
+      await runIn(wc, world, INSPECTOR_SCRIPT);
+    } catch (error) {
+      await this.disable(state, 'injection-failed');
+      return { ok: false, message: `Failed to inject inspector: ${error instanceof Error ? error.message : String(error)}` };
+    }
+
+    const capabilities = await this.probeCapabilities(wc, url, world);
+    if (!this.isCurrent(state)) return { ok: false, message: 'Annotation mode was closed.' };
     state.pollTimer = setInterval(() => {
       void this.pollOnce(state);
     }, POLL_INTERVAL_MS);
     state.pollTimer.unref();
-    this.sessions.set(key, state);
-
-    browserManager.setSessionPinned(input.sessionId, true);
     this.emit({ kind: 'enabled', sessionId: input.sessionId, tabId: input.tabId, capabilities });
     return { ok: true, capabilities, token: state.token };
   }
@@ -207,32 +205,21 @@ export class DesignModeService {
     if (typeof input.token === 'number' && (!state || state.token !== input.token)) return;
     if (state?.pollTimer) clearInterval(state.pollTimer);
     this.sessions.delete(key);
-    const stillPinned = [...this.sessions.values()].some((s) => s.sessionId === input.sessionId);
-    if (!stillPinned) browserManager.setSessionPinned(input.sessionId, false);
     const wc = this.webContentsFor(input);
-    if (wc && state) {
-      // Final drain: an annotation submitted moments before disable (Enter →
-      // immediately collapse/switch) would otherwise be lost in the in-page
-      // queue — or replayed weirdly the next time design mode is enabled.
-      try {
-        const raw = await runIn(wc, state.world, DRAIN);
+    try {
+      if (wc && state) {
+        // One guest task stops new gestures and takes any already-submitted
+        // notes. Queue it before a successor can enable this same document.
+        const raw = await runIn(wc, state.world, DISABLE_AND_DRAIN);
         if (raw !== null) this.forwardDrainedEvents(state, String(raw));
-      } catch {
-        // Best-effort; the page may already be gone.
       }
+    } catch {
+      // The document or window may already have been destroyed.
     }
-    // Toggle-off-then-on race: if a NEW session was installed under the same
-    // key while we awaited the drain, the page now belongs to it — do not
-    // strip its helpers or emit a 'disabled' that would clear the fresh UI
-    // target.
+    if (![...this.sessions.values()].some(s => s.sessionId === input.sessionId)) {
+      browserManager.setSessionPinned(input.sessionId, false);
+    }
     if (this.sessions.has(key)) return;
-    if (wc && state) {
-      await runIn(
-        wc,
-        state.world,
-        `(() => { if (window.__aegisDesignClearSelection) window.__aegisDesignClearSelection(); if (window.__aegisDesignSetEnabled) window.__aegisDesignSetEnabled(false); return true; })()`
-      ).catch(() => undefined);
-    }
     this.emit({ kind: 'disabled', sessionId: input.sessionId, tabId: input.tabId, reason });
   }
 
@@ -273,14 +260,11 @@ export class DesignModeService {
         return;
       }
       const world = worldFor(url);
+      // A concurrent disable must run in the same world as this injection.
+      state.world = world;
       try {
         await runIn(wc, world, INSPECTOR_SCRIPT);
-        if (!this.isCurrent(state)) {
-          // Disabled mid-injection: the fresh inspector must not stay active.
-          await runIn(wc, world, 'window.__aegisDesignSetEnabled && window.__aegisDesignSetEnabled(false)').catch(() => undefined);
-          return;
-        }
-        state.world = world;
+        if (!this.isCurrent(state)) return;
         this.emit({ kind: 'reinjected', sessionId: state.sessionId, tabId: state.tabId });
       } catch {
         // Try again next tick.

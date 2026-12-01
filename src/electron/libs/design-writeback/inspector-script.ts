@@ -217,6 +217,8 @@ export const INSPECTOR_SCRIPT = `(() => {
   window.__aegisDesignSetEnabled = (enabled) => {
     state.enabled = Boolean(enabled);
     if (!state.enabled) {
+      press = null;
+      suppressClick = false;
       hoverOverlay.style.display = 'none';
       hideBubble();
     }
