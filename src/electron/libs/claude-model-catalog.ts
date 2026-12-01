@@ -7,7 +7,7 @@ import type { ClaudeModelInfo } from '../../shared/types';
 type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk');
 
 const CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
-const CATALOG_TIMEOUT_MS = 25_000;
+const CATALOG_TIMEOUT_MS = 60_000;
 
 let cachedModels: { values: ClaudeModelInfo[]; fetchedAt: number } | null = null;
 let inflight: Promise<ClaudeModelInfo[]> | null = null;
@@ -85,11 +85,12 @@ async function fetchSupportedModels(): Promise<ClaudeModelInfo[]> {
     },
   });
 
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const models = await Promise.race([
       query.supportedModels(),
       new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('supportedModels timed out')), CATALOG_TIMEOUT_MS);
+        timeoutId = setTimeout(() => reject(new Error('supportedModels timed out')), CATALOG_TIMEOUT_MS);
       }),
     ]);
 
@@ -104,6 +105,7 @@ async function fetchSupportedModels(): Promise<ClaudeModelInfo[]> {
     }
     return Array.from(rows.values());
   } finally {
+    clearTimeout(timeoutId);
     abortController.abort();
   }
 }
