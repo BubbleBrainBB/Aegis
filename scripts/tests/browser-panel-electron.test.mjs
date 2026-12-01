@@ -16,16 +16,19 @@ const harness = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserPanel} from '/src/ui/components/browser/BrowserPanel.tsx';
+import {openUrlInBrowserSession} from '/src/ui/utils/html-preview.ts';
 import {BrowserNativeOverlayContext} from '/src/ui/components/browser/browser-native-overlay.ts';
 import {ConfirmDialogHost,confirmDialog} from '/src/ui/components/ui/confirm-dialog.tsx';
 import '/src/ui/index.css';
 function Harness(){
  const [collapsed,setCollapsed]=React.useState(false);
+ const [mount,setMount]=React.useState(0);
+ const [tab,setTab]=React.useState('panel-qa');
  const [overlays,setOverlays]=React.useState(()=>new Set());
  const setOverlayOpen=React.useCallback((id,open)=>setOverlays(s=>{if(s.has(id)===open)return s;const n=new Set(s);open?n.add(id):n.delete(id);return n;}),[]);
  const overlay=React.useMemo(()=>({hidden:overlays.size>0,setOverlayOpen}),[overlays,setOverlayOpen]);
- window.qa={setCollapsed,confirm:()=>{window.qa.answer=confirmDialog({title:'Delete chat?',description:'QA'});}};
- return <BrowserNativeOverlayContext.Provider value={overlay}><div style={{position:'relative',width:'100vw',height:'100vh'}}><BrowserPanel sessionId={null} browserSessionId="panel-qa" collapsed={collapsed} width={800} onWidthChange={()=>{}} isFullscreen={false} onToggleFullscreen={()=>{}} embedded/></div><ConfirmDialogHost/></BrowserNativeOverlayContext.Provider>;
+ window.qa={setCollapsed,setTab,remount:()=>setMount(n=>n+1),preview:(url,refreshIfCurrent)=>openUrlInBrowserSession({sessionId:"panel-qa",url,refreshIfCurrent}),confirm:()=>{window.qa.answer=confirmDialog({title:'Delete chat?',description:'QA'});}};
+ return <BrowserNativeOverlayContext.Provider value={overlay}><div style={{position:'relative',width:'100vw',height:'100vh'}}><BrowserPanel key={mount} sessionId={null} browserSessionId={tab} collapsed={collapsed} width={800} onWidthChange={()=>{}} isFullscreen={false} onToggleFullscreen={()=>{}} embedded/></div><ConfirmDialogHost/></BrowserNativeOverlayContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 `;
@@ -52,6 +55,7 @@ app.whenReady().then(async()=>{
  const address='document.querySelector("input[aria-label=Address]")';
  const go=async text=>{await js('(()=>{const el='+address+';el.focus();const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;set.call(el,'+JSON.stringify(text)+');el.dispatchEvent(new Event("input",{bubbles:true}))})()');await delay(80);await js(address+'.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))');await delay(200)};
  const page=()=>browserManager.getState({sessionId:'panel-qa'}).page;
+ let exitCode=0;
  try{
   await win.loadURL(process.env.QA_URL);
   await until('!!'+address,'panel');
@@ -66,6 +70,37 @@ app.whenReady().then(async()=>{
   await delay(400);
   assert.equal(page().title,'QA /first');
   assert.equal(win.contentView.children.length,1,'a loaded page is placed over the panel');
+  const documentPage = browserManager.getLiveWebContents('panel-qa',page().id);
+  const originalTime = await documentPage.executeJavaScript('performance.timeOrigin');
+  await js('window.qaRestores = []; new MutationObserver(() => { if(document.body.textContent.includes("Restoring page...")) qaRestores.push(true) }).observe(document.body,{subtree:true,childList:true,characterData:true}); qa.remount()');
+  await until(address+'.value==='+JSON.stringify(base+'/first'),'remounted panel shows original address');
+  await js('qa.preview('+JSON.stringify(base+'/first')+')');
+  await delay(150);
+  assert.deepEqual(await js('qaRestores'), [], 'a live page never shows the restore message on remount');
+  assert.equal(await documentPage.executeJavaScript('performance.timeOrigin'), originalTime, 'reopening a preview keeps the document');
+  await js('qa.preview('+JSON.stringify(base+'/first')+',true)');
+  const reloadEnd = Date.now()+4000;
+  while(Date.now()<reloadEnd && await documentPage.executeJavaScript('performance.timeOrigin')===originalTime) await delay(40);
+  assert.notEqual(await documentPage.executeJavaScript('performance.timeOrigin'),originalTime,'a newly written version still refreshes');
+  // Change only the session prop and hold its first IPC response. Even in
+  // that interval the toolbar must belong to the new session.
+  let finishOpen;
+  const open=browserManager.open.bind(browserManager);
+  browserManager.open=input=>input.sessionId==='other-qa'
+    ? new Promise(resolve=>{finishOpen=()=>resolve(open(input));})
+    : open(input);
+  await js('qa.setTab("other-qa")');
+  const deadline=Date.now()+4000;
+  while(!finishOpen && Date.now()<deadline) await delay(20);
+  assert.ok(finishOpen,'the new session requested its page');
+  assert.equal(await js(address+'.value'),'','the old address never appears in the new panel');
+  finishOpen();
+  browserManager.open=open;
+
+  await until('document.body.textContent.includes("Start browsing")','new session is blank');
+  await js('qa.setTab("panel-qa")');
+  await until(address+'.value==='+JSON.stringify(base+'/first'),'switching back shows the original address');
+
   // Enter that commits an IME candidate (e.g. English typed in Chinese Pinyin)
   // only puts the text in the field; it does not navigate.
   await js('(()=>{const el='+address+';el.focus();const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;set.call(el,"github");el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",keyCode:229,isComposing:true,bubbles:true}))})()');
@@ -136,9 +171,9 @@ app.whenReady().then(async()=>{
   await until(address+'.value==='+JSON.stringify(base+'/restored'),'address shows the restored page');
 
   assert.deepEqual(errors.filter(e=>!/No handler registered/.test(e)),[]);
-  console.log(JSON.stringify({ok:true,checks:['start view','typed host resolves and loads','back','error view + retry','find','dialog swaps in a still frame','collapse hides native view','restores the remembered page']}));
-  app.exit(0);
- }catch(e){console.error(e);console.error(errors);console.error('state at failure: page',JSON.stringify(page()),'input',await js(address+'.value'),'body',await js('document.body.innerText.slice(0,300)'));await screenshot('failure');app.exit(1)}
+  console.log(JSON.stringify({ok:true,checks:['start view','typed host resolves and loads','warm remount without restoring message','same preview keeps its document','new file version refreshes','back','error view + retry','find','dialog swaps in a still frame','collapse hides native view','restores the remembered page']}));
+ }catch(e){exitCode=1;console.error(e);console.error(errors);console.error('state at failure: page',JSON.stringify(page()),'input',await js(address+'.value'),'body',await js('document.body.innerText.slice(0,300)'));await screenshot('failure')}
+ finally {browserManager.dispose();app.exit(exitCode)}
 });
 `;
 let server;

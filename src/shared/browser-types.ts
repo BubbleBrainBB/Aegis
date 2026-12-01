@@ -3,7 +3,7 @@
 
 export const BROWSER_SESSION_PARTITION = 'persist:coworker-browser';
 
-/** `live` has a renderer process; `suspended` keeps only the address to restore. */
+/** `live` has a renderer process; `suspended` can be reopened from navigation history or its last address. */
 export type BrowserPagePhase = 'live' | 'suspended';
 
 export interface BrowserPage {
@@ -52,6 +52,7 @@ export interface BrowserOpenInput extends BrowserSessionInput {
 
 export interface BrowserNavigateInput extends BrowserSessionInput {
   url: string;
+  reuseIfCurrent?: boolean;
 }
 
 export interface BrowserViewportInput extends BrowserSessionInput {

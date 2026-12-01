@@ -984,6 +984,7 @@ export function App() {
           cwd: session.worktreePath || session.cwd,
           filePath: artifact.filePath,
           sessionId,
+          refreshIfCurrent: true, // The agent just wrote a new version of this file.
         })
           .then(() => {
             const current = useAppStore.getState();
