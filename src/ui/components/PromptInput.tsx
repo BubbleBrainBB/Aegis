@@ -97,7 +97,7 @@ import {
   buildCodexReferencePayload,
   type CodexReferencePayload,
 } from '../utils/codex-composer';
-import { insertProjectFileMention } from '../utils/project-file-mentions';
+import { insertProjectFileMention, type ProjectFileSuggestion } from '../utils/project-file-mentions';
 import { isSessionEffectivelyBusy, latestTurnHasPendingDelegation } from '../utils/workstream';
 import { buildPromptWithProjectFileMentions } from '../utils/project-file-mention-context';
 import { buildSideChatEffectivePrompt } from '../utils/side-chat';
@@ -752,6 +752,7 @@ export function PromptInput({
   });
 
   const projectFileMentions = useProjectFileMentions({
+    allowAgents: !hideLocalControls,
     cwd: activeSession?.cwd,
     prompt,
     cursorIndex,
@@ -1452,7 +1453,7 @@ export function PromptInput({
   const handleAddAttachments = () => attachmentImport.choose();
 
   const handleSelectProjectFile = useCallback(
-    async (file: { path: string; relativePath?: string }) => {
+    async (file: ProjectFileSuggestion) => {
       const cwd = activeSession?.cwd;
       const mention = projectFileMentions.mention;
       if (!cwd || !mention) {
@@ -1462,7 +1463,7 @@ export function PromptInput({
       const next = insertProjectFileMention(
         prompt,
         mention,
-        file.relativePath || file.path
+        file
       );
       setPrompt(next.prompt);
       setCursorIndex(next.cursorIndex);
@@ -1588,6 +1589,12 @@ export function PromptInput({
     }
 
     if (projectFileMentions.hasMentionQuery) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        projectFileMentions.dismiss();
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         projectFileMentions.moveSelection(1);

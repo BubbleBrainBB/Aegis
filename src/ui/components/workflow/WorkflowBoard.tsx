@@ -7,6 +7,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
+import type { Step } from '../../../workflow-engine/spec/workflow-spec';
 import type { AgentProvider } from '../../types';
 import {
   CURRENT_SESSION_AGENT,
@@ -126,7 +127,9 @@ function RunBoard({ run }: { run: WorkflowRunView }) {
   };
   const ended = FINISHED.has(run.status);
   const choice = useWorkflowStore((s) => s.expanded[run.id]);
-  const collapsed = !(choice && choice.ended === ended ? choice.open : openByDefault(run));
+  const direct = Boolean(run.spec && run.parent && !run.plannerSessionId);
+  const collapsed = !(choice && choice.ended === ended ? choice.open : !direct && openByDefault(run));
+  const activeSteps = run.steps.filter(s => s.state === 'running');
   const toggleCollapsed = () => useWorkflowStore.getState().setExpanded(run.id, { open: collapsed, ended });
   const members = new Map(run.members.map((m) => [m.key, m]));
   const lanes = laneSteps(run);
@@ -162,10 +165,16 @@ function RunBoard({ run }: { run: WorkflowRunView }) {
         ) : null}
       </RunHeader>
 
+      {direct && collapsed && activeSteps.length > 0 && <div className="ml-5 text-[12px] text-[var(--text-secondary)]">
+        {activeSteps.map(s => workflowStepLine(s, members.get(s.memberKey ?? ''), run.members, hasRounds(lanes)).title).join(' · ')}
+      </div>}
       {collapsed && !action && !error ? null : (
         <TraceNest className="mt-0.5">
           {collapsed ? null : (
             <>
+              {direct && <div className="mb-1 text-[12px] text-[var(--text-muted)]">
+                {run.description !== runTitle(run) && run.description}<div className="select-text break-all font-mono">{run.cwd}</div>
+              </div>}
               {run.status === 'planning' ? (
                 <TraceLine
                   icon={<Workflow />}
@@ -404,11 +413,44 @@ function ActionBox({ children }: { children: ReactNode }) {
   );
 }
 
+function PlanSteps({ steps, members }: { steps: Step[]; members: WorkflowMemberView[] }) {
+  const name = (key: string) => {
+    const member = members.find(item => item.key === key);
+    return member ? memberParts(member, members).name : key;
+  };
+  return <ol className="ml-4 list-decimal space-y-0.5 text-[12px]">
+    {steps.map(step => {
+      let label: string;
+      switch (step.kind) {
+        case 'parallel': label = 'Run in parallel'; break;
+        case 'repeat': label = 'Repeat up to ' + step.max + ' times'; break;
+        case 'agent': label = name(step.member) + ' · ' + (step.phase || (typeof step.output === 'string' ? step.output : 'decision')); break;
+        case 'check': label = step.argv.join(' '); break;
+        case 'ask': label = step.question; break;
+        case 'stop': label = step.reason; break;
+        case 'reviewLoop': {
+          const reviewers = step.reviewers.map(name).join(', ');
+          label = step.start === 'review' ? reviewers + ' review first' : name(step.implementer) + ' implements → ' + reviewers + ' review';
+          if (step.maxRepairRounds) label += ' · ' + name(step.implementer) + ' fixes, up to ' + step.maxRepairRounds + ' rounds';
+          break;
+        }
+      }
+      return <li key={step.id}>{label}
+        {(step.kind === 'parallel' || step.kind === 'repeat') && <PlanSteps steps={step.steps} members={members} />}
+      </li>;
+    })}
+  </ol>;
+}
+
 function PlanBox({ run, busy, perform }: { run: WorkflowRunView; busy: boolean; perform: Perform }) {
   const [showSpec, setShowSpec] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [feedback, setFeedback] = useState('');
   return (
     <ActionBox>
       <div className="text-[13px] font-medium text-[var(--text-primary)]">Start this workflow?</div>
+      {run.description && <p>{run.description}</p>}
+      {run.planner && <div>Planner · {run.planner.agent} · {run.planner.model} · {run.planner.reasoningEffort}</div>}
       <ul className="flex flex-col gap-1">
         {run.members
           .filter((m) => m.agent !== CURRENT_SESSION_AGENT)
@@ -452,6 +494,13 @@ function PlanBox({ run, busy, perform }: { run: WorkflowRunView; busy: boolean; 
           <span>Not covered: {run.unsupported.join('; ')}</span>
         </div>
       ) : null}
+      {run.plannerSessionId && run.spec && <PlanSteps steps={run.spec.steps} members={run.members} />}
+      {editing && <div className="flex items-center gap-2">
+        <input autoFocus aria-label="Requested plan changes" placeholder="Describe the change to the plan" maxLength={4000} value={feedback} onChange={e => setFeedback(e.target.value)}
+          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1" />
+        <button type="button" className={workflowButtonClass} disabled={busy || !feedback.trim()}
+          onClick={() => void perform({ type: 'revise', runId: run.id, expectedRevision: run.revision, feedback })}>Update proposal</button>
+      </div>}
       {run.assumptions.length > 0 ? <div>Assumes: {run.assumptions.join('; ')}</div> : null}
       <div className="flex items-center gap-2">
         <button
@@ -470,6 +519,8 @@ function PlanBox({ run, busy, perform }: { run: WorkflowRunView; busy: boolean; 
         >
           <X className="h-3 w-3" /> Cancel
         </button>
+        {run.planner && <button type="button" disabled={busy} className={workflowButtonClass}
+          onClick={() => setEditing(!editing)}>{editing ? 'Close editor' : 'Adjust plan'}</button>}
         {run.checks.length > 0 ? <span className="text-[11.5px] text-[var(--text-muted)]">Starting approves these commands for this run.</span> : null}
         {run.spec ? (
           <button

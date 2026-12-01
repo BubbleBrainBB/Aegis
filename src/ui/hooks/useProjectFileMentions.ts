@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useAgentReadiness } from './useAgentReadiness';
+import { providerMentionName } from '../utils/agent-mentions';
 import { useAppStore } from '../store/useAppStore';
 import type { ProjectTreeNode } from '../types';
 import {
@@ -12,15 +14,18 @@ export function useProjectFileMentions({
   cwd,
   prompt,
   cursorIndex,
+  allowAgents = true,
 }: {
   cwd?: string | null;
   prompt: string;
   cursorIndex: number;
+  allowAgents?: boolean;
 }) {
   const { projectTree, projectTreeCwd, setProjectTree } = useAppStore();
   const [localTree, setLocalTree] = useState<ProjectTreeNode | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
 
   useEffect(() => {
     const current = cwd?.trim() || '';
@@ -72,13 +77,20 @@ export function useProjectFileMentions({
     [cursorIndex, prompt]
   );
 
-  const suggestions = useMemo(
-    () => (mention ? filterProjectFileSuggestions(files, mention.query) : []),
-    [files, mention]
-  );
+  const { entries } = useAgentReadiness(undefined, Boolean(cwd && mention && allowAgents));
+  const suggestions = useMemo<ProjectFileSuggestion[]>(() => {
+    if (!mention) return [];
+    const query = mention.query.toLowerCase();
+    const agents = !allowAgents || !cwd ? [] : entries
+      .filter(entry => entry.provider !== 'antigravity' && entry.provider.startsWith(query))
+      .sort((a, b) => Number(b.state === 'ready') - Number(a.state === 'ready'))
+      .map(agent => ({ path: 'agent:' + agent.provider, relativePath: providerMentionName(agent.provider), name: agent.label, agent }));
+    return [...agents, ...filterProjectFileSuggestions(files, mention.query)];
+  }, [allowAgents, cwd, entries, files, mention]);
 
   useEffect(() => {
     setSelectedIndex(0);
+    setDismissed(null);
   }, [mention?.query]);
 
   useEffect(() => {
@@ -92,7 +104,8 @@ export function useProjectFileMentions({
   return {
     loading,
     mention,
-    hasMentionQuery: mention !== null,
+    hasMentionQuery: mention !== null && dismissed !== prompt,
+    dismiss: () => setDismissed(prompt),
     suggestions,
     selectedIndex,
     setSelectedIndex,

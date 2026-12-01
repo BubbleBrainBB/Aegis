@@ -6,7 +6,7 @@
 
 ## 实施状态（2026-10-05）
 
-M0 已在代码中落地，未提交。**入口在当前聊天里**（2026-10-05 按用户要求改版，§3.1、§8.2）：用户在任意会话中说“让 DeepSeek review 一下你的改动”，当前 Agent 调用应用工具 `start_workflow` 把请求交给工作流引擎；Planner 生成声明式流程，引擎调度成员、传递结果、循环与验收；当前会话本身以 `current` 成员参与（例如修复审查意见）；进度以 Agent 胶囊看板显示在该聊天流中，成员详情在共用右侧面板打开；结束后结果作为一条后续消息交回该会话。原独立 Workflows 页面与输入框切换已移除。
+M0 已在代码中落地，未提交。**入口在当前聊天里**（2026-10-05 按用户要求改版，§3.1、§8.2）：用户在任意会话中说“让 DeepSeek review 一下你的改动”，当前 Agent 调用应用工具 `start_workflow` 把请求交给工作流引擎；明确分工可直接生成流程，开放任务由 Planner 提案，引擎调度成员、传递结果、循环与验收；当前会话本身以 `current` 成员参与（例如修复审查意见）；进度以 Agent 胶囊看板显示在该聊天流中，成员详情在共用右侧面板打开；结束后结果作为一条后续消息交回该会话。原独立 Workflows 页面与输入框切换已移除。
 
 **已实现**
 
@@ -137,11 +137,15 @@ Claude 当前没有注册进 `ProviderService`，由 `runAgentLoop` 回退到原
 
 输入框增加“单 Agent / 协作”模式。协作模式下发送动作直接提交给 WorkflowService，不先进入普通 Agent。
 
-2026-10-05 改版：入口在当前聊天中。用户照常对当前 Agent 说话（“让 DeepSeek review 一下你的改动”）；当前 Agent 先确认用户指定的规划 Agent、模型和 reasoning effort，缺哪项就追问哪项。三项齐全后调用 `start_workflow({request, planner: {agent, model, reasoningEffort}, context?, cwd?})`。成功提交后结束本轮。若规划 Agent 启动或规划失败，卡片显示所选配置和失败原因，等待用户重试或取消。重试沿用原配置。工作目录默认是该会话的目录；改动在同一仓库的另一个 worktree 时传 `cwd`（必须是绝对路径、在工作区内且属于同一仓库，子模块和 `.git` 目录不算，否则工具报错；成功返回里带实际使用的 `cwd`）。此时只读副本和 diff 取自 `cwd`，`current` 成员仍留在自己的目录、按任务说明在 `cwd` 中修改，该轮期间 `cwd` 临时算作会话的项目目录（`grantSessionFolder` → `getSessionProjectSources`，Claude/Codex/Bubble/OpenCode 的目录权限都按它判断），轮次结束即撤销（2026-10-25：此前审查者拿到会话目录的 diff，与要求审查的 worktree 不符而判 blocked）。之后由程序编排：Planner 生成流程，引擎执行，当前会话作为 `current` 成员按需接收任务（如修复），结束后结果以后续消息交回。不再有单独的协作页面或输入框模式切换；@-mention 直达入口延后。
+当前桌面入口位于聊天输入框。输入 `@` 可选择 Agent 或项目文件，也可以直接写出成员名称。当前会话结合整句判断是否委派。单纯比较 Agent 留在对话里，职责含糊时先询问分工。
+
+明确的审查、修复、先实现再审查、串行或并行调查使用 `start_workflow({request, assignment})`，按指定成员直接执行。只读审查只创建审查者。需要原会话修复时把写入者设为 `current`，默认最多修复两轮。需要规划时省略 `assignment`，使用当前项目保存的规划 Agent、模型和推理强度；没有配置时在聊天里询问。`planner` 可以覆盖本次选择，用户要求记住时传 `rememberPlanner: true`。规划生成的提案保留在原消息下方，可以补充修改意见，点击 Start 后才会派发任务。规划失败可按原配置重试或取消。
+
+工作目录默认是该会话的目录；改动在同一仓库的另一个 worktree 时传 `cwd`（必须是绝对路径、在工作区内且属于同一仓库，子模块和 `.git` 目录不算，否则工具报错；成功返回里带实际使用的 `cwd`）。此时只读副本和 diff 取自 `cwd`，`current` 成员仍留在自己的目录、按任务说明在 `cwd` 中修改，该轮期间 `cwd` 临时算作会话的项目目录（`grantSessionFolder` → `getSessionProjectSources`，Claude/Codex/Bubble/OpenCode 的目录权限都按它判断），轮次结束即撤销（2026-10-25：此前审查者拿到会话目录的 diff，与要求审查的 worktree 不符而判 blocked）。引擎按步骤调度，最终报告交回发起会话。
 
 | 入口 | 流程来源 | 阶段 |
 |---|---|---|
-| 聊天中由当前 Agent 调用 `start_workflow` | Planner 生成，发起会话为 `current` 成员 | M0 |
+| 聊天中由当前 Agent 调用 `start_workflow` | 明确分工直接执行，开放任务由 Planner 提案；发起会话可作为 `current` 成员 | M0 |
 | 自然语言（IPC） | Planner 生成 | M0 |
 | 内置模板 | 随应用发布，参数由程序填充 | M0 |
 | 仓库流程 `.aegis/workflows/*.json` | 用户或团队编写 | M1 |
@@ -173,7 +177,7 @@ Planner 是一次短生命周期调用。输入：
 
 Planner 必须把无法用流程表达或首版不支持的要求写入 `unsupported`（如并行写入、完成后提交或开 PR、使用不在成员配置清单中的 Provider），把自己做出的假设写入 `assumptions`；不得静默忽略或曲解用户的要求。
 
-Planner 可以是任何能担任 Planner 角色（§6.2）的 Provider：有原生结构化输出的直接以交换格式 Schema 约束（Claude 的 `outputFormat`、Codex 的 `--output-schema`/`outputSchema`，2026-10-05 已用 `scripts/probe-workflow-planner-schema.ts` 实测接受该 Schema，两家输出均通过校验与转换）；没有的把 Schema 放入提示词，要求末段输出 JSON，本地校验与修复。Planner 运行在空临时目录、只读，不接触项目。Planner 默认使用设置中的“规划模型”，未设置时使用当前选中且能担任 Planner 的 runtime；Run 记录实际使用的 Provider 与模型。
+Planner 可以是任何能担任 Planner 角色（§6.2）的 Provider：有原生结构化输出的直接以交换格式 Schema 约束（Claude 的 `outputFormat`、Codex 的 `--output-schema`/`outputSchema`，2026-10-05 已用 `scripts/probe-workflow-planner-schema.ts` 实测接受该 Schema，两家输出均通过校验与转换）；没有的把 Schema 放入提示词，要求末段输出 JSON，本地校验与修复。Planner 运行在空临时目录、只读，不接触项目。聊天入口优先采用用户在本轮指定的 Planner，其次使用项目偏好；两者都缺失时向用户询问。Run 记录实际使用的 Provider 与模型。
 
 Planner 的质量用离线评估集把关：15–20 条典型自然语言请求，各附期望性质（成员与角色、验收要求、是否需要确认、`unsupported` 是否非空、检查命令）。每个可担任 Planner 的 Provider 各跑一遍（原生结构化输出与末段 JSON 两类分开统计），通过率作为 P 阶段的完成条件，在 UI 接线前完成；通过率不达标的 Provider 不进入规划模型的可选范围。
 

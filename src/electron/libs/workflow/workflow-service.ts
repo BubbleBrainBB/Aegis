@@ -31,13 +31,14 @@ import {
   type WorkflowTemplateRequest,
   WORKFLOW_REPORT_SUFFIX,
 } from '../../../shared/workflow';
+import { assignmentSpec, type ChatAssignment } from './chat-assignment';
 import { AegisWorkflowHost, type HostEvent, type RunControl, type SessionBridge } from './aegis-host';
 import { isGroupAlive, processStartTime, terminateGroup } from './check-executor';
 import { buildMemberConfigs, declarationFor, declarationForAgent, memberSessionPayload, readEffortLevels, withEffortLevels } from './member-configs';
 import { loadModelCatalogs } from './model-catalogs';
 import { pickPlannerAgent, planWorkflow, readProjectScripts } from './planner';
 import { setWorkflowSessionPolicy } from './session-hooks';
-import { captureTree, headTree, repoInfo, retainTree } from './workspace-snapshot';
+import { captureTree, headTree, repoInfo, repositoryKey, retainTree } from './workspace-snapshot';
 import * as store from './workflow-store';
 
 type Active = {
@@ -189,20 +190,54 @@ export class WorkflowService {
     cwd: string;
     request: string;
     context?: string;
-    planner: WorkflowPlanner;
+    planner?: WorkflowPlanner;
+    assignment?: ChatAssignment;
+    rememberPlanner?: boolean;
     availableAgents: string[];
   }): Promise<WorkflowActionResult> {
+    const existing = input.parent.toolUseId && store.findRunByRequestId(input.parent.toolUseId);
+    if (existing) return { ok: true, run: this.view(existing.id)! };
     const context = input.context?.trim();
-    return this.start({
+    if (input.assignment && (input.planner || input.rememberPlanner)) return { ok: false, error: 'Choose a direct assignment or a planned proposal.' };
+    let spec: WorkflowSpec | undefined;
+    let planner = input.planner;
+    let root: string | undefined;
+    try {
+      if (input.assignment) {
+        spec = assignmentSpec(input.assignment);
+        for (const member of spec.members) {
+          const current = member.agent === CURRENT_SESSION_AGENT;
+          if (!current && !input.availableAgents.includes(member.agent)) return { ok: false, error: member.agent + ' is unavailable. Ask the user before changing participants.' };
+          const declaration = declarationForAgent(member.agent, input.parent.provider);
+          if (!declaration || (member.role !== 'implementer' && (!declaration.readOnly || current))) {
+            return { ok: false, error: member.agent + ' cannot take this role.' };
+          }
+        }
+      } else {
+        root = await repositoryKey(input.cwd);
+        planner ??= store.projectPlanner(root);
+        if (!planner) return { ok: false, error: 'No planner is configured for this project. Ask which planning agent, model and reasoning effort to use, and whether to remember it.' };
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    const result = await this.start({
       requestId: input.parent.toolUseId ?? randomUUID(),
       goal: context ? `${input.request.trim()}\n\nContext from the conversation:\n${context}` : input.request.trim(),
       cwd: input.cwd,
       permissionModes: this.defaults.permissionModes,
       availableAgents: input.availableAgents,
       location: 'current',
-      planner: input.planner,
+      planner,
+      spec,
+      planOnly: !spec,
       parent: input.parent,
     });
+    if (result.ok && root && input.rememberPlanner && input.planner) {
+      const validated = store.getRun(result.run.id)?.options.planner;
+      if (validated) store.saveProjectPlanner(root, validated);
+    }
+    return result;
   }
 
   async start(request: WorkflowStartRequest): Promise<WorkflowActionResult> {
@@ -427,6 +462,17 @@ export class WorkflowService {
       return { ok: false, error: 'The workflow changed; review it again.', run: this.view(run.id)! };
     }
     switch (action.type) {
+      case 'revise': {
+        if (run.status !== 'awaiting_confirmation' || !run.options.planner) return this.reject(run.id, 'This proposal cannot be revised.');
+        const feedback = action.feedback.trim();
+        if (!feedback || feedback.length > 4000) return this.reject(run.id, 'Describe the change in 1–4000 characters.');
+        const goal = run.goal + '\n\nRequested plan revision:\n' + feedback;
+        store.updateRun(run.id, { status: 'planning', spec: null, report: null, plannerSessionId: null,
+          goal, options: { ...run.options, planOnly: true, approvedChecks: [] } });
+        store.replaceMembers(run.id, []);
+        void this.plan(run.id, null);
+        break;
+      }
       case 'confirm': {
         if (run.status !== 'awaiting_confirmation') return this.reject(run.id, 'There is nothing to confirm.');
         const checks = run.report?.checks.map((c) => c.argv) ?? [];
@@ -923,6 +969,7 @@ export class WorkflowService {
       error: run.error,
       finalVersion: run.finalVersion,
       plannerSessionId: run.plannerSessionId,
+      planner: run.options.planner,
       isolated: run.options.isolated
         ? {
             worktreePath: run.options.isolated.worktreePath,

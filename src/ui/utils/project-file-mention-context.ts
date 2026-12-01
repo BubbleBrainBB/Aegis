@@ -1,3 +1,4 @@
+import { mentionProvider } from './agent-mentions';
 import { extractProjectFileMentions } from './project-file-mentions';
 
 type ProjectFilePreview =
@@ -108,9 +109,21 @@ export async function buildPromptWithProjectFileMentions(params: {
   const ignoredMentionPaths = new Set(
     (params.ignoredMentionPaths || []).map(normalizeIgnoredMentionPath).filter(Boolean)
   );
+  const tokens = extractProjectFileMentions(prompt);
+  const agents = [...new Set(tokens.map(token => mentionProvider(token.path)).filter(Boolean))];
+  // A mention or a reference to a team makes the collaboration tool relevant.
+  // The chat interprets the sentence; this cue never selects members or starts a run.
+  const teamContext = agents.length > 0 || /(?<![a-z0-9_])agents?(?![a-z0-9_])|智能体|多助手/iu.test(prompt);
+  const userPrompt = teamContext
+    ? [
+        ...(agents.length ? ['Agent references (provider IDs): ' + agents.join(', ')] : []),
+        'Aegis collaboration: for an actual request to involve agents, use start_workflow. For an open team goal, including a request to propose the division of work first, call it with request alone unless the user selected a planner. This creates an editable proposal that waits for confirmation. If no planner is configured, ask for the missing settings. For explicit roles use assignment. A comparison, hypothetical or mention alone is ordinary conversation.',
+        '', 'User prompt:', prompt,
+      ].join('\n')
+    : prompt;
   const uniqueMentions = Array.from(
     new Map(
-      extractProjectFileMentions(prompt)
+      tokens.filter(mention => !mentionProvider(mention.path))
         .filter((mention) => !ignoredMentionPaths.has(normalizeIgnoredMentionPath(mention.path)))
         .slice(0, MAX_MENTION_FILES)
         .map((mention) => [mention.path, mention])
@@ -118,7 +131,7 @@ export async function buildPromptWithProjectFileMentions(params: {
   );
 
   if (uniqueMentions.length === 0) {
-    return prompt;
+    return userPrompt;
   }
 
   const previews = await Promise.all(
@@ -144,7 +157,6 @@ export async function buildPromptWithProjectFileMentions(params: {
     'Referenced project files:',
     contextBlock,
     '',
-    'User prompt:',
-    prompt,
+    teamContext ? userPrompt : 'User prompt:\n' + prompt,
   ].join('\n');
 }

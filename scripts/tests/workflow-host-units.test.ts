@@ -21,6 +21,9 @@ import {
 } from '../../src/electron/libs/workflow/session-hooks';
 import type { AgentInstance } from '../../src/workflow-engine/engine/engine';
 import { findPendingStartWorkflowCall, setWorkflowChatEntry, startWorkflowTool, startWorkflowSchema, workflowTargetFolder } from '../../src/electron/libs/workflow/chat-entry';
+import { assignmentSpec } from '../../src/electron/libs/workflow/chat-assignment';
+import { getProjectFileMentionState, insertProjectFileMention } from '../../src/ui/utils/project-file-mentions';
+import { buildPromptWithProjectFileMentions } from '../../src/ui/utils/project-file-mention-context';
 import { AegisWorkflowHost, memberSessionCwd } from '../../src/electron/libs/workflow/aegis-host';
 import { getSessionProjectSources, grantSessionFolder } from '../../src/electron/libs/session-store';
 import { START_WORKFLOW_JSON_SCHEMA } from '../../src/electron/libs/session-native-tool';
@@ -225,29 +228,67 @@ test('turn observation collects final assistant text and ignores streaming and s
 
 const codexPlanner = { agent: 'codex', model: 'gpt-6.2-astra', reasoningEffort: 'high' };
 
-test('start_workflow requires all three planner settings before entering the service', async () => {
+test('start_workflow validates every field of an explicit planner and accepts direct assignments or a saved planner', async () => {
   const input = { request: 'Review CLAUDE.md', planner: codexPlanner };
   let calls = 0;
   setWorkflowChatEntry(async call => {
     calls++;
-    assert.deepEqual(call, { ...input, callerSessionId: 'chat' });
+    assert.equal(call.callerSessionId, 'chat');
+    assert.equal(call.request, input.request);
     return { ok: true, runId: 'r1', text: 'started' };
   });
   try {
-    assert.ok(START_WORKFLOW_JSON_SCHEMA.required?.includes('planner'));
+    assert.ok(!START_WORKFLOW_JSON_SCHEMA.required?.includes('planner'));
+    assert.ok(START_WORKFLOW_JSON_SCHEMA.properties?.assignment);
     assert.deepEqual(START_WORKFLOW_JSON_SCHEMA.properties?.planner.required, Object.keys(codexPlanner));
-    for (const planner of [undefined, ...Object.keys(codexPlanner).flatMap(key =>
-      [undefined, '', '  '].map(value => ({ ...codexPlanner, [key]: value })))]) {
+    for (const planner of Object.keys(codexPlanner).flatMap(key =>
+      [undefined, '', '  '].map(value => ({ ...codexPlanner, [key]: value })))) {
       const result = await startWorkflowTool('chat', { ...input, planner } as never);
       assert.equal(result.isError, true);
-      assert.match(result.content[0].text, /Ask the user/);
+      assert.match(result.content[0].text, /Invalid workflow input/);
     }
     assert.equal(calls, 0);
     assert.equal((await startWorkflowTool('chat', input)).isError, undefined);
-    assert.equal(calls, 1);
+    assert.equal((await startWorkflowTool('chat', {request: input.request})).isError, undefined);
+    assert.equal((await startWorkflowTool('chat', {request: input.request, assignment: {kind: 'review', members: [{agent: 'codex'}]}})).isError, undefined);
+    assert.equal(calls, 3);
   } finally {
     setWorkflowChatEntry(null);
   }
+});
+
+test('role assignments preserve read-only scope, repair budgets and sequencing', () => {
+  const members = [{ agent: 'codex' }, { agent: 'claude', focus: 'Edge cases' }];
+  const review = assignmentSpec({ kind: 'review', members });
+  assert.deepEqual(review.members.map(member => member.role), ['reviewer', 'reviewer']);
+  assert.equal(review.steps[0].kind, 'parallel');
+  assert.throws(() => assignmentSpec({ kind: 'review', members, writer: {agent: 'current'} }));
+  assert.throws(() => assignmentSpec({ kind: 'review-fix', members }));
+  const loop = assignmentSpec({ kind: 'review-fix', members, writer: {agent: 'current'} }).steps[0];
+  assert(loop.kind === 'reviewLoop' && loop.start === 'review' && loop.maxRepairRounds === 2);
+  const report = assignmentSpec({ kind: 'implement-review', members, writer: {agent: 'codex'} }).steps[0];
+  assert(report.kind === 'reviewLoop' && report.start === 'implement' && report.maxRepairRounds === 0);
+  const sequential = assignmentSpec({ kind: 'sequential-investigation', members });
+  assert.equal(sequential.acceptance.length, 0);
+  const second = sequential.steps[1];
+  assert(second.kind === 'agent' && second.workspace === 'snapshot');
+  assert.deepEqual(second.task.at(-1), {from: {step: 'step-1'}});
+  assert.equal(assignmentSpec({ kind: 'parallel-investigation', members }).steps[0].kind, 'parallel');
+});
+
+test('agent mentions retain CJK suffixes and do not resolve provider names as files', async () => {
+  const value = '请@De审查';
+  const mention = getProjectFileMentionState(value, 4)!;
+  const selected = insertProjectFileMention(value, mention, {
+    relativePath: 'DeepSeek', agent: {provider: 'deepseek', label: 'DeepSeek', state: 'ready', summary: 'Ready', detail: ''},
+  });
+  assert.equal(selected.prompt, '请@DeepSeek 审查');
+  assert.equal(insertProjectFileMention('@co', {start:0, end:3, query:'co'}, {relativePath:'codex'}).prompt, '@./codex ');
+  const prompt = '让@DeepSeek审查，@Codex复审。';
+  const effective = await buildPromptWithProjectFileMentions({cwd: repo, prompt});
+  assert.match(effective, /provider IDs\): deepseek, codex/);
+  assert(!effective.includes('Referenced project files:'));
+  assert.equal(await buildPromptWithProjectFileMentions({cwd:repo,prompt:'user@codex.com'}), 'user@codex.com');
 });
 
 test('start_workflow calls are attributed to the pending tool_use with the same planner and request', () => {
