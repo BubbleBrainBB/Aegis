@@ -574,7 +574,9 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                 <div
                   ref={sidebarScrollRef}
                   onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
-                  className="sidebar-scrollbar h-full overflow-y-auto overflow-x-hidden px-2 pb-2"
+                  // The right padding keeps the rows' hover and selected fill clear of the
+                  // capped scrollbar thumb (right-1, 7px wide), as Codex leaves a gap there.
+                  className="sidebar-scrollbar h-full overflow-y-auto overflow-x-hidden pb-2 pl-2 pr-4"
                   data-sidebar-scroll-region
                 >
                   <SidebarActiveTasks />
