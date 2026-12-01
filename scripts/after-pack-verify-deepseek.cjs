@@ -113,6 +113,7 @@ async function afterPack(context) {
       : path.join(context.appOutDir, 'resources');
   verifyPackagedDeepseekRuntime(resourcesDir, platform, arch);
   verifyPackagedDeepseekSdk(resourcesDir, context.packager.projectDir, platform, arch);
+  require('./after-pack-verify-bundle.cjs').verifyPackagedMainBundle(resourcesDir);
 }
 
 module.exports = afterPack;

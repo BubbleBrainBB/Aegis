@@ -99,6 +99,11 @@ const importEsm = new Function('specifier', 'return import(specifier)') as (
 ) => Promise<PiSdkModule>;
 
 let sdkPromise: Promise<PiSdkModule> | null = null;
+
+/** Whether the SDK is loaded or loading (then reading from it is cheap). */
+export function isPiSdkRequested(): boolean {
+  return sdkPromise !== null;
+}
 let modelRuntimePromise: Promise<PiModelRuntime> | null = null;
 
 function ensurePiSdkNodeCompat(): void {

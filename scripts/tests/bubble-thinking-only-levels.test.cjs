@@ -45,6 +45,11 @@ Module._load = function (name, ...args) {
   }
 
   const config = await settings.getBubbleModelConfig();
+  // The computed list is stored for the next launch (model-list-cache.ts); with
+  // the SDK loaded, asking again reads it fresh and gets the same list.
+  // model-list-cache-sdk.test.cjs covers answering from the stored copy.
+  assert.ok(fs.existsSync(path.join(tmp, 'model-list-cache.json')), 'the computed list is cached in userData');
+  assert.deepEqual(await settings.getBubbleModelConfig(), config, 'a fresh read with the SDK loaded returns the same list');
   const model = (suffix) => {
     const found = config.availableModels.find((entry) => entry.name.endsWith(suffix));
     assert(found, `${suffix} is listed (${config.availableModels.map((entry) => entry.name).join(', ')})`);

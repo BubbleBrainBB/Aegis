@@ -294,6 +294,8 @@ export type BubbleProviderRegistry = {
   removeProvider(id: string): void;
   updateProviderKey(id: string, apiKey: string): void;
   listModels(provider: BubbleProviderProfile): Promise<BubbleModelInfo[]>;
+  /** Like listModels, but says when the provider could not be reached (then `models` is the local fallback). */
+  discoverModels?(provider: BubbleProviderProfile): Promise<{ models: BubbleModelInfo[]; error?: unknown }>;
   /**
    * Local-only model list: the user's models.json custom models when present,
    * otherwise the SDK's builtin static catalog. Synchronous — never touches
@@ -424,6 +426,11 @@ const importEsm = new Function('specifier', 'return import(specifier)') as (
 let sdkPromise: Promise<BubbleSdkModule> | null = null;
 let sdkInstance: BubbleSdkInstance | null = null;
 let sdkInstancePromise: Promise<BubbleSdkInstance> | null = null;
+
+/** Whether the SDK is loaded or loading (then reading from it is cheap). */
+export function isBubbleSdkRequested(): boolean {
+  return sdkPromise !== null || sdkInstancePromise !== null;
+}
 
 export function loadBubbleSdk(): Promise<BubbleSdkModule> {
   if (!sdkPromise) {
