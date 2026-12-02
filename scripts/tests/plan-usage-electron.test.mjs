@@ -21,6 +21,7 @@ window.electron = {
  getClaudePlanUsage: () => load('claude'), getCodexRateLimits: () => load('codex'),
  getDevinPlanUsage: () => load('devin'),
  getGrokPlanUsage: () => load('grok'), getQoderPlanUsage: () => load('qoder'),
+ getAntigravityPlanUsage: () => load('antigravity'),
 };
 const { ClaudeUsageSettingsContent } = await import('/src/ui/components/settings/ClaudeUsageSettings');
 // Plan limits belong to an agent's own page; Usage opens on the overview of all agents.
@@ -41,6 +42,7 @@ window.qa = { calls, advance: () => { clock += 60001; }, fail: id => pending[id]
  grok: { source:'grok-acp', subscriptionTier:'X Premium+', creditUsagePercent:25, currentPeriod:null, onDemandCap:0, onDemandUsed:0, prepaidBalance:12 },
  qoder: { source:'qoder-sdk', userType:'pro', totalUsagePercentage:25, userQuota:null, addOnQuota:null, orgResourcePackage:null, expiresAt:null },
  codex: { source:'codex-app-server', rateLimits:{limitId:'codex', planType:'plus',primary:{usedPercent:25,remainingPercent:75,windowDurationMins:300,resetsAt:null}},rateLimitsByLimitId:{} },
+ antigravity: { source:'antigravity-cli', quotasAvailable:true, description:null, groups:[{ name:'Gemini Models', description:'Models within this group: Gemini 4 Neon', buckets:[{ id:'gemini-5h', name:'Five Hour Limit Remaining', description:null, window:'5h', remainingPercent:75, resetsAt:null }, { id:'gemini-weekly', name:'Weekly Limit Remaining', description:null, window:'weekly', remainingPercent:88, resetsAt:null }] }], remainingCredits:0, upgradeUri:null },
  };
  pending[id].resolve({...reports[id], fetchedAt:clock});
  }};
@@ -75,7 +77,7 @@ app.whenReady().then(async()=>{
   await win.loadURL(process.env.QA_URL);
   await until('window.qa && qa.calls.claude===1');
   assert.equal(await js('qa.calls.codex || 0'),0,'hidden Codex does not probe');
-  for(const [id,label,title] of [['claude','Claude Code','Claude plan limits'],['devin','Devin','Devin plan limits'],['grok','Grok Build','Grok plan limits'],['qoder','Qoder','Qoder plan limits'],['codex','Codex CLI','Codex limits']]){
+  for(const [id,label,title] of [['claude','Claude Code','Claude plan limits'],['devin','Devin','Devin plan limits'],['grok','Grok Build','Grok plan limits'],['qoder','Qoder','Qoder plan limits'],['codex','Codex CLI','Codex limits'],['antigravity','Antigravity','Antigravity plan limits']]){
    if(id!=='claude')await select(label);
    await until('qa.calls.'+id+'===1');
    await js('qa.show(false)');

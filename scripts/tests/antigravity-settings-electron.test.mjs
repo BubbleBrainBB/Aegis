@@ -94,12 +94,12 @@ app.whenReady().then(async()=>{
   const notes=await js('[...document.querySelectorAll("[data-testid=antigravity-usage-notes] li")].map(e=>e.innerText)');
   assert.equal(notes.length,await js('qa.notes.length'));
   assert.deepEqual(notes,(await js('qa.notes')).map(n=>n.replaceAll(String.fromCharCode(96),'')),'the notes shown are the policy notes');
-  assert.ok(notes[0].includes('unmodified agy acp')&&notes[0].includes('You type every message'));
-  assert.ok(notes.some(n=>n.includes('Workflows, automations')&&n.includes('cannot send')));
+  assert.ok(notes[0].includes('unmodified agy')&&notes[0].includes('agy acp')&&notes[0].includes('agy -p'));
+  assert.ok(notes.some(n=>n.includes('Additional Terms')&&n.includes('subagents is permitted')));
   assert.ok(notes.some(n=>n.includes('never reads, copies or stores')));
-  assert.ok(notes.some(n=>n.includes('no transcripts')));
-  assert.ok(notes.some(n=>n.includes('Gemini API key or Vertex AI')));
-  assert.ok(await js('document.querySelectorAll("[data-testid=antigravity-usage-notes] code").length>=2'),'commands are set as code');
+  assert.ok(notes.some(n=>n.includes('/usage')&&n.includes('/credits')));
+  assert.ok(notes.some(n=>n.includes('never modifies the Antigravity runtime')));
+  assert.ok(await js('document.querySelectorAll("[data-testid=antigravity-usage-notes] code").length>=4'),'commands are set as code');
   await shot('missing');
 
   // Installed but signed out: agy's own sign-in command, to run in a terminal.

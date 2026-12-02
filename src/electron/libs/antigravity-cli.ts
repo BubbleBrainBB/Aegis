@@ -12,7 +12,8 @@ import { parseDevinAcpModelOptions, parseDevinThoughtLevels } from './devin-cli'
 
 /**
  * Google Antigravity CLI (`agy`). Aegis only ever launches the unmodified
- * binary as `agy acp` and talks ACP to it over stdio:
+ * binary through its supported interfaces (`agy acp` over stdio for sessions
+ * and read-only `agy --print /usage` / `/credits` for account quota):
  * - Sign-in is agy's own flow (`agy acp --login`); the credentials stay in
  *   agy's storage. Nothing here reads, copies or stores them, and the
  *   environment is passed through untouched.
@@ -78,7 +79,7 @@ function execFileText(command: string, args: string[], timeout = EXEC_TIMEOUT_MS
     execFile(
       command,
       args,
-      { timeout, env: buildAntigravityEnv(command), maxBuffer: 8 * 1024 * 1024 },
+      { timeout, env: buildAntigravityEnv(command), maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
           reject(Object.assign(error, { output: `${stdout || ''}${stderr || ''}` }));
@@ -433,7 +434,7 @@ export class AntigravityProbeSession {
       if (!binary) throw new Error('Antigravity CLI (agy) was not found.');
       const cwd = path.join(tmpdir(), 'aegis-antigravity-probe');
       mkdirSync(cwd, { recursive: true });
-      const proc = spawn(binary, ['acp'], { cwd, env: buildAntigravityEnv(binary), stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(binary, ['acp'], { cwd, env: buildAntigravityEnv(binary), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       this.proc = proc;
       proc.stderr.resume();
       proc.stdin.on('error', () => undefined);

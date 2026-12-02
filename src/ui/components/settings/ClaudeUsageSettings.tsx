@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import claudeLogo from '../../assets/claude-color.svg';
 import deepseekLogo from '../../assets/deepseek-color.svg';
 import grokLogo from '../../assets/grok.svg';
@@ -20,6 +20,8 @@ import { OpenCodeLogo } from '../OpenCodeLogo';
 import { ChevronDown, LayoutGrid } from '../icons';
 import type {
   AgentProvider,
+  AntigravityPlanUsageReport,
+  AntigravityQuotaBucket,
   ClaudePlanUsageReport,
   ClaudePlanUsageWindow,
   ClaudeUsageDailyPoint,
@@ -280,6 +282,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
     usePlanUsage('qoder', activeProvider === 'qoder');
   const { report: deepseekBalance, loading: deepseekBalanceLoading, error: deepseekBalanceError } =
     usePlanUsage('deepseek', activeProvider === 'deepseek');
+  const { report: antigravityPlanUsage, loading: antigravityPlanUsageLoading, error: antigravityPlanUsageError } =
+    usePlanUsage('antigravity', activeProvider === 'antigravity');
 
   const activeProviderCard = useMemo<UsageProviderCard>(() => {
     const report = usage.report?.usage ?? null;
@@ -307,8 +311,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
   // does not report token counts (qodercli through 1.1.1 only exposes a
   // context ratio). Hide the token report entirely instead of showing a
   // misleading empty state — the plan-limits panel moves up in its place.
-  // The agent's plan limits as one strip of chips (Claude, Codex, Grok, Qoder),
-  // or its API account balance (DeepSeek Harness).
+  // The agent's plan limits as one strip of chips (Claude, Codex, Grok, Qoder,
+  // Antigravity), or its API account balance (DeepSeek Harness).
   const planLimits =
     activeProvider === 'claude' ? claudePlanLimits(claudePlanUsage, claudePlanUsageLoading, claudePlanUsageError)
       : activeProvider === 'codex' ? codexPlanLimits(codexRateLimits, codexRateLimitsLoading, codexRateLimitsError)
@@ -316,7 +320,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
           : activeProvider === 'grok' ? grokPlanLimits(grokPlanUsage, grokPlanUsageLoading, grokPlanUsageError)
           : activeProvider === 'qoder' ? qoderPlanLimits(qoderPlanUsage, qoderPlanUsageLoading, qoderPlanUsageError)
             : activeProvider === 'deepseek' ? deepseekBalanceLimits(deepseekBalance, deepseekBalanceLoading, deepseekBalanceError)
-              : null;
+              : activeProvider === 'antigravity' ? antigravityPlanLimits(antigravityPlanUsage, antigravityPlanUsageLoading, antigravityPlanUsageError)
+                : null;
   const tokenReportHidden = Boolean(
     activeReport && activeReport.totals.totalTokens <= 0 && activeReport.totals.sessionCount > 0 && !hasBilledUsage(activeReport)
   );
@@ -1244,6 +1249,84 @@ function deepseekBalanceLimits(report: DeepseekBalanceReport | null, loading: bo
   return { title, plan: null, chips, loading, error, empty: chips.length ? null : 'No DeepSeek balance data available.' };
 }
 
+function antigravityBucketOrder(bucket: AntigravityQuotaBucket): number {
+  const key = (bucket.window || bucket.id || bucket.name).toLowerCase();
+  if (key.includes('5h') || key.includes('five')) return 0;
+  if (key.includes('day') || key.includes('24h')) return 1;
+  if (key.includes('week')) return 2;
+  return 3;
+}
+
+function antigravityBucketWindowDurationMins(bucket: AntigravityQuotaBucket): number | null {
+  const key = (bucket.window || bucket.id || bucket.name).toLowerCase();
+  if (key.includes('5h') || key.includes('five')) return 300;
+  if (key.includes('week')) return 10_080;
+  if (key.includes('day') || key.includes('24h')) return 1440;
+  return null;
+}
+
+function antigravityBucketWindowName(bucket: AntigravityQuotaBucket, lowercase = false): string {
+  const key = (bucket.window || bucket.id || bucket.name).toLowerCase();
+  if (key.includes('5h') || key.includes('five')) return '5-hour';
+  if (key.includes('week')) return lowercase ? 'weekly' : 'Weekly';
+  if (key.includes('day') || key.includes('24h')) return lowercase ? 'daily' : 'Daily';
+  return bucket.window || bucket.name || 'Quota';
+}
+
+function antigravityGroupPrefix(groupName: string): string {
+  if (/claude.*gpt|gpt.*claude/i.test(groupName)) return 'Claude/GPT';
+  return groupName.replace(/\s+models?$/i, '').trim() || groupName;
+}
+
+function antigravityBucketToTile(bucket: AntigravityQuotaBucket): CodexRateLimitWindow {
+  const remainingPercent = Math.max(0, Math.min(100, bucket.remainingPercent));
+  return {
+    usedPercent: 100 - remainingPercent,
+    remainingPercent,
+    windowDurationMins: antigravityBucketWindowDurationMins(bucket),
+    resetsAt: bucket.resetsAt,
+  };
+}
+
+function antigravityPlanLimits(report: AntigravityPlanUsageReport | null, loading: boolean, error: string | null): PlanLimits {
+  const title = 'Antigravity plan limits';
+  const base = planLimitsBase(title, loading, error, Boolean(report), 'Antigravity plan usage');
+  if (base) return { ...base, plan: null, chips: [] };
+  const r = report!;
+  if (!r.quotasAvailable) {
+    return { title, plan: null, chips: [], loading, error, empty: 'Plan limits do not apply to this account (Gemini API key session).' };
+  }
+  const primary = r.groups.find((group) => /gemini/i.test(group.name)) ?? r.groups[0] ?? null;
+  const orderedGroups = primary ? [primary, ...r.groups.filter((group) => group !== primary)] : [];
+  const chips: PlanLimitChip[] = [];
+  for (const group of orderedGroups) {
+    const isPrimary = group === primary;
+    const prefix = isPrimary ? '' : antigravityGroupPrefix(group.name);
+    const buckets = [...group.buckets].sort((a, b) => antigravityBucketOrder(a) - antigravityBucketOrder(b));
+    for (const bucket of buckets) {
+      const label = isPrimary
+        ? antigravityBucketWindowName(bucket, false)
+        : `${prefix} ${antigravityBucketWindowName(bucket, true)}`;
+      const detailParts = [bucket.description, group.description].filter(Boolean);
+      chips.push({
+        key: `${group.name}:${bucket.id}`,
+        label,
+        window: antigravityBucketToTile(bucket),
+        detail: detailParts.length ? detailParts.join(' ') : undefined,
+      });
+    }
+  }
+  if (typeof r.remainingCredits === 'number' && r.remainingCredits > 0) {
+    chips.push({
+      key: 'credits',
+      label: 'AI credits',
+      value: r.remainingCredits.toLocaleString(),
+      detail: 'Remaining Antigravity AI credits balance.',
+    });
+  }
+  return { title, plan: null, chips, loading, error, empty: chips.length ? null : 'No Antigravity plan usage data available.' };
+}
+
 /** Low is yellow below 20% left, red below 5%; otherwise the theme accent. */
 function limitTone(remaining: number): string {
   return remaining < 5 ? 'var(--error)' : remaining < 20 ? 'var(--warning)' : 'var(--accent)';
@@ -1330,13 +1413,26 @@ function PlanLimitDetail({ chip }: { chip: PlanLimitChip }) {
 
 function PlanLimitChipView({ chip }: { chip: PlanLimitChip }) {
   const [open, setOpen] = useState(false);
+  const [align, setAlign] = useState<'left' | 'right'>('right');
+  const chipRef = useRef<HTMLSpanElement | null>(null);
   const remaining = chip.window ? Math.round(chip.window.remainingPercent) : null;
+  const openTooltip = () => {
+    const el = chipRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const container = el.closest('main')?.getBoundingClientRect();
+      const leftBound = container ? container.left + 16 : 16;
+      setAlign(rect.right - 300 < leftBound ? 'left' : 'right');
+    }
+    setOpen(true);
+  };
   return (
     <span
+      ref={chipRef}
       className="relative"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={openTooltip}
       onMouseLeave={() => setOpen(false)}
-      onFocus={() => setOpen(true)}
+      onFocus={openTooltip}
       onBlur={() => setOpen(false)}
     >
       <button
@@ -1355,7 +1451,10 @@ function PlanLimitChipView({ chip }: { chip: PlanLimitChip }) {
         </span>
       </button>
       {open ? (
-        <div role="tooltip" className="absolute right-0 top-[calc(100%+6px)] z-20 w-[300px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border)] bg-[var(--popover-bg,var(--bg-primary))] p-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.12),0_2px_6px_rgba(0,0,0,0.08)]">
+        <div
+          role="tooltip"
+          className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} top-[calc(100%+6px)] z-20 w-[300px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border)] bg-[var(--popover-bg,var(--bg-primary))] p-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.12),0_2px_6px_rgba(0,0,0,0.08)]`}
+        >
           <PlanLimitDetail chip={chip} />
         </div>
       ) : null}

@@ -1,3 +1,4 @@
+import { loadPreferredAntigravityPermissionMode } from '../../utils/antigravity-permission';
 import { loadPreferredBubblePermissionMode } from '../../utils/bubble-permission';
 import { loadPreferredClaudePermissionMode } from '../../utils/claude-permission';
 import { loadPreferredCodexPermissionMode } from '../../utils/codex-permission';
@@ -22,6 +23,7 @@ export function composerPermissionModes(): Record<string, string> {
     devin: loadPreferredDevinPermissionMode(),
     mimo: loadPreferredMimoPermissionMode(),
     minimax: loadPreferredMinimaxPermissionMode(),
+    antigravity: loadPreferredAntigravityPermissionMode(),
     bubble: loadPreferredBubblePermissionMode(),
   };
   // Plan mode is not a permission level for someone who must write code.

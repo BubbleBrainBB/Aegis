@@ -1,6 +1,7 @@
 import type {
-  ClaudePlanUsageReport, ClaudePlanUsageWindow, ClaudeUsageReport, CodexRateLimitReport,
-  CodexRateLimitWindow, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport,
+  AntigravityPlanUsageReport, AntigravityQuotaBucket, ClaudePlanUsageReport, ClaudePlanUsageWindow,
+  ClaudeUsageReport, CodexRateLimitReport, CodexRateLimitWindow, DeepseekBalanceReport,
+  DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport,
 } from '../types';
 
 /** One plan limit window: how much is left and when it resets. */
@@ -148,6 +149,37 @@ export function qoderPlan(report: QoderPlanUsageReport | null): UsagePlan | null
   const used = report?.totalUsagePercentage ?? report?.userQuota?.percentage;
   if (!report || typeof used !== 'number') return null;
   return plan(report.userType, [{ label: 'Quota', remaining: clampPercent(100 - used), resetsAt: timestampMs(report.expiresAt) }]);
+}
+
+function antigravityWindowOrder(bucket: AntigravityQuotaBucket): number {
+  const key = (bucket.window || bucket.id || bucket.name).toLowerCase();
+  if (key.includes('5h') || key.includes('five')) return 0;
+  if (key.includes('day') || key.includes('24h')) return 1;
+  if (key.includes('week')) return 2;
+  return 3;
+}
+
+function antigravityWindowLabel(bucket: AntigravityQuotaBucket): string {
+  const key = (bucket.window || bucket.id || bucket.name).toLowerCase();
+  if (key.includes('5h') || key.includes('five')) return '5-hour';
+  if (key.includes('week')) return 'Weekly';
+  if (key.includes('day') || key.includes('24h')) return 'Daily';
+  return bucket.window || bucket.name || 'Quota';
+}
+
+/**
+ * Antigravity's primary (Gemini) group windows, ordered 5-hour then Weekly to
+ * match Claude and Codex in the compact menu; API-key sessions have no plan.
+ */
+export function antigravityPlan(report: AntigravityPlanUsageReport | null): UsagePlan | null {
+  if (!report || report.quotasAvailable !== true || !Array.isArray(report.groups) || !report.groups.length) return null;
+  const primary = report.groups.find((group) => /gemini/i.test(group.name)) ?? report.groups[0];
+  const buckets = [...(primary?.buckets ?? [])].sort((a, b) => antigravityWindowOrder(a) - antigravityWindowOrder(b));
+  return plan(null, buckets.map((bucket) => (
+    typeof bucket.remainingPercent === 'number'
+      ? { label: antigravityWindowLabel(bucket), remaining: clampPercent(bucket.remainingPercent), resetsAt: timestampMs(bucket.resetsAt) }
+      : null
+  )));
 }
 
 /**

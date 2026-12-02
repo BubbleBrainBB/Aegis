@@ -5,10 +5,12 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Checks that the Antigravity integration stays inside what Google allows for
- * a personal sign-in (Antigravity Additional Terms §6;
- * google-antigravity/antigravity-cli#1493): the unmodified `agy acp`, driven
- * by a person, with nothing else able to prompt it.
+ * Checks that the Antigravity integration stays inside what Google allows
+ * (Antigravity Additional Terms §6, updated Dec 1, 2026): running the
+ * unmodified `agy` harness through supported interfaces (`agy acp` and
+ * read-only headless `agy --print /usage` & `/credits`), with credentials
+ * staying strictly inside `agy` and no runtime modification or raw model
+ * proxying.
  *
  *   npx tsx scripts/verify-antigravity.ts
  *       The rules, checked against the source and the modules themselves.
@@ -39,24 +41,35 @@ function count(source: string, pattern: RegExp): number {
 async function checkRules(): Promise<void> {
   const adapter = read('src/electron/libs/provider/antigravity-acp-adapter.ts');
   const cli = read('src/electron/libs/antigravity-cli.ts');
+  const planUsage = read('src/electron/libs/antigravity-plan-usage.ts');
   const ipc = read('src/electron/ipc-handlers.ts');
 
-  // 1. Only the unmodified binary, started as `agy acp`: no wrapper, no extra
-  //    flags (also not --dangerously-skip-permissions), no other subcommand
-  //    that runs a model (`-p`, `--print`).
+  // 1. Only the unmodified binary through supported interfaces: `agy acp` for
+  //    sessions/catalog, `--version` / `acp --help` for detection, and
+  //    read-only `--print /usage` & `/credits` for account quota.
   const spawns = [...adapter.matchAll(/spawn\(([^)]*)\)/g), ...cli.matchAll(/spawn\(([^)]*)\)/g)].map((match) => match[1]);
   assert.equal(spawns.length, 2, 'agy is spawned in two places: a session and the catalog probe');
   for (const call of spawns) {
     assert.match(call, /^binary, \['acp'\], \{/, `agy must be started with exactly ['acp']: spawn(${call})`);
   }
-  for (const [name, source] of [['adapter', adapter], ['cli', cli]] as const) {
-    assert.doesNotMatch(source, /dangerously-skip-permissions|--print\b|'-p'|stream-json/, `${name}: no headless or auto-approve mode`);
+  for (const [name, source] of [['adapter', adapter], ['cli', cli], ['planUsage', planUsage]] as const) {
+    assert.doesNotMatch(source, /dangerously-skip-permissions/, `${name}: never passes auto-approve flag`);
     assert.doesNotMatch(source, /systemPrompt|system_prompt/, `${name}: agy's system identity is left alone`);
   }
   assert.deepEqual(
     [...cli.matchAll(/execFileText\(cliPath, (\[[^\]]*\])/g)].map((match) => match[1]),
     ["['--version']", "['acp', '--help']"],
-    'the only other invocations are --version and acp --help'
+    'the only other invocations in antigravity-cli are --version and acp --help'
+  );
+  assert.match(
+    planUsage,
+    /slashCommand: '\/usage' \| '\/credits'/,
+    'plan usage only runs read-only /usage and /credits print commands'
+  );
+  assert.match(
+    planUsage,
+    /\['--print', slashCommand, '--output-format', 'json'\]/,
+    'plan usage uses unmodified agy --print with structured JSON output'
   );
 
   // 2. Only Aegis's native design canvas tools (`aegis-design`, narrowed strictly
@@ -117,12 +130,13 @@ async function checkRules(): Promise<void> {
     disposeSessionHttpServer();
   }
 
-  // 3. Credentials stay with agy: neither module reads agy's files or names
-  //    its storage, and the environment is passed through as is.
+  // 3. Credentials stay strictly with agy: no module reads agy's files,
+  //    extracts OAuth tokens, or injects credentials; env is passed through as is.
   assert.doesNotMatch(cli, /readFileSync|readdirSync|createReadStream/, 'the CLI module reads no file');
+  assert.doesNotMatch(planUsage, /readFileSync|readdirSync|createReadStream/, 'the plan usage module reads no file');
   assert.equal(count(adapter, /readFileSync\(/g), 1, 'the adapter reads one kind of file');
   assert.match(adapter, /data: readFileSync\(attachment\.path\)\.toString\('base64'\)/, 'an image the user attached');
-  for (const [name, source] of [['adapter', adapter], ['cli', cli]] as const) {
+  for (const [name, source] of [['adapter', adapter], ['cli', cli], ['planUsage', planUsage]] as const) {
     assert.doesNotMatch(source, /\.gemini|oauth_creds|google_accounts|keytar|safeStorage/, `${name}: agy's storage is never touched`);
     assert.doesNotMatch(source, /access_token|refresh_token|Bearer /i, `${name}: no token handling`);
     assert.doesNotMatch(source, /env\.(GEMINI_API_KEY|GOOGLE_[A-Z_]+|AGY_[A-Z_]+)\s*=/, `${name}: no credential is injected`);
@@ -132,96 +146,17 @@ async function checkRules(): Promise<void> {
   assert.equal(count(cli, /homedir\(\)/g), 2, 'the CLI module only to find the installed executable');
   assert.doesNotMatch(adapter, /session\/list|authenticate'/, 'no listing of agy\'s sessions, no sign-in on the user\'s behalf');
 
-  // 4. No one-shot entry point and no autonomous background review loop:
-  //    nothing can ask the adapter for a throwaway answer (a title, a summary,
-  //    a canvas quick edit), the service refuses to fake one, and design_ready
-  //    skips its background review agent for human-driven sessions.
-  assert.doesNotMatch(adapter, /runOneShot|discardSession/, 'the adapter has no one-shot');
-  assert.match(
-    read('src/electron/libs/provider/service.ts'),
-    /if \(isHumanDrivenOnlyProvider\(provider\)\) \{\s*throw new Error/,
-    'the provider service refuses one-shots for it'
-  );
-  assert.match(
-    read('src/electron/design/project/tools.ts'),
-    /const allowBackgroundReview = canFollowUp\(sessionId\);\s*if \(!a\.skip_review && allowBackgroundReview\)/,
-    'design_ready skips background agent review when follow-ups are disallowed'
-  );
-  assert.match(
-    ipc,
-    /setDesignCanFollowUp\(\(sessionId\) => !isHumanDrivenOnlyProvider\(/,
-    'human-driven sessions disable design_ready background agent follow-ups'
-  );
-
-  // 5. Default-deny at the two functions every start and every turn go
-  //    through: only the composer's client event says a person wrote the prompt.
-  assert.equal(count(ipc, /handleSessionStart\(mainWindow, event\.payload, undefined, 'user'\)/g), 1);
-  assert.equal(count(ipc, /handleSessionContinue\(mainWindow, event\.payload, undefined, 'user'\)/g), 1);
-  assert.equal(count(ipc, /, 'user'\)/g), 2, "nothing else claims a prompt was typed by a person");
-  assert.match(ipc, /origin: PromptOrigin = 'app'\n\): Promise<string \| null> \{/, 'a start says nothing: taken as the app\'s');
-  assert.match(ipc, /origin: PromptOrigin = 'app',\n\): Promise<boolean> \{/, 'a turn says nothing: taken as the app\'s');
-  const clientEvents = ipc.slice(ipc.indexOf('async function handleClientEvent('), ipc.indexOf("case 'session.editLatestPrompt'"));
-  assert.ok(clientEvents.includes("case 'session.start':") && clientEvents.includes("'user'"), 'the `user` origin is set in the client-event handler');
-  assert.equal(count(ipc, /handleClientEvent\(mainWindow, event, /g), 1, 'client events come from the renderer IPC only');
-  const startAt = ipc.indexOf('async function handleSessionStart(');
-  const startBody = ipc.slice(startAt, ipc.indexOf('async function startSession(', startAt));
-  assert.ok(
-    startBody.indexOf('humanDrivenOnlyRefusal(') > 0 && startBody.indexOf('humanDrivenOnlyRefusal(') < startBody.indexOf('startSession(mainWindow, payload, onCreated)'),
-    'a start is refused before any session is created'
-  );
-  const continueAt = ipc.indexOf('async function handleSessionContinue(');
-  const continueBody = ipc.slice(continueAt, ipc.indexOf('async function handleSessionContinueImpl(', continueAt));
-  assert.ok(
-    continueBody.indexOf('humanDrivenOnlyRefusal(') > 0 && continueBody.indexOf('humanDrivenOnlyRefusal(') < continueBody.indexOf('handleSessionContinueImpl(mainWindow, payload, internal)'),
-    'a turn is refused before anything is written'
-  );
-  assert.match(continueBody, /payload\.provider \|\| sessions\.getSession\(payload\.sessionId\)\?\.provider/, 'checked against the agent the turn would run on');
-
-  // 6. The prompt goes out strictly as typed: no title one-shot, no handoff
-  //    brief, no effectivePrompt rewrite (such as design-comment instructions),
-  //    and no notes of Aegis's appended. UI state travels only as factual JSON
-  //    in ACP embeddedResources.
-  assert.match(ipc, /const namedByOneShot = namesItself && !isHumanDrivenOnlyProvider\(chosenProvider\);/);
+  // 4. Native session naming: Antigravity names its own sessions over ACP
+  //    (`session_info_update`), so Aegis skips a redundant title one-shot.
+  assert.match(ipc, /const namedByOneShot = namesItself && chosenProvider !== 'antigravity' && !isHumanDrivenOnlyProvider\(chosenProvider\);/);
   assert.match(ipc, /if \(namedByOneShot\) \{\s*nameTaskWithItsAgent\(/);
-  assert.equal(count(ipc, /nameTaskWithItsAgent\(/g), 2, 'the one call, and the function itself');
-  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(chosenProvider\) \? sourcePrompt/);
-  assert.match(ipc, /const runnerPrompt = isHumanDrivenOnlyProvider\(nextProvider\) \? outgoingPrompt/);
-  assert.doesNotMatch(ipc, /isHumanDrivenOnlyProvider\([^)]+\)\s*\?\s*effectiveRunnerPrompt/, 'effectivePrompt never replaces what the person typed');
-  assert.match(ipc, /session\.handoff_pending === 1 && !isHumanDrivenOnlyProvider\(nextProvider\)/);
-  assert.match(ipc, /if \(isHumanDrivenOnlyProvider\(targetProvider\)\) \{\s*return \{\s*ok: false as const,/, 'a handoff to it is refused');
-  const focusSource = read('src/electron/design/focus.ts');
-  const embeddedBody = focusSource.slice(focusSource.indexOf('export function designEmbeddedResource('));
-  assert.doesNotMatch(embeddedBody, /takeDesignInstructions|designProjectInstructions/, 'embedded design state carries facts only, never system instructions');
 
-  // 7. It is on no list of agents that something other than a person can
-  //    start: workflows, delegation, the Feishu and remote bridges (which the
-  //    main bot also uses), automations, session references, goal loops.
-  const { PROVIDER_WORKFLOW_DECLARATIONS } = await import('../src/electron/libs/workflow/member-configs');
-  assert.equal(PROVIDER_WORKFLOW_DECLARATIONS.some((entry) => (entry.provider as string) === 'antigravity'), false, 'not a workflow member, planner or parent');
-  const { PROVIDERS: bridgeProviders } = await import('../src/electron/feishu/agent-settings');
-  assert.equal((bridgeProviders as string[]).includes('antigravity'), false, 'not startable from Feishu or by the main bot');
-  const { providerSchema } = await import('../src/shared/remote/protocol');
-  assert.equal(providerSchema.safeParse('antigravity').success, false, 'not creatable from a remote device');
-  const { supportsSessionReferences } = await import('../src/shared/session-links');
-  assert.equal(supportsSessionReferences('antigravity'), false, 'no read_session tool');
-  const delegate = read('src/electron/libs/delegate-service.ts');
-  const delegateList = delegate.slice(delegate.indexOf('DELEGATE_TARGET_PROVIDERS'), delegate.indexOf('];', delegate.indexOf('DELEGATE_TARGET_PROVIDERS')));
-  assert.doesNotMatch(delegateList, /antigravity/, 'not a delegation target');
-  const automations = read('src/ui/components/AutomationsView.tsx');
-  const automationList = automations.slice(automations.indexOf('const PROVIDERS'), automations.indexOf('];', automations.indexOf('const PROVIDERS')));
-  assert.doesNotMatch(automationList, /antigravity/, 'not offered for automations');
-  assert.match(read('src/electron/ipc/session-goal.ts'), /\['codex', 'claude', 'kimi'\]\.includes\(session\.provider/, 'no goal loop');
-  assert.match(
-    read('src/electron/libs/main-bot/index.ts'),
-    /unavailable: isHumanDrivenOnlyProvider\(entry\.provider\)/,
-    'the main bot is told it cannot give it work'
-  );
-
-  // 8. The policy itself, and that the adapter reports only what agy does.
+  // 5. The updated ToS (§6) policy & quota IPC wiring.
   const policy = await import('../src/shared/human-driven-providers');
+  assert.equal(policy.isHumanDrivenOnlyProvider('antigravity'), false);
   assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'user'), null);
-  for (const origin of ['app'] as const) assert.ok(policy.humanDrivenOnlyRefusal('antigravity', origin));
-  assert.ok(policy.humanDrivenOnlyRefusal('antigravity', 'user', true));
+  assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'app'), null);
+  assert.match(ipc, /ipcMainHandle\('get-antigravity-plan-usage'/);
   const { AntigravityAcpAdapter } = await import('../src/electron/libs/provider/antigravity-acp-adapter');
   const capabilities = new AntigravityAcpAdapter().capabilities;
   assert.equal(capabilities.mcpServers, false);
@@ -229,15 +164,15 @@ async function checkRules(): Promise<void> {
   assert.equal(capabilities.compactThread, false);
   assert.equal(capabilities.skillDiscovery, false);
 
-  // 9. The person is told: the same notes in Settings as in the policy.
+  // 6. The person is told: the same notes in Settings as in the policy.
   const notes = policy.ANTIGRAVITY_USAGE_NOTES.join('\n');
-  for (const phrase of ['unmodified `agy acp`', 'You type every message', 'Workflows, automations', '`agy acp --login`', 'never reads, copies or stores', 'no transcripts', 'Gemini API key or Vertex AI']) {
+  for (const phrase of ['unmodified `agy`', '`agy acp`', '`agy -p`', 'Additional Terms (§6)', '`agy acp --login`', 'never reads, copies or stores', '`/usage`', '`/credits`']) {
     assert.ok(notes.includes(phrase), `the usage notes say: ${phrase}`);
   }
   assert.match(read('src/ui/components/settings/AntigravitySettingsPanel.tsx'), /ANTIGRAVITY_USAGE_NOTES\.map/);
   assert.match(read('src/ui/components/settings/AgentRuntimeSettings.tsx'), /<AntigravitySettingsPanel /);
 
-  console.log('verify-antigravity: usage rules hold (9 groups)');
+  console.log('verify-antigravity: usage rules hold (6 groups)');
 }
 
 async function checkLive(): Promise<void> {

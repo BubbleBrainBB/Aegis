@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ANTIGRAVITY_USAGE_NOTES } from '../../../shared/human-driven-providers';
 import { refreshAntigravityModelConfig } from '../../hooks/useAntigravityModelConfig';
+import { invalidatePlanUsage } from '../../hooks/usePlanUsage';
 import type { AntigravityModelConfig, AntigravityRuntimeStatus } from '../../types';
 import { ExternalLink, Loader2 } from '../icons';
 import { AgentCommandField } from './AgentCommandField';
@@ -54,6 +55,7 @@ export function AntigravitySettingsPanel({ onChanged }: { onChanged: () => void 
       await loadCatalog(next.ready && next.authState === 'ready');
       if (refresh) {
         refreshAntigravityModelConfig();
+        invalidatePlanUsage('antigravity');
         onChanged();
       }
     } catch {
@@ -79,6 +81,7 @@ export function AntigravitySettingsPanel({ onChanged }: { onChanged: () => void 
       adopt(result.status);
       await loadCatalog(result.status.ready && result.status.authState === 'ready');
       refreshAntigravityModelConfig();
+      invalidatePlanUsage('antigravity');
       onChanged();
     } catch (error) {
       setPathError(error instanceof Error ? error.message : 'Could not save the path.');

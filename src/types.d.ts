@@ -265,6 +265,7 @@ declare global {
     getClaudePlanUsage: () => Promise<import('./shared/types').ClaudePlanUsageReport>;
     getDevinPlanUsage: () => Promise<import('./shared/types').DevinPlanUsageReport | null>;
     getGrokPlanUsage: () => Promise<import('./shared/types').GrokPlanUsageReport>;
+    getAntigravityPlanUsage: () => Promise<import('./shared/types').AntigravityPlanUsageReport>;
     getQoderPlanUsage: () => Promise<import('./shared/types').QoderPlanUsageReport | null>;
     getDeepseekBalance: () => Promise<import('./shared/types').DeepseekBalanceReport>;
     getSessionUserPrompts: (
