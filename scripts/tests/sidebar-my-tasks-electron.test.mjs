@@ -40,7 +40,8 @@ const fixed=[
  task('waiting','Run the release script','coworker',{updatedAt:now-day*30,permissionRequests:[{sessionId:'waiting',toolUseId:'t1',toolName:'Bash',input:{command:'npm run release'}}]}),
  task('running','Rewrite the sidebar as a task page','coworker',{status:'running',provider:'codex',updatedAt:now-60000,lastAssistantPreview:'Updating SidebarActiveTasks rows to render two-line assistant previews with uniform height and top-aligned metadata.'}),
  task('review','Move Search below New Task','coworker',{runtimeNotice:'completed',updatedAt:now-day*2,number:128,lastAssistantPreview:'Moved the Search row right under New Task, kept the keyboard shortcut tooltip, and verified both light and dark themes pass.'}),
- task('done','Give this article a cyberpunk title','test',{updatedAt:now-day*4}),
+ task('done','Give this article a cyberpunk title','test',{cwd:'/projects/test/.worktrees/article',updatedAt:now-day*4}),
+ task('chat','Plan the next article','',{isChat:true,projectCwd:null,cwd:'/chats/article',updatedAt:now-day}),
  // Ran since you last closed it and you have read the answer: still yours to close.
  task('seen','Explain why the build is slow','insight-daily',{updatedAt:now-day*5.5,lastAssistantPreview:'The slowest step is recompiling untouched native bindings.'}),
  // A finished task whose sub-task still waits for review: the whole family stays in Active.
@@ -231,9 +232,12 @@ app.whenReady().then(async()=>{
   await js('document.querySelector("[data-session-id=review]").click()');await until('!!document.querySelector("[data-chat-stub]")');
   assert.equal(await js('qa.store.getState().activeSessionId'),'review');
   assert.equal(await js('qa.store.getState().activeWorkspace'),'chat');
-  // The title leads back to the list the task came from.
+  // The header names the task's project even when opened from All projects.
   const crumb='document.querySelector("[data-session-tasks-crumb]")';
-  assert.equal(await js(crumb+'.textContent'),'My Tasks');
+  assert.equal(await js(crumb+'.textContent'),'coworker');
+  assert.equal(await js(crumb+'.nextElementSibling.textContent'),'/');
+  assert.equal(await js(crumb+'.title'),'Back to My Tasks');
+  assert.equal(await js('document.querySelector("[data-chat-title]").textContent'),'coworker/Move Search below New Task#128');
   await shot('crumb');
   await js(crumb+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
   assert.equal(await title(),'My Tasks');
@@ -250,12 +254,18 @@ app.whenReady().then(async()=>{
   await js('qa.view.getState().setOption("layout","list")');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
   await js('document.querySelector("[data-task-list] [data-session-id=review]").click()');await until('!!document.querySelector("[data-chat-stub]")');
   assert.equal(await js(crumb+'.textContent'),'coworker','opened from a project, the path names it');
+  assert.equal(await js(crumb+'.title'),'Back to coworker');
   await js(crumb+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
   assert.equal(await title(),'coworker','and goes back to that project');
   // A task from elsewhere (search, a link) is not in that project's page.
   await js('qa.store.getState().setActiveSession("done");qa.store.getState().setActiveWorkspace("chat")');await until('!!document.querySelector("[data-chat-stub]")');
-  assert.equal(await js(crumb+'.textContent'),'My Tasks','a project page it is not in is not its path');
+  assert.equal(await js(crumb+'.textContent'),'test','the task names its project even when running in a worktree');
+  assert.equal(await js(crumb+'.title'),'Back to My Tasks');
   await js(crumb+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
+  assert.equal(await title(),'My Tasks');
+  await js('document.querySelector("[data-task-list] [data-session-id=chat]").click()');await until('!!'+crumb);
+  assert.equal(await js(crumb+'.textContent'),'My Tasks','a projectless task hides its managed chat folder');
+  await js(crumb+'.click()');await until('!!document.querySelector("[data-task-list]")');
   assert.equal(await title(),'My Tasks');
   // Change status from the sidebar: the agent owns Needs input and Running, you pick the rest.
   const sideRow=id=>'document.querySelector("[data-active-tasks] [data-session-id='+id+']")';
