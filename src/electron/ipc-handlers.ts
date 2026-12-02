@@ -758,6 +758,7 @@ async function workflowModelCatalog(provider: string): Promise<unknown> {
     case 'devin': return getDevinModelConfig();
     case 'mimo': return getMimoModelConfig();
     case 'minimax': return getMinimaxModelConfig();
+    case 'antigravity': return getAntigravityModelConfig();
     case 'pi': return getPiModelConfig();
     case 'bubble': return getBubbleModelConfig();
     case 'qoder': return getQoderModelConfig();
@@ -770,8 +771,14 @@ async function workflowEffortLevels(provider: string, model: string | null): Pro
   switch (provider) {
     case 'claude': return [...CLAUDE_REASONING_EFFORT_OPTIONS];
     case 'devin':
-    case 'minimax': {
-      const read = provider === 'devin' ? await getDevinThoughtLevels(model) : await getMinimaxThinkingEfforts(model);
+    case 'minimax':
+    case 'antigravity': {
+      const read =
+        provider === 'devin'
+          ? await getDevinThoughtLevels(model)
+          : provider === 'minimax'
+            ? await getMinimaxThinkingEfforts(model)
+            : await getAntigravityThoughtLevels(model);
       return read.failed ? null : read.levels.map((level) => level.id);
     }
     default: return catalogEffortLevels(provider, await workflowModelCatalog(provider), model);

@@ -207,6 +207,53 @@ try {
     prompt: 'Short check',
   });
   assert.match(oneShot.text, /echo: Short check/);
+
+  // Ask Aegis (main bot): Antigravity is available and start_task dispatches to it.
+  {
+    const agentSettings = require(path.join(root, 'dist-electron/electron/feishu/agent-settings.js'));
+    assert.ok(agentSettings.PROVIDERS.includes('antigravity'), 'antigravity is in shared agent settings');
+    const resolved = agentSettings.resolveAgent(
+      { provider: 'antigravity', model: 'gemini-4-neon' },
+      {
+        'cowork.preferredAntigravityPermissionMode': 'auto',
+        'cowork.preferredAntigravityThoughtLevels': JSON.stringify({ 'gemini-4-neon': 'high' }),
+      },
+    );
+    assert.equal(resolved.provider, 'antigravity');
+    assert.equal(resolved.payload.antigravityPermissionMode, 'auto');
+    assert.equal(resolved.payload.antigravityThoughtLevel, 'high');
+
+    const tools = require(path.join(root, 'dist-electron/electron/libs/main-bot/tools.js')).createMainBotTools();
+    const startTask = tools.find((tool) => tool.name === 'start_task');
+    const answer = await startTask.execute({
+      title: 'Fix the tests',
+      goal: 'Green tests',
+      prompt: 'Run the tests and fix what fails.',
+      project: 'project',
+      agent: 'Antigravity',
+    });
+    assert.notEqual(answer.isError, true, `Ask Aegis start_task with Antigravity succeeds: ${answer.content}`);
+    await until(() => prompts().some((p) => p.includes('Run the tests and fix what fails.')), 'Ask Aegis task reached agy');
+    const botTask = antigravityTasks().find((row) => row.title === 'Fix the tests');
+    assert.ok(botTask, 'Ask Aegis created an Antigravity task');
+    await idle(botTask.id);
+  }
+
+  // Run Workflow: Antigravity is declared for implementer/reviewer/advisor roles.
+  {
+    const wf = require(path.join(root, 'dist-electron/electron/libs/workflow/member-configs.js'));
+    const decl = wf.declarationFor('antigravity');
+    assert.ok(decl, 'antigravity is declared for workflows');
+    assert.deepEqual(wf.rolesFor(decl), ['implementer', 'reviewer', 'advisor']);
+    assert.deepEqual(wf.memberSessionPayload(decl, 'reviewer', { antigravity: 'auto' }).payload, { antigravityPermissionMode: 'plan' });
+    assert.deepEqual(wf.memberSessionPayload(decl, 'implementer', { antigravity: 'auto' }).payload, { antigravityPermissionMode: 'auto' });
+    assert.deepEqual(wf.memberEffortPayload(decl, 'high'), { antigravityThoughtLevel: 'high' });
+    const configs = wf.buildMemberConfigs(['antigravity'], 'antigravity', {
+      antigravity: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }],
+    });
+    const member = configs.find((c) => c.name === 'antigravity');
+    assert.ok(member && member.supportsEffort && member.models.includes('gemini-4-neon'));
+  }
   const before = { prompts: prompts().length };
 
   // ── 3. The composer still works afterwards. ──

@@ -53,6 +53,7 @@ export const WORKFLOW_PROVIDER_LABEL: Record<string, string> = {
   devin: 'Devin',
   mimo: 'MiMo Code',
   minimax: 'MiniMax Code',
+  antigravity: 'Antigravity',
 };
 
 export const NEEDS_INPUT_TITLE: Record<string, string> = {

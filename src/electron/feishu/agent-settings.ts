@@ -18,7 +18,7 @@ import {
 } from "../../ui/utils/permission-modes";
 import type { ScopePrefs } from "./store";
 
-export const PROVIDERS: AgentProvider[] = ["claude", "codex", "bubble", "devin", "mimo", "minimax", "kimi", "grok", "deepseek", "opencode", "qoder", "pi"];
+export const PROVIDERS: AgentProvider[] = ["claude", "codex", "bubble", "devin", "mimo", "minimax", "antigravity", "kimi", "grok", "deepseek", "opencode", "qoder", "pi"];
 export const PROVIDER_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
@@ -26,6 +26,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   devin: "Devin",
   mimo: "MiMo",
   minimax: "MiniMax Code",
+  antigravity: "Antigravity",
   kimi: "Kimi",
   grok: "Grok",
   deepseek: "DeepSeek",
@@ -33,6 +34,13 @@ export const PROVIDER_LABELS: Record<string, string> = {
   qoder: "Qoder",
   pi: "Pi",
 };
+
+const ANTIGRAVITY_PERMISSION_MODE_OPTIONS: ReadonlyArray<PermissionModeOption<string>> = [
+  { mode: "default", label: "Default", description: "Ask before edits and commands." },
+  { mode: "accept-edits", label: "Accept edits", description: "Approve file edits in the workspace without asking." },
+  { mode: "auto", label: "Auto", description: "Approve edits and safe commands; ask before irreversible actions." },
+  { mode: "plan", label: "Plan", description: "Plan carefully before executing a task." },
+];
 
 /** Permission menus per provider, the same lists the desktop composer shows. */
 export const PERMISSION_OPTIONS: Record<string, ReadonlyArray<PermissionModeOption<string>>> = {
@@ -42,6 +50,7 @@ export const PERMISSION_OPTIONS: Record<string, ReadonlyArray<PermissionModeOpti
   devin: DEVIN_PERMISSION_MODE_OPTIONS,
   mimo: MIMO_PERMISSION_MODE_OPTIONS,
   minimax: MINIMAX_PERMISSION_MODE_OPTIONS,
+  antigravity: ANTIGRAVITY_PERMISSION_MODE_OPTIONS,
   kimi: KIMI_PERMISSION_MODE_OPTIONS,
   grok: KIMI_PERMISSION_MODE_OPTIONS,
   deepseek: DEEPSEEK_PERMISSION_MODE_OPTIONS,
@@ -124,6 +133,10 @@ export function resolveAgent(prefs: ScopePrefs, desktop: Record<string, string>)
     case "minimax":
       payload.minimaxPermissionMode = (permissionMode ?? "default") as SessionStartPayload["minimaxPermissionMode"];
       payload.minimaxThinkingEffort = perModel(desktop["cowork.preferredMinimaxThinkingEfforts"], model);
+      break;
+    case "antigravity":
+      payload.antigravityPermissionMode = (permissionMode ?? "default") as SessionStartPayload["antigravityPermissionMode"];
+      payload.antigravityThoughtLevel = perModel(desktop["cowork.preferredAntigravityThoughtLevels"], model);
       break;
     case "kimi":
       payload.kimiPermissionMode = (permissionMode ?? "default") as SessionStartPayload["kimiPermissionMode"];

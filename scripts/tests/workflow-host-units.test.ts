@@ -657,9 +657,10 @@ test('every provider with an effort setting names its payload field; the chat se
   assert.deepEqual(fields, {
     claude: 'claudeReasoningEffort', codex: 'codexReasoningEffort', kimi: 'kimiThinking', opencode: null,
     grok: 'grokReasoningEffort', devin: 'devinThoughtLevel', mimo: 'mimoReasoningEffort', minimax: 'minimaxThinkingEffort',
-    qoder: null, bubble: 'bubbleThinkingLevel', deepseek: 'deepseekReasoningEffort', pi: null,
+    antigravity: 'antigravityThoughtLevel', qoder: null, bubble: 'bubbleThinkingLevel', deepseek: 'deepseekReasoningEffort', pi: null,
   });
   assert.deepEqual(memberEffortPayload(declarationFor('devin')!, 'high'), { devinThoughtLevel: 'high' });
+  assert.deepEqual(memberEffortPayload(declarationFor('antigravity')!, 'high'), { antigravityThoughtLevel: 'high' });
   assert.deepEqual(memberEffortPayload(declarationFor('devin')!, null), {});
   assert.deepEqual(memberEffortPayload(declarationFor('opencode')!, 'high'), {});
   // Bubble has no "on" level: a switch that is on is sent as "medium".

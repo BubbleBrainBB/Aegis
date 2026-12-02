@@ -378,6 +378,7 @@ function withoutPlanMode(payload: Partial<SessionStartPayload>): Partial<Session
     ...(payload.claudeExecutionMode ? { claudeExecutionMode: 'execute' as const } : {}),
     ...(payload.codexExecutionMode ? { codexExecutionMode: 'execute' as const } : {}),
     ...(payload.bubblePermissionMode === 'plan' ? { bubblePermissionMode: payload.bubblePlanExitMode ?? ('default' as const) } : {}),
+    ...(payload.antigravityPermissionMode === 'plan' ? { antigravityPermissionMode: 'default' as const } : {}),
   };
 }
 

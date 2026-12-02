@@ -128,6 +128,18 @@ export const PROVIDER_WORKFLOW_DECLARATIONS: ProviderWorkflowDeclaration[] = [
     verified: false,
   },
   {
+    provider: 'antigravity',
+    label: 'Antigravity',
+    // Antigravity's plan mode is read-only; write tools ask and are refused by the workflow host.
+    readOnly: 'permissionGatedWrites',
+    readOnlyPayload: { antigravityPermissionMode: 'plan' },
+    permissionField: 'antigravityPermissionMode',
+    effortField: 'antigravityThoughtLevel',
+    structuredOutput: 'json-tail',
+    resumeTurns: true,
+    verified: false,
+  },
+  {
     provider: 'qoder',
     label: 'Qoder',
     readOnly: 'permissionGatedWrites',
