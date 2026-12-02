@@ -1,11 +1,23 @@
+import { whenStartupSettled } from './startup-gate';
 import { app } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import type { BubbleModelConfig, BubbleProvidersConfig } from '../../shared/types';
+import { homedir } from 'os';
+import {
+  appVersion,
+  credentialEnvNames,
+  installedPackageVersion,
+  modelListFingerprint,
+  readCachedModelList,
+  writeCachedModelList,
+} from './model-list-cache';
 import {
   getBubbleSdk,
+  isBubbleSdkRequested,
   loadBubbleProviderCatalog,
   reloadBubbleSdkConfig,
+  resolveBubbleHome,
   type BubbleModelInfo,
   type BubbleProviderProfile,
   type BubbleSdkInstance,
@@ -113,7 +125,48 @@ async function getBubbleDiscoveryContext(): Promise<BubbleDiscoveryContext> {
   };
 }
 
+// Everything the list below is assembled from: Bubble's config, models and
+// auth files (the SDK's home, including its BUBBLE_DEV variant), the models the
+// last live discovery found, and the SDK version (built-in catalog). See
+// model-list-cache.ts.
+function bubbleModelListFingerprint(): string {
+  const homes = [...new Set([resolveBubbleHome(), join(homedir(), '.bubble-dev')])];
+  return modelListFingerprint({
+    files: homes.flatMap((home) => ['config.json', 'models.json', 'auth.json'].map((name) => join(home, name))),
+    envNames: credentialEnvNames(),
+    extra: [
+      process.env.BUBBLE_HOME ?? '',
+      process.env.BUBBLE_DEV ?? '',
+      appVersion(),
+      installedPackageVersion('@bubblebrain-ai/bubble'),
+      // The discovered models themselves: the file is also rewritten just to
+      // record that a discovery ran (checkedAt), which changes nothing here.
+      JSON.stringify(readBubbleModelDiskCache(bubbleModelDiskCachePath())),
+    ],
+  });
+}
+
 export async function getBubbleModelConfig(): Promise<BubbleModelConfig> {
+  // The discovery context imports the SDK (~150 ms of main-thread module
+  // loading plus its startup). While nothing it reads has changed, the last
+  // list answers; when it has to load, it waits at launch until the window has
+  // loaded (see startup-gate.ts). With the SDK already in use, reading it
+  // fresh is cheap.
+  const fingerprint = bubbleModelListFingerprint();
+  if (!isBubbleSdkRequested()) {
+    const cached = readCachedModelList<BubbleModelConfig>('bubble', fingerprint);
+    if (cached) return cached;
+    await whenStartupSettled();
+  }
+  const config = await readBubbleModelConfig();
+  // Fingerprinted again after reading, in case the SDK rewrote one of its
+  // files (a refreshed OAuth token in auth.json, say).
+  if (config) writeCachedModelList('bubble', bubbleModelListFingerprint(), config);
+  return config ?? EMPTY_BUBBLE_MODEL_CONFIG;
+}
+
+/** The model list from the SDK's local catalog plus the last discovery; null when the SDK could not load. */
+async function readBubbleModelConfig(): Promise<BubbleModelConfig | null> {
   let defaultModel: string | null = null;
   const modelsByName = new Map<string, BubbleAvailableModel>();
   try {
@@ -142,7 +195,7 @@ export async function getBubbleModelConfig(): Promise<BubbleModelConfig> {
     }
   } catch (error) {
     console.warn('[bubble-settings] Failed to load Bubble model config:', error);
-    return EMPTY_BUBBLE_MODEL_CONFIG;
+    return null;
   }
 
   // Surface the configured default even if discovery didn't include it, so the
@@ -181,6 +234,11 @@ let bubbleCatalogRefreshInflight: Promise<boolean> | null = null;
  */
 export function refreshBubbleModelCatalog(): Promise<boolean> {
   if (!bubbleCatalogRefreshInflight) {
+    // Discovery imports the SDK and calls every configured provider. Run it
+    // when the SDK is in use anyway or the last discovery is old; otherwise
+    // the composer opening at launch would load the SDK the model-list cache
+    // just avoided.
+    if (!isBubbleSdkRequested() && !bubbleModelCatalogIsStale()) return Promise.resolve(false);
     bubbleCatalogRefreshInflight = runBubbleModelCatalogRefresh()
       .catch((error) => {
         console.warn('[bubble-settings] Background Bubble model discovery failed:', error);
@@ -193,7 +251,41 @@ export function refreshBubbleModelCatalog(): Promise<boolean> {
   return bubbleCatalogRefreshInflight;
 }
 
+const BUBBLE_CATALOG_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+interface BubbleCatalogFile {
+  updatedAt?: number;
+  /** When a discovery last finished, whether or not it found anything new. */
+  checkedAt?: number;
+  providers?: Record<string, BubbleModelInfo[]>;
+}
+
+function readBubbleCatalogFile(cachePath: string | null): BubbleCatalogFile {
+  if (!cachePath || !existsSync(cachePath)) return {};
+  try {
+    return JSON.parse(readFileSync(cachePath, 'utf-8')) as BubbleCatalogFile;
+  } catch {
+    return {};
+  }
+}
+
+function bubbleModelCatalogIsStale(): boolean {
+  const { updatedAt, checkedAt } = readBubbleCatalogFile(bubbleModelDiskCachePath());
+  const last = Math.max(updatedAt ?? 0, checkedAt ?? 0);
+  return Date.now() - last > BUBBLE_CATALOG_MAX_AGE_MS;
+}
+
+function writeBubbleCatalogFile(cachePath: string, file: BubbleCatalogFile): void {
+  try {
+    writeFileSync(cachePath, JSON.stringify(file));
+  } catch (error) {
+    console.warn('[bubble-settings] Failed to persist Bubble model catalog cache:', error);
+  }
+}
+
 async function runBubbleModelCatalogRefresh(): Promise<boolean> {
+  // In the background: at launch, after the window has loaded.
+  await whenStartupSettled();
   const context = await getBubbleDiscoveryContext();
   // Parallel: several providers take ~5s to time out when their endpoint is
   // unreachable, and a sequential loop over ~16 providers took ~26s.
@@ -204,7 +296,18 @@ async function runBubbleModelCatalogRefresh(): Promise<boolean> {
         return null;
       }
       try {
-        const models = (await context.sdk.registry.listModels(profile)) || [];
+        const registry = context.sdk.registry;
+        if (typeof registry.discoverModels === 'function') {
+          // listModels hides a failed request behind the local fallback list;
+          // a provider that could not be reached keeps its last-known models.
+          const result = await registry.discoverModels(profile);
+          if (result?.error) {
+            console.warn(`[bubble-settings] Bubble model discovery failed for "${providerId}":`, result.error);
+            return null;
+          }
+          return { providerId, models: result?.models || [] };
+        }
+        const models = (await registry.listModels(profile)) || [];
         return { providerId, models };
       } catch (error) {
         console.warn(`[bubble-settings] Failed to list Bubble models for "${providerId}":`, error);
@@ -229,20 +332,20 @@ async function runBubbleModelCatalogRefresh(): Promise<boolean> {
       refreshedCount += 1;
     }
   }
-  if (refreshedCount === 0) {
-    return false; // total discovery failure — keep the previous cache intact
-  }
-  if (JSON.stringify(previous) === JSON.stringify(merged)) {
+  const cachePath = bubbleModelDiskCachePath();
+  const stored = readBubbleCatalogFile(cachePath);
+  const now = Date.now();
+  if (discovered.length > 0 && discovered.every((entry) => entry === null)) {
+    // Every provider failed (offline, say): keep the previous models and leave
+    // the check unrecorded, so the next launch tries again.
     return false;
   }
-  const cachePath = bubbleModelDiskCachePath();
-  if (cachePath) {
-    try {
-      writeFileSync(cachePath, JSON.stringify({ updatedAt: Date.now(), providers: merged }));
-    } catch (error) {
-      console.warn('[bubble-settings] Failed to persist Bubble model catalog cache:', error);
-    }
+  if (refreshedCount === 0 || JSON.stringify(previous) === JSON.stringify(merged)) {
+    // Nothing new. Record the check so the next launch does not repeat it.
+    if (cachePath) writeBubbleCatalogFile(cachePath, { ...stored, checkedAt: now });
+    return false;
   }
+  if (cachePath) writeBubbleCatalogFile(cachePath, { updatedAt: now, checkedAt: now, providers: merged });
   return true;
 }
 

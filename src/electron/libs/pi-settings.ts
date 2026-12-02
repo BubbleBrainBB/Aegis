@@ -1,12 +1,23 @@
+import { whenStartupSettled } from './startup-gate';
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import type { PiModelConfig } from '../../shared/types';
+import { homedir } from 'os';
 import {
   loadPiSdk,
   createPiModelRuntimeAndRegistry,
+  isPiSdkRequested,
   resolvePiAgentDir,
   type PiModel,
 } from './provider/pi-sdk-loader';
+import {
+  appVersion,
+  credentialEnvNames,
+  installedPackageVersion,
+  modelListFingerprint,
+  readCachedModelList,
+  writeCachedModelList,
+} from './model-list-cache';
 
 type PiAvailableModel = PiModelConfig['availableModels'][number];
 
@@ -65,8 +76,53 @@ function formatPiModelId(model: PiModel): string | null {
   return provider ? `${provider}/${id}` : id;
 }
 
+// Everything Pi derives the available models from: its agent files, the
+// credential variables and cloud credential files its providers check, and
+// the SDK version (built-in catalog). See model-list-cache.ts.
+function piModelListFingerprint(): string {
+  const agentDir = resolvePiAgentDir();
+  const home = homedir();
+  return modelListFingerprint({
+    files: [
+      join(agentDir, 'auth.json'),
+      join(agentDir, 'models.json'),
+      join(agentDir, 'settings.json'),
+      // The pi.dev catalog overlay the Pi CLI saves; the runtime reads it offline.
+      join(agentDir, 'models-store.json'),
+      process.env.GOOGLE_APPLICATION_CREDENTIALS || join(home, '.config', 'gcloud', 'application_default_credentials.json'),
+      join(home, '.aws', 'credentials'),
+      join(home, '.aws', 'config'),
+    ],
+    envNames: credentialEnvNames(),
+    extra: [agentDir, appVersion(), installedPackageVersion('@earendil-works/pi-coding-agent'), installedPackageVersion('@earendil-works/pi-ai')],
+  });
+}
+
 export async function getPiModelConfig(): Promise<PiModelConfig> {
+  // Importing the SDK takes ~300 ms of main-thread time. While nothing it reads
+  // has changed, the last list answers; when it has to load, it waits at
+  // launch until the window has loaded (see startup-gate.ts). With the SDK
+  // already in use, reading it fresh is cheap.
+  const fingerprint = piModelListFingerprint();
+  if (!isPiSdkRequested()) {
+    const cached = readCachedModelList<PiModelConfig>('pi', fingerprint);
+    if (cached) return cached;
+    await whenStartupSettled();
+  }
+  const read = await readPiModelConfig();
+  // A list the registry reported an error for (a failed credential check, a
+  // malformed file) is shown but not kept: its inputs may not change when the
+  // cause goes away.
+  // Fingerprinted again after reading: the runtime creates models-store.json
+  // on first use, which would otherwise miss the cache on the next launch.
+  if (read?.complete) writeCachedModelList('pi', piModelListFingerprint(), read.config);
+  return read?.config ?? EMPTY_PI_MODEL_CONFIG;
+}
+
+/** The model list as the SDK reports it; null when the registry could not load. */
+async function readPiModelConfig(): Promise<{ config: PiModelConfig; complete: boolean } | null> {
   let available: PiModel[] = [];
+  let complete = true;
   try {
     const sdk = await loadPiSdk();
     // Bind to the user's real Pi agent dir (see resolvePiAgentDir) rather than any empty
@@ -74,12 +130,19 @@ export async function getPiModelConfig(): Promise<PiModelConfig> {
     const { modelRegistry } = await createPiModelRuntimeAndRegistry(sdk);
     // getAvailable() returns only models with valid credentials configured.
     const registry = modelRegistry as unknown as {
+      refresh?: (options: { allowNetwork: boolean }) => Promise<unknown>;
       getAvailable?: () => Promise<PiModel[]> | PiModel[];
+      getError?: () => string | undefined;
       models?: PiModel[];
     };
+    // The runtime is shared and answers from its last refresh; re-read the
+    // agent files first (local only, ~2 ms) so the list matches the files the
+    // cache fingerprint describes, e.g. after a Pi CLI login while Aegis runs.
+    await registry.refresh?.({ allowNetwork: false });
     if (typeof registry.getAvailable === 'function') {
       available = (await registry.getAvailable()) || [];
     }
+    complete = !registry.getError?.();
 
     // Fallback: if getAvailable() still comes back empty, derive the list from the full
     // built-in catalog filtered by the providers that actually have credentials.
@@ -93,7 +156,7 @@ export async function getPiModelConfig(): Promise<PiModelConfig> {
     }
   } catch (error) {
     console.warn('[pi-settings] Failed to load Pi model registry:', error);
-    return EMPTY_PI_MODEL_CONFIG;
+    return null;
   }
 
   const defaultModel = loadPiDefaultModel();
@@ -135,8 +198,11 @@ export async function getPiModelConfig(): Promise<PiModelConfig> {
   }));
 
   return {
-    defaultModel,
-    options: normalizedModels.filter((model) => model.enabled).map((model) => model.name),
-    availableModels: normalizedModels,
+    complete,
+    config: {
+      defaultModel,
+      options: normalizedModels.filter((model) => model.enabled).map((model) => model.name),
+      availableModels: normalizedModels,
+    },
   };
 }

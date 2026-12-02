@@ -42,6 +42,13 @@
     "!node_modules/typescript/**/*",
     "!node_modules/**/node_modules/typescript",
     "!node_modules/**/node_modules/typescript/**/*",
+    // Source maps (~48M) and type declarations nothing reads at runtime:
+    // Node only reads maps under --enable-source-maps, which Aegis never sets.
+    // electron-builder already drops *.d.ts itself. Keep *.ts: Pi's
+    // pi-codemode and pi-mcp load their src/*.ts at runtime through jiti.
+    "!node_modules/**/*.map",
+    "!node_modules/**/*.d.mts",
+    "!node_modules/**/*.d.cts",
     // Native module C/C++ sources & build trees are never needed at runtime
     // (better-sqlite3/deps alone is ~9.8 MB; node-pty/third_party+deps ~3.6 MB).
     "!node_modules/better-sqlite3/deps",

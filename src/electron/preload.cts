@@ -409,9 +409,24 @@ contextBridge.exposeInMainWorld('electron', {
     return ipcRenderer.sendSync('get-ui-resume-state-sync');
   },
 
-  saveUiResumeState: (state: UiResumeState) => {
-    return Promise.resolve(ipcRenderer.sendSync('save-ui-resume-state-sync', state));
-  },
+  // One-way while the page runs: a synchronous save made from the first
+  // render's effects blocked the window for ~600 ms while the main process was
+  // still starting up. The last state goes once more, synchronously, when the
+  // page goes away, so a window closed right after a change still reopens
+  // (from the Dock or after a reload) with it.
+  saveUiResumeState: (() => {
+    let unflushed: UiResumeState | null = null;
+    window.addEventListener('pagehide', () => {
+      if (!unflushed) return;
+      ipcRenderer.sendSync('save-ui-resume-state-sync', unflushed);
+      unflushed = null;
+    });
+    return (state: UiResumeState) => {
+      unflushed = state;
+      ipcRenderer.send('save-ui-resume-state-async', state);
+      return Promise.resolve({ ok: true });
+    };
+  })(),
 
   // Origin-independent replacement for localStorage-backed app state. The map
   // is snapshotted synchronously once per page load so reads behave exactly

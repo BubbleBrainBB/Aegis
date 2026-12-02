@@ -391,6 +391,7 @@ import { getProviderService } from './libs/provider/service';
 import { isKimiServerRuntimeConfirmed, warmKimiCapabilityProbe } from './libs/provider/kimi-adapter-facade';
 import { disposeTerminalRuntime, terminalManager } from './libs/terminal-runtime';
 import { disposeTerminalTransportServer } from './libs/terminal-transport-server';
+import { startupMark } from './libs/startup-trace';
 
 // === IPC 模块导入（从 ipc-handlers.ts 拆分） ===
 import { register as registerTerminal } from './ipc/terminal'
@@ -5464,6 +5465,7 @@ function setupTurnReports(mainWindow: BrowserWindow): void {
 export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   // 初始化数据库
   sessions.initialize();
+  startupMark('session store initialized');
   setupTurnReports(mainWindow);
   setupRemoteHosts(
     (event) => {

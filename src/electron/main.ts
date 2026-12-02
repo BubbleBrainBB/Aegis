@@ -19,6 +19,8 @@ import { registerBrowserIpc, disposeBrowserIpc, runBrowserShortcut } from './bro
 import { disposeIosSimulatorIpc } from './ios-simulator-ipc';
 import { registerDesignModeIpc } from './design-mode-ipc';
 import { applyUserDataOverride } from './libs/user-data-override';
+import { startupMark } from './libs/startup-trace';
+import { beginStartup, noteFirstWindowLoaded, whenStartupSettled } from './libs/startup-gate';
 import { browserManager } from './browserManager';
 import { setPageBackgrounds } from './browser/page-view';
 import {
@@ -37,6 +39,8 @@ import { buildUpdateDetail, createAppUpdater, releasePageUrl } from './libs/app-
 import { guardWidgetFrameNavigation, installWidgetProtocol, registerWidgetIpc, registerWidgetSchemePrivileged } from './widget-protocol';
 import { guardSandboxFrameNavigation, guardSandboxFrameRequests } from './libs/frame-navigation-guard';
 import { BROWSER_SESSION_PARTITION } from '../shared/browser-types';
+
+startupMark('main module loaded');
 
 // Generative-UI widgets load from aegis-widget:// (see widget-protocol.ts);
 // a privileged scheme has to be declared before the app is ready.
@@ -614,16 +618,6 @@ function createWindow(): void {
     }
   });
 
-  // 设置 IPC 处理器
-  setupIPCHandlers(mainWindow);
-  registerBrowserIpc(mainWindow);
-  registerDesignModeIpc(mainWindow);
-  registerWindowShellState(mainWindow);
-  registerGlassWindow(mainWindow, glassOptions);
-
-  // 后台预热 Claude 运行时状态缓存，避免首次发消息时等待 1-5 秒
-  import('./libs/claude-runtime-status.js').then((m) => m.prefetchClaudeRuntimeStatus());
-
   if (isDev()) {
     const webContents = mainWindow.webContents;
     webContents.on('preload-error', (_event, preloadPath, error) => {
@@ -663,6 +657,26 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(getUIPath());
   }
+  startupMark('main window created, ui load started');
+  mainWindow.webContents.once('did-finish-load', () => {
+    startupMark('ui did-finish-load');
+    noteFirstWindowLoaded();
+  });
+
+  // 设置 IPC 处理器
+  // After the load starts, in the same synchronous turn: the renderer process
+  // starts and parses the page while the session store opens, and no message
+  // from it is handled before every handler below is registered. The preload
+  // reads renderer state only when the page first asks for it.
+  setupIPCHandlers(mainWindow);
+  startupMark('ipc handlers set up');
+  registerBrowserIpc(mainWindow);
+  registerDesignModeIpc(mainWindow);
+  registerWindowShellState(mainWindow);
+  registerGlassWindow(mainWindow, glassOptions);
+
+  // 后台预热 Claude 运行时状态缓存，避免首次发消息时等待 1-5 秒
+  import('./libs/claude-runtime-status.js').then((m) => m.prefetchClaudeRuntimeStatus());
 
   // 保存窗口状态
   mainWindow.on('close', (event) => {
@@ -962,6 +976,8 @@ function shellEnvironmentCache(): ShellEnvironmentCache | null {
 }
 
 app.whenReady().then(() => {
+  startupMark('app ready');
+  beginStartup();
   // 修复打包后的环境变量问题（macOS/Linux GUI 应用无法继承 shell 的环境变量）。
   // 细节见 src/electron/libs/shell-environment.ts：使用 interactive + login shell 抓 env
   // （让 .zshrc / .bashrc 里 nvm、volta、fnm 等 CLI 管理器生效），失败时用基于磁盘存在性的
@@ -1001,7 +1017,9 @@ app.whenReady().then(() => {
   latestUiResumeState = loadUiResumeState();
   // Warm the Claude Agent SDK module import so the first session's first
   // message doesn't pay it (P0b of the streaming/cold-start optimization).
-  preloadClaudeAgentSdk();
+  // After the window has loaded: the import competes with the first page load
+  // for the main thread, and a session started earlier loads it itself.
+  void whenStartupSettled().then(() => preloadClaudeAgentSdk());
   setupMenu();
   appUpdater.setup();
   ipcMainHandle('check-for-updates', async () => {
@@ -1032,6 +1050,9 @@ app.whenReady().then(() => {
   ipcMainOn('save-ui-resume-state-sync', (event, state: import('../shared/types').UiResumeState) => {
     if (!sessionWindows.has(event.sender.id)) saveUiResumeState(state);
     event.returnValue = { ok: true };
+  });
+  ipcMainOn('save-ui-resume-state-async', (event, state: import('../shared/types').UiResumeState) => {
+    if (!sessionWindows.has(event.sender.id)) saveUiResumeState(state);
   });
   // Origin-independent renderer state. The preload snapshots the full map
   // synchronously at page load (mirrors how localStorage hydrates), then
