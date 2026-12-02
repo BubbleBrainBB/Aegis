@@ -54,7 +54,7 @@ import { useTaskMentions } from '../hooks/useTaskMentions';
 import { localReferenceError } from '../utils/task-mentions';
 import { DEFAULT_WORKSPACE_CHANNEL_ID } from '../../shared/types';
 import { buildCodexReferencePayload } from '../utils/codex-composer';
-import { insertProjectFileMention } from '../utils/project-file-mentions';
+import { insertProjectFileMention, type ProjectFileSuggestion } from '../utils/project-file-mentions';
 import { buildPromptWithProjectFileMentions } from '../utils/project-file-mention-context';
 import { removeSelectedSlashCommandPrompt } from '../utils/claude-slash';
 import { acquireStart, isStartLocked, markStartSent, releaseUnsentStart, useStartLease } from '../utils/start-lease';
@@ -173,6 +173,7 @@ export function NewSessionView() {
     },
   });
   const projectFileMentions = useProjectFileMentions({
+    allowAgents: !remoteTarget,
     cwd,
     prompt,
     cursorIndex,
@@ -439,7 +440,7 @@ export function NewSessionView() {
   const handleAddAttachments = () => attachmentImport.choose();
 
   const handleSelectProjectFile = useCallback(
-    async (file: { path: string; relativePath?: string }) => {
+    async (file: ProjectFileSuggestion) => {
       const mention = projectFileMentions.mention;
       if (!cwd || !mention) {
         return;
@@ -448,7 +449,7 @@ export function NewSessionView() {
       const next = insertProjectFileMention(
         prompt,
         mention,
-        file.relativePath || file.path
+        file
       );
       setPrompt(next.prompt);
       setCursorIndex(next.cursorIndex);
@@ -533,6 +534,12 @@ export function NewSessionView() {
     }
 
     if (projectFileMentions.hasMentionQuery) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        projectFileMentions.dismiss();
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         projectFileMentions.moveSelection(1);

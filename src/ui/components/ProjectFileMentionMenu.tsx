@@ -1,62 +1,40 @@
-import { Search } from './icons';
+import { useEffect, useRef } from 'react';
 import type { ProjectFileSuggestion } from '../utils/project-file-mentions';
+import { ProviderIcon } from './AgentModelPicker';
 import { FileTypeIcon } from './FileTypeIcon';
 
-export function ProjectFileMentionMenu({
-  suggestions,
-  selectedIndex,
-  loading = false,
-  onSelect,
-}: {
+export function ProjectFileMentionMenu({ suggestions, selectedIndex, loading = false, onSelect }: {
   suggestions: ProjectFileSuggestion[];
   selectedIndex: number;
   loading?: boolean;
   onSelect: (suggestion: ProjectFileSuggestion) => void;
 }) {
+  const selected = useRef<HTMLButtonElement>(null);
+  useEffect(() => { selected.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
   return (
-    <div className="mx-4 mb-3 overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.045)]">
-      <div className="px-3 pt-2.5 pb-1.5">
-        <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--text-muted)]">
-          <Search className="h-3.5 w-3.5" />
-          <span>Project Files</span>
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="px-3 pb-3 text-[11px] text-[var(--text-muted)]">
-          Loading project files...
-        </div>
-      ) : suggestions.length === 0 ? (
-        <div className="px-3 pb-3 text-[11px] text-[var(--text-muted)]">
-          No matching files in this project.
-        </div>
-      ) : (
-        <div className="max-h-72 overflow-y-auto px-1.5 pb-1.5">
-          {suggestions.map((suggestion, index) => {
-            const selected = index === selectedIndex;
-            return (
-              <button
-                key={suggestion.path}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  onSelect(suggestion);
-                }}
-                className={`flex w-full items-center gap-2 rounded-[var(--radius-lg)] px-2.5 py-1.5 text-left transition-colors ${
-                  selected ? 'bg-[var(--bg-tertiary)]' : 'hover:bg-[var(--bg-tertiary)]/80'
-                }`}
-              >
-                <FileTypeIcon name={suggestion.name} />
-
-                <div className="min-w-0 flex-1 text-[11px] leading-none">
-                  <div className="truncate font-mono font-medium text-[var(--text-primary)]">
-                    @{suggestion.relativePath}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
+    <div role="listbox" aria-label="Mention an agent or project file" className="mx-4 mb-3 max-h-72 overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-md">
+      {suggestions.map((item, index) => {
+        const agent = item.agent;
+        const active = selectedIndex === index;
+        return <div key={item.path}>
+          {(index === 0 || Boolean(agent) !== Boolean(suggestions[index - 1].agent)) && (
+            <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">{agent ? 'Agents' : 'Project Files'}</div>
+          )}
+          <button type="button" role="option" aria-selected={active} ref={active ? selected : undefined}
+            onMouseDown={event => event.preventDefault()} onClick={() => onSelect(item)}
+            className={'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] hover:bg-[var(--bg-tertiary)] ' + (active ? 'bg-[var(--bg-tertiary)]' : '')}>
+            <span className="inline-flex size-4 shrink-0 items-center justify-center [&>svg]:size-4">
+              {agent ? <ProviderIcon provider={agent.provider} /> : <FileTypeIcon name={item.name} />}
+            </span>
+            <span className="min-w-0 flex-1 truncate">@{item.relativePath}</span>
+            {agent && <span className="text-[11px] text-[var(--text-muted)]">{agent.summary}</span>}
+          </button>
+        </div>;
+      })}
+      {!suggestions.length && <div className="p-2 text-[12px] text-[var(--text-muted)]">
+        <div className="mb-1 font-medium">Project Files</div>
+        {loading ? 'Loading project files…' : 'No matching agents or files.'}
+      </div>}
     </div>
   );
 }

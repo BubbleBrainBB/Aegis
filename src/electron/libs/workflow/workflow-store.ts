@@ -14,6 +14,7 @@ function db(): Database.Database {
   const database = getDatabase();
   if (!initialized) {
     database.exec(`
+      CREATE TABLE IF NOT EXISTS workflow_project_planners (project TEXT PRIMARY KEY, planner_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workflow_runs (
         id TEXT PRIMARY KEY,
         client_request_id TEXT UNIQUE,
@@ -222,6 +223,15 @@ function toRun(row: Record<string, unknown>): RunRow {
   };
 }
 
+export function projectPlanner(root: string): WorkflowPlanner | undefined {
+  const row = db().prepare('SELECT planner_json FROM workflow_project_planners WHERE project = ?').get(root) as { planner_json: string } | undefined;
+  return row ? JSON.parse(row.planner_json) : undefined;
+}
+
+export function saveProjectPlanner(root: string, planner: WorkflowPlanner): void {
+  db().prepare('INSERT OR REPLACE INTO workflow_project_planners(project, planner_json) VALUES (?, ?)').run(root, JSON.stringify(planner));
+}
+
 export function findRunByRequestId(clientRequestId: string): RunRow | null {
   const row = db().prepare('SELECT * FROM workflow_runs WHERE client_request_id = ?').get(clientRequestId);
   return row ? toRun(row as Record<string, unknown>) : null;
@@ -297,6 +307,7 @@ export function listRunsWaitingOnUser(): RunRow[] {
 }
 
 type RunPatch = Partial<{
+  goal: string;
   title: string;
   cwd: string;
   location: WorkflowLocation;
@@ -316,6 +327,7 @@ type RunPatch = Partial<{
 }>;
 
 const COLUMN: Record<keyof RunPatch, [string, (v: never) => unknown]> = {
+  goal: ['goal', (v) => v],
   title: ['title', (v) => v],
   cwd: ['cwd', (v) => v],
   location: ['location', (v) => v],

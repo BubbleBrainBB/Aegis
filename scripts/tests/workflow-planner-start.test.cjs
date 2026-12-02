@@ -60,6 +60,8 @@ test('chat planning pauses on failure and retries only the chosen planner', { ti
   assert.equal(started.ok, true);
   const first = await paused.promise;
   assert.equal(first.id, started.run.id);
+  const replay = await service.startFromChat({ ...input, availableAgents: [], planner: undefined });
+  assert.equal(replay.run.id, started.run.id, 'a repeated delivery keeps its run when availability or preferences change');
   assert.equal(first.needsInput.reason, 'planning-paused');
   assert.match(first.needsInput.detail, /codex · codex-model · high/);
   assert.match(first.needsInput.detail, /Could not start Codex/);

@@ -1,12 +1,13 @@
 // In-chat entry (plan §8): a chat session hands a request that involves other
 // agents to the workflow engine through the `start_workflow` app tool. The
-// session only submits the request; the Planner turns it into a declarative
-// workflow and the engine runs it. The call returns at once and the outcome
+// session submits assigned roles or requests a planner proposal. The engine
+// validates and executes either workflow. The call returns at once and the outcome
 // comes back to the session as a follow-up turn.
 
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { z } from 'zod';
+import { assignmentSchema } from './chat-assignment';
 import { isStartWorkflowToolName } from '../../../shared/workflow';
 import { findPendingToolUse } from '../tool-caller-attribution';
 import type { StreamMessage } from '../../types';
@@ -16,10 +17,14 @@ export const START_WORKFLOW_DESCRIPTION = [
   'Hand a request that involves other coding agents to the Aegis workflow engine, for example',
   '"have DeepSeek review your changes" or "let Codex implement this and Claude review it".',
   'The app plans the workflow, runs the other agents and shows their progress in this conversation.',
-  'Use the planning agent, exact model and reasoning effort the user chose. If any choice is missing or ambiguous,',
-  'ask the user for the missing choices in chat and wait for their reply before calling. Never guess or substitute a default.',
-  'A reviewer or implementer can be a different agent from the planner. If the selection is unavailable,',
-  'tell the user why and wait for their decision before retrying.',
+  'Interpret @provider and ordinary agent names identically. A mention, comparison or question about agents alone is not a delegation.',
+  'For explicit assignments use assignment and omit planner. A read-only review has no writer. For review then fixes by you, use review-fix with writer current.',
+  'For named implementation followed by review use implement-review; parallel named reviewers go in members. Use investigation for read-only research.',
+  'Only include roles and actions the user requested. When roles are ambiguous ask who should implement or review, then wait. Do not substitute unavailable members.',
+  'If a planner is explicitly requested, or the request includes extra checks, conditions or steps outside an assignment, use a proposal. Never drop them.',
+  'For an open-ended team goal omit assignment. When asked to propose the division of work first, call this tool to create the proposal card. Members only start after confirmation.',
+  'Only pass planner when the user specifies its agent, exact model and effort. An explicit choice overrides the project preference for this run.',
+  'Set rememberPlanner only when asked to save the choice for this project. If there is no saved planner ask for these settings once.',
   'If the workflow needs fixes from you, they arrive as follow-up messages; do them and reply as asked.',
   'The call returns immediately. The result arrives as a follow-up message when the workflow ends,',
   'so end your turn after a successful call: do not wait, poll, or do the other agents\' work yourself.',
@@ -34,11 +39,13 @@ const START_WORKFLOW_CWD_DESCRIPTION =
 const plannerField = (description: string) => z.string().min(1).regex(/\S/).describe(description);
 
 export const startWorkflowSchema = {
+  assignment: assignmentSchema.optional(),
+  rememberPlanner: z.boolean().optional(),
   planner: z.object({
     agent: plannerField('Provider ID of the agent the user chose to plan this workflow.'),
     model: plannerField('Exact model ID or model name the user chose for the planner.'),
     reasoningEffort: plannerField('Reasoning effort the user chose for this planning model.'),
-  }),
+  }).optional(),
   request: z
     .string()
     .min(1)
@@ -72,7 +79,7 @@ export async function startWorkflowTool(callerSessionId: string | null, args: St
     const parsed = workflowInput.safeParse(args);
     if (!parsed.success) {
       const fields = parsed.error.issues.map(issue => issue.path.join('.')).join(', ');
-      return { content: [{ type: 'text', text: `Invalid workflow input (${fields}). Ask the user for the missing or ambiguous choices of planning agent, model and reasoning effort before retrying.` }], isError: true };
+      return { content: [{ type: 'text', text: `Invalid workflow input (${fields}). Correct the indicated fields before retrying.` }], isError: true };
     }
     const result = await entry({ ...parsed.data, callerSessionId });
     return result.ok

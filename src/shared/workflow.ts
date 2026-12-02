@@ -175,6 +175,7 @@ export type WorkflowRunView = {
   error: string | null;
   finalVersion: string | null;
   plannerSessionId: string | null;
+  planner?: WorkflowPlanner;
   isolated: { worktreePath: string; branch: string; implementerSessionId: string | null } | null;
   /** Instance keys of skipped steps and other transient UI state. */
   includesUserChanges: boolean;
@@ -219,6 +220,7 @@ export type WorkflowTemplateRequest = {
 };
 
 export type WorkflowAction =
+  | { type: 'revise'; runId: string; expectedRevision: number; feedback: string }
   | { type: 'confirm'; runId: string; expectedRevision: number; location?: WorkflowLocation }
   | { type: 'answer'; runId: string; expectedRevision: number; optionId?: string; text?: string }
   | { type: 'pause'; runId: string; expectedRevision: number }
