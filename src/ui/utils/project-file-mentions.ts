@@ -1,5 +1,5 @@
 import { mentionProvider } from './agent-mentions';
-import type { AgentReadinessEntry } from '../hooks/useAgentReadiness';
+import type { AgentReadinessEntry } from './agent-readiness-types';
 import type { ProjectTreeNode } from '../types';
 
 export interface ProjectFileSuggestion {

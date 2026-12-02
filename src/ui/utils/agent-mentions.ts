@@ -1,4 +1,4 @@
-import { PROVIDERS } from './provider';
+import { PROVIDERS } from './provider-catalog';
 import type { AgentProvider } from '../types';
 
 // Menu choices and manually typed mentions share a canonical provider ID.
