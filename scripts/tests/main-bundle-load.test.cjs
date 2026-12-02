@@ -36,7 +36,9 @@ for (const output of Object.values(meta.outputs)) {
   for (const entry of output.imports ?? []) if (entry.external) externals.add(entry.path);
 }
 const unexpected = [...externals].filter((name) => {
-  if (builtins.has(name) || RELATIVE_EXTERNALS.has(name)) return false;
+  // Any `node:` specifier is a built-in. Prefix-only ones such as node:sqlite
+  // are missing from builtinModules on Node 22 (CI), present on Node 24.
+  if (name.startsWith('node:') || builtins.has(name) || RELATIVE_EXTERNALS.has(name)) return false;
   const pkg = name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0];
   return !allowed.has(pkg);
 });
