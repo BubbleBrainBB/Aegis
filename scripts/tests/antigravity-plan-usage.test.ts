@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   getAntigravityPlanUsage,
@@ -69,6 +71,27 @@ assert.equal(parsed.groups[0].buckets[0].resetsAt, Date.parse('2026-12-08T06:19:
 assert.equal(parsed.groups[1].buckets[0].remainingPercent, 100);
 assert.equal(parsed.groups[1].buckets[0].resetsAt, null, 'epoch 0 reset_time becomes null');
 
+// Defensive clamping for floating-point noise around [0, 1] fractions.
+const clampedParsed = parseAntigravityUsageOutput(JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          buckets: [
+            { id: 'over-one', window: 'weekly', remaining_fraction: 1.000001 },
+            { id: 'below-zero', window: '5h', remaining_fraction: -0.05 },
+          ],
+        },
+      ],
+    },
+  },
+}));
+assert.equal(clampedParsed.groups[0].buckets[0].remainingPercent, 100, 'fraction > 1 clamps to 100% rather than ~1%');
+assert.equal(clampedParsed.groups[0].buckets[1].remainingPercent, 0, 'negative fraction clamps to 0%');
+
 assert.throws(() => parseAntigravityUsageOutput('not json'), /invalid JSON/);
 assert.throws(
   () => parseAntigravityUsageOutput(JSON.stringify({ status: 'ERROR', response: 'Not signed in' })),
@@ -134,6 +157,46 @@ async function main() {
     assert.equal(noCreditsReport.quotasAvailable, true);
     assert.equal(noCreditsReport.groups.length, 2);
     assert.equal(noCreditsReport.remainingCredits, null);
+
+    // Invalidating while a probe is in flight starts a fresh request and prevents
+    // the stale completion from overwriting the fresh cached report.
+    delete process.env.FAKE_AGY_CREDITS_FAIL;
+    invalidateAntigravityPlanUsageCache();
+    const gateDir = mkdtempSync(path.join(tmpdir(), 'aegis-agy-usage-gate-'));
+    try {
+      const readyFile = path.join(gateDir, 'ready');
+      const gateFile = path.join(gateDir, 'go');
+      process.env.FAKE_AGY_CREDITS = '10';
+      process.env.FAKE_AGY_USAGE_READY = readyFile;
+      process.env.FAKE_AGY_USAGE_GATE = gateFile;
+
+      const stalePromise = getAntigravityPlanUsage(true);
+      const deadline = Date.now() + 5000;
+      while (!existsSync(readyFile)) {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for gated fake agy probe');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      delete process.env.FAKE_AGY_USAGE_READY;
+      delete process.env.FAKE_AGY_USAGE_GATE;
+      process.env.FAKE_AGY_CREDITS = '99';
+      invalidateAntigravityPlanUsageCache();
+
+      const freshReport = await getAntigravityPlanUsage(true);
+      assert.equal(freshReport.remainingCredits, 99, 'post-invalidation caller must not join stale inflight');
+
+      writeFileSync(gateFile, 'go');
+      const staleReport = await stalePromise;
+      assert.equal(staleReport.remainingCredits, 10);
+
+      const cachedAfterStale = await getAntigravityPlanUsage(false);
+      assert.equal(cachedAfterStale.remainingCredits, 99, 'stale completion must not overwrite fresh cache');
+      assert.equal(cachedAfterStale.fetchedAt, freshReport.fetchedAt);
+    } finally {
+      delete process.env.FAKE_AGY_USAGE_READY;
+      delete process.env.FAKE_AGY_USAGE_GATE;
+      rmSync(gateDir, { recursive: true, force: true });
+    }
   } finally {
     invalidateAntigravityPlanUsageCache();
     if (prevPath === undefined) delete process.env.ANTIGRAVITY_CLI_PATH; else process.env.ANTIGRAVITY_CLI_PATH = prevPath;

@@ -79,7 +79,7 @@ function execFileText(command: string, args: string[], timeout = EXEC_TIMEOUT_MS
     execFile(
       command,
       args,
-      { timeout, env: buildAntigravityEnv(command), maxBuffer: 8 * 1024 * 1024 },
+      { timeout, env: buildAntigravityEnv(command), maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
           reject(Object.assign(error, { output: `${stdout || ''}${stderr || ''}` }));
@@ -434,7 +434,7 @@ export class AntigravityProbeSession {
       if (!binary) throw new Error('Antigravity CLI (agy) was not found.');
       const cwd = path.join(tmpdir(), 'aegis-antigravity-probe');
       mkdirSync(cwd, { recursive: true });
-      const proc = spawn(binary, ['acp'], { cwd, env: buildAntigravityEnv(binary), stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(binary, ['acp'], { cwd, env: buildAntigravityEnv(binary), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       this.proc = proc;
       proc.stderr.resume();
       proc.stdin.on('error', () => undefined);

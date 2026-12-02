@@ -13,10 +13,13 @@ const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 
 let cached: AntigravityPlanUsageReport | null = null;
 let inflight: Promise<AntigravityPlanUsageReport> | null = null;
+let generation = 0;
 
 /** Forget any cached quota report (e.g. after changing the agy path or signing in). */
 export function invalidateAntigravityPlanUsageCache(): void {
+  generation += 1;
   cached = null;
+  inflight = null;
 }
 
 /**
@@ -35,21 +38,27 @@ export function getAntigravityPlanUsage(force = false): Promise<AntigravityPlanU
     return Promise.resolve(cached);
   }
   if (!inflight) {
-    inflight = fetchPlanUsage()
+    const requestGeneration = generation;
+    const pending = fetchPlanUsage()
       .then((report) => {
-        cached = report;
+        if (requestGeneration === generation) {
+          cached = report;
+        }
         return report;
       })
       .catch((error) => {
-        if (cached) {
+        if (requestGeneration === generation && cached) {
           console.warn('[antigravity-plan-usage] probe failed, serving cached report:', error);
           return cached;
         }
         throw error;
       })
       .finally(() => {
-        inflight = null;
+        if (inflight === pending) {
+          inflight = null;
+        }
       });
+    inflight = pending;
   }
   return inflight;
 }
@@ -71,6 +80,7 @@ function runAgyPrintCommand(binary: string, slashCommand: '/usage' | '/credits')
         env: buildAntigravityEnv(binary),
         timeout: USAGE_TIMEOUT_MS,
         maxBuffer: MAX_BUFFER_BYTES,
+        windowsHide: true,
       },
       (error, stdout, stderr) => {
         const exitCode = error && typeof (error as { code?: unknown }).code === 'number'
@@ -228,7 +238,7 @@ function parseBucket(value: unknown): AntigravityQuotaBucket | null {
   const id = asString(record.id) ?? window ?? asString(record.name) ?? 'quota';
   const name = asString(record.name) ?? (window === '5h' ? '5-hour' : window === 'weekly' ? 'Weekly' : id);
   // agy reports remaining_fraction in [0, 1]; clamp defensively.
-  const remainingPercent = Math.max(0, Math.min(100, fraction <= 1 ? fraction * 100 : fraction));
+  const remainingPercent = Math.max(0, Math.min(100, fraction * 100));
   return {
     id,
     name,

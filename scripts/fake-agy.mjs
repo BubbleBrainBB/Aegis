@@ -47,7 +47,7 @@
  *                           that name is there, so a test decides the order
  *                           of events instead of racing a timer
  */
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const LOG = process.env.FAKE_AGY_LOG;
@@ -72,6 +72,15 @@ if (printFlagIndex >= 0) {
   const promptArg = args[printFlagIndex + 1];
   log({ print: { args, prompt: promptArg } });
   if (promptArg === '/usage' || promptArg === '/quota') {
+    const usageGate = process.env.FAKE_AGY_USAGE_GATE;
+    if (usageGate) {
+      if (process.env.FAKE_AGY_USAGE_READY) {
+        writeFileSync(process.env.FAKE_AGY_USAGE_READY, String(process.pid));
+      }
+      while (!existsSync(usageGate)) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
     if (process.env.FAKE_AGY_USAGE_API_KEY === '1') {
       console.error('GEMINI_API_KEY has no account quota to show; view usage in AI Studio.');
       process.exit(2);

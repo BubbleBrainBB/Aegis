@@ -859,6 +859,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       cwd,
       env: buildAntigravityEnv(binary),
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     const stderrTail: string[] = [];
     proc.stderr.setEncoding('utf8');
