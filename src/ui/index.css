@@ -607,8 +607,8 @@ body {
   -webkit-backdrop-filter: var(--utility-pane-backdrop);
 }
 
-/* The hairline under a column's title-bar row. */
-.aegis-titlebar-row {
+/* Task conversations share an uninterrupted surface with their title bar. */
+.aegis-titlebar-row:not(:has([data-session-tasks-crumb])) {
   box-shadow: inset 0 -1px 0 var(--panel-soft-divider);
 }
 
@@ -740,6 +740,10 @@ html:is([data-window-material='glass'], [data-window-material='field']) .aegis-m
 html:is([data-window-material='glass'], [data-window-material='field']) .aegis-sheet {
   border: 1px solid var(--panel-soft-divider);
   border-radius: 12px;
+}
+
+html:is([data-window-material='glass'], [data-window-material='field']) .aegis-titlebar-row:has([data-session-tasks-crumb]) + .aegis-sheet {
+  border-top-color: transparent;
 }
 
 html:is([data-window-material='glass'], [data-window-material='field']) .aegis-sheet--join-left {

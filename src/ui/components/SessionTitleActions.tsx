@@ -7,33 +7,30 @@ import { formatTaskNumber } from '../utils/task-mentions';
 import type { SessionView } from '../types';
 import { Loader2, Monitor } from './icons';
 import { SessionActionsMenu } from './SessionActionsMenu';
+import { getSessionProjectPath } from './SessionHoverCard';
 import { SessionTitleEditor } from './SessionTitleEditor';
 
-/**
- * The list a task sits in, one click back: the project page it was opened from,
- * else My Tasks. A project page left over from earlier that doesn't hold this
- * task isn't where it came from.
- */
+/** Show the task's project. Return to the matching list filter, or to all tasks. */
 function TasksCrumb({ session }: { session: SessionView }) {
   const viewProject = useSidebarViewStore((state) => state.project);
-  const taskProject = session.isChat ? null : session.projectCwd?.trim() || session.cwd?.trim() || null;
-  const project = viewProject && viewProject === taskProject ? viewProject : null;
-  const label = project ? getProjectLabel(project) : 'My Tasks';
+  const taskProject = session.isChat ? null : getSessionProjectPath(session);
+  const label = taskProject ? getProjectLabel(taskProject) : 'My Tasks';
+  const returnProject = viewProject === taskProject ? viewProject : null;
   return (
     <>
       <button
         type="button"
         className="no-drag min-w-0 max-w-[40%] flex-shrink-0 truncate text-[length:inherit] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-        title={`Back to ${label}`}
+        title={`Back to ${returnProject ? label : 'My Tasks'}`}
         onClick={() => {
-          useSidebarViewStore.getState().setOption('project', project);
+          useSidebarViewStore.getState().setOption('project', returnProject);
           useAppStore.getState().setActiveWorkspace('tasks');
         }}
         data-session-tasks-crumb
       >
         {label}
       </button>
-      <span className="flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true">›</span>
+      <span className="flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true">/</span>
     </>
   );
 }
