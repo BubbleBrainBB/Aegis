@@ -1,16 +1,20 @@
 import { questionAnswerValues, resolveQuestionAnswer } from '../../../shared/question-answers';
-import { getCodexMcpServers } from '../codex-mcp-settings';
+import { getCodexMcpServers, userCodexConfigPath } from '../codex-mcp-settings';
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
 import { materializeGoalObjective, readGoalObjective } from '../codex-goal-objective';
 import { normalizeCodexReasoningEffort } from '../../../shared/codex-reasoning';
 import { validateGoalAction, type GoalAction, type ThreadGoal } from '../../../shared/session-goal';
 import { getSessionProjectSources } from '../session-store';
 import { getSessionReaderCodexArgs, SESSION_CALLER_ENV_VAR, SESSION_TOKEN_ENV_VAR } from '../session-http-server';
-import { BROWSER_USE_CALLER_ENV_VAR, getBrowserUseCodexCallerArgs } from '../browser-use-http-server';
+import {
+  BROWSER_USE_CALLER_ENV_VAR,
+  BROWSER_USE_TOKEN_ENV_VAR,
+  getBrowserUseCodexCallerArgs,
+} from '../browser-use-http-server';
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'child_process';
 import { EventEmitter } from 'events';
 import { existsSync, promises as fsPromises, readFileSync } from 'fs';
-import { homedir } from 'os';
+import { homedir, tmpdir } from 'os';
 import { join, resolve } from 'path';
 import * as readline from 'readline';
 import { v4 as uuidv4 } from 'uuid';
@@ -64,6 +68,68 @@ import { isComputerUseMutatingTool, isDeniedComputerUseTarget } from '../../../s
 /** Whether a child process has not exited yet, by its own record of it. */
 function isProcessAlive(child: Pick<ChildProcess, 'exitCode' | 'signalCode'>): boolean {
   return child.exitCode === null && child.signalCode === null;
+}
+
+/**
+ * Terminate a child process with SIGTERM and escalate to SIGKILL if it ignores
+ * SIGTERM past PROCESS_STOP_TIMEOUT_MS, resolving only once the OS process has
+ * exited (or immediately for already-exited / non-EventEmitter test stubs).
+ */
+function terminateChildProcess(child: ChildProcess): Promise<void> {
+  if (!isProcessAlive(child)) {
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    return Promise.resolve();
+  }
+  if (typeof child.once !== 'function') {
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolveExit) => {
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (safetyTimer) clearTimeout(safetyTimer);
+      resolveExit();
+    };
+    child.once('exit', finish);
+    try {
+      child.kill();
+    } catch {
+      finish();
+      return;
+    }
+    if (!isProcessAlive(child)) {
+      finish();
+      return;
+    }
+    killTimer = setTimeout(() => {
+      if (!isProcessAlive(child)) {
+        finish();
+        return;
+      }
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        finish();
+        return;
+      }
+      safetyTimer = setTimeout(finish, 1_000);
+      safetyTimer.unref?.();
+    }, PROCESS_STOP_TIMEOUT_MS);
+    killTimer.unref?.();
+  });
 }
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -298,9 +364,7 @@ function envTimeout(name: string, fallback: number): number {
 const INITIALIZE_TIMEOUT_MS = envTimeout('AEGIS_CODEX_INITIALIZE_TIMEOUT_MS', 20_000);
 const REQUEST_TIMEOUT_MS = envTimeout('AEGIS_CODEX_REQUEST_TIMEOUT_MS', 30_000);
 // thread/start and thread/resume set up the whole thread before answering:
-// config, MCP servers, plugins, and Codex's own state under CODEX_HOME. With a
-// large CODEX_HOME and a slow network that has taken 70-150 s (codex 0.166,
-// measured outside Aegis), so the ordinary request limit failed good starts.
+// config, MCP servers, plugins, and Codex's own state under CODEX_HOME.
 const THREAD_START_TIMEOUT_MS = envTimeout('AEGIS_CODEX_THREAD_START_TIMEOUT_MS', 300_000);
 // plugin/install may download plugin content (git clone / remote fetch).
 const PLUGIN_INSTALL_TIMEOUT_MS = envTimeout('AEGIS_CODEX_PLUGIN_INSTALL_TIMEOUT_MS', 120_000);
@@ -416,17 +480,43 @@ export class CodexAppServerManager extends EventEmitter {
    * The Aegis session this app-server serves (one per thread runtime). Its
    * aegis-sessions entry then names that session, so design calls are bound
    * to it instead of being matched against running sessions' histories.
-   * Unset for the shared catalog manager.
+   * Unset for the shared catalog and shared read-only managers.
    */
   private readonly callerSessionId: string | undefined;
+  /** Shared persistent process for ephemeral and read-only workflow threads. */
+  private readonly readOnly: boolean;
+  /** Process generation whose configured MCP/plugin names have been learned. */
+  private mcpNamesLearnedGeneration = 0;
+  private mcpNamesLearnPromise: Promise<void> | null = null;
+  /** Per-process MCP servers declared in this child's own spawn `-c` args. */
+  private spawnDefinedMcpServers = new Set<string>();
+  /** Per-process configured (non-plugin) MCP server names reported by mcpServerStatus/list. */
+  private seenMcpServerNames = new Set<string>();
+  /** Per-process plugin-provided MCP servers → the plugin that provides them. */
+  private mcpServerPlugins = new Map<string, string>();
+  /** True once this generation was launched via doSpawn (so spawnDefinedMcpServers is authoritative for Aegis catalog entries). */
+  private spawnedWithRealArgs = false;
+  /** OS child teardown promises still waiting for 'exit' after SIGTERM/SIGKILL. */
+  private retiringChildren = new Set<Promise<void>>();
 
   constructor(
     private readonly binaryPath = 'codex',
     private readonly clientVersion = '0.0.0',
-    options: { callerSessionId?: string } = {}
+    options: { callerSessionId?: string; readOnly?: boolean } = {}
   ) {
     super();
-    this.callerSessionId = options.callerSessionId;
+    this.callerSessionId = options.readOnly ? undefined : options.callerSessionId;
+    this.readOnly = options.readOnly === true;
+    if (this.readOnly) {
+      this.computerUsePolicy = 'read-only';
+      this.computerUseReadsAsk = true;
+    }
+  }
+
+  /** Force the next read-only thread start to re-list MCP/plugin servers (e.g. after plugin changes). */
+  invalidateMcpServerNameCache(): void {
+    this.mcpNamesLearnedGeneration = 0;
+    this.mcpNamesLearnPromise = null;
   }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
@@ -455,17 +545,30 @@ export class CodexAppServerManager extends EventEmitter {
     // Capture launch settings before awaiting the app-tool endpoint. Other
     // managers can start while it binds; they must not alter this launch.
     const launchEnv = { ...process.env };
-    const configArgs = buildCodexMcpConfigOverrideArgs({
-      computerUsePolicy: this.computerUsePolicy,
-      computerUseReadsAsk: this.computerUseReadsAsk,
-    });
-    this.computerUseInjected = injectsComputerUseServer(configArgs);
-    const reader = await getSessionReaderCodexArgs(this.callerSessionId);
-    const browser = this.callerSessionId ? await getBrowserUseCodexCallerArgs(this.callerSessionId) : { args: [], env: {} };
+    const configArgs = this.readOnly
+      ? buildCodexMcpConfigOverrideArgs({ readOnlyProcess: true })
+      : buildCodexMcpConfigOverrideArgs({
+          computerUsePolicy: this.computerUsePolicy,
+          computerUseReadsAsk: this.computerUseReadsAsk,
+        });
+    this.computerUseInjected = this.readOnly ? false : injectsComputerUseServer(configArgs);
+    const reader = this.readOnly
+      ? { args: [], env: {} }
+      : await getSessionReaderCodexArgs(this.callerSessionId);
+    const browser =
+      !this.readOnly && this.callerSessionId
+        ? await getBrowserUseCodexCallerArgs(this.callerSessionId)
+        : { args: [], env: {} };
     const readerArgs = [...reader.args, ...browser.args];
-    recordSpawnDefinedMcpServers([...configArgs, ...readerArgs]);
+    this.spawnDefinedMcpServers = extractSpawnDefinedMcpServers([...configArgs, ...readerArgs]);
+    this.spawnedWithRealArgs = true;
     if (epoch !== this.lifecycleEpoch || signal?.aborted) throw new CodexRpcTransportError('stopped', 'initialize');
-    launchEnv[SESSION_TOKEN_ENV_VAR] = process.env[SESSION_TOKEN_ENV_VAR];
+    if (!this.readOnly) {
+      launchEnv[SESSION_TOKEN_ENV_VAR] = process.env[SESSION_TOKEN_ENV_VAR];
+    } else {
+      delete launchEnv[SESSION_TOKEN_ENV_VAR];
+      delete launchEnv[BROWSER_USE_TOKEN_ENV_VAR];
+    }
     // Only this runtime's own caller value, never one inherited from Aegis's environment.
     delete launchEnv[SESSION_CALLER_ENV_VAR];
     delete launchEnv[BROWSER_USE_CALLER_ENV_VAR];
@@ -475,7 +578,8 @@ export class CodexAppServerManager extends EventEmitter {
       this.binaryPath,
       ['app-server', ...configArgs, ...readerArgs],
       {
-      cwd,
+      // Keep the persistent shared read-only process off transient worktree dirs.
+      cwd: this.readOnly ? tmpdir() : cwd,
       env: launchEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: process.platform === 'win32',
@@ -654,41 +758,15 @@ export class CodexAppServerManager extends EventEmitter {
     const spawnPromise = this.spawnPromise;
     this.lifecycleEpoch += 1;
     this.spawnAbortController?.abort();
-    const child = this.child;
-    if (!child) {
-      this.cleanupGeneration(this.generation, 'stopped');
-      if (spawnPromise) await Promise.allSettled([spawnPromise]);
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const exited = new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve();
-      };
-      if (child.exitCode !== null || child.signalCode !== null) {
-        finish();
-        return;
-      }
-      child.once('exit', finish);
-      timer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // The process may have exited between the timeout and the signal.
-        }
-        finish();
-      }, PROCESS_STOP_TIMEOUT_MS);
-      timer.unref?.();
-    });
     this.cleanupGeneration(this.generation, 'stopped');
     await Promise.allSettled([
-      exited,
+      ...this.retiringChildren,
       ...(spawnPromise ? [spawnPromise] : []),
     ]);
+    // Drain any child that transitioned into retiringChildren while spawnPromise unwound.
+    if (this.retiringChildren.size > 0) {
+      await Promise.allSettled([...this.retiringChildren]);
+    }
   }
 
   /**
@@ -702,6 +780,28 @@ export class CodexAppServerManager extends EventEmitter {
     // With a turn still going, what Computer use was doing for it may be too.
     const turnOver = !session?.activeTurnId;
     if (session) {
+      // On a shared persistent process, disposing one thread does not kill the
+      // OS child — send a best-effort interrupt so an active turn stops burning
+      // tokens in the background.
+      if (
+        session.activeTurnId &&
+        session.generation === this.generation &&
+        this.child?.stdin?.writable
+      ) {
+        try {
+          this.writeMessage({
+            jsonrpc: '2.0',
+            id: this.nextRequestId++,
+            method: 'turn/interrupt',
+            params: {
+              threadId: session.providerThreadId,
+              turnId: session.activeTurnId,
+            },
+          });
+        } catch {
+          // Best-effort only: disposeSession is synchronous and quiet.
+        }
+      }
       const pendingInterrupt = this.pendingInterrupts.get(session.providerThreadId);
       if (pendingInterrupt) {
         clearTimeout(pendingInterrupt.timer);
@@ -769,14 +869,19 @@ export class CodexAppServerManager extends EventEmitter {
       this.rl = null;
     }
     if (this.child) {
-      try {
-        this.child.kill();
-      } catch {
-        // ignore
-      }
+      const child = this.child;
       this.child = null;
+      const exiting = terminateChildProcess(child);
+      this.retiringChildren.add(exiting);
+      void exiting.finally(() => this.retiringChildren.delete(exiting));
     }
     this.initialized = false;
+    this.mcpNamesLearnedGeneration = 0;
+    this.mcpNamesLearnPromise = null;
+    this.spawnDefinedMcpServers.clear();
+    this.seenMcpServerNames.clear();
+    this.mcpServerPlugins.clear();
+    this.spawnedWithRealArgs = false;
     this.activeCompactionItemId.clear();
     this.lastCompactionItemId.clear();
     this.lastCompactionEmitAt.clear();
@@ -922,30 +1027,86 @@ export class CodexAppServerManager extends EventEmitter {
    * `toolsAndAuthOnly` skips the resource inventory — the settings panel only
    * needs names, auth state, and tool names.
    */
-  /** Learn every configured MCP server name (plugins included) before a read-only thread starts. */
-  private async learnMcpServerNames(): Promise<void> {
-    try {
-      let cursor: string | null = null;
-      for (let page = 0; page < 20; page += 1) {
-        const response = (await this.sendRequest<Record<string, unknown>>(
-          'mcpServerStatus/list',
-          { detail: 'toolsAndAuthOnly', ...(cursor ? { cursor } : {}) },
-          REQUEST_TIMEOUT_MS
-        )) as Record<string, unknown>;
-        for (const raw of Array.isArray(response?.data) ? response.data : []) {
-          const record = this.asObject(raw);
-          const name = record ? this.readString(record, 'name') : null;
-          if (!record || !name) continue;
-          const pluginId = this.readString(record, 'pluginId');
-          if (pluginId) mcpServerPlugins.set(name, pluginId);
-          else seenMcpServerNames.add(name);
-        }
-        cursor = typeof response?.nextCursor === 'string' && response.nextCursor ? response.nextCursor : null;
-        if (!cursor) break;
-      }
-    } catch (error) {
-      console.warn('[Codex AppServer] could not list MCP servers for a read-only thread:', error);
+  /** Learn every configured MCP server name (plugins included) once per process generation before a read-only thread starts. */
+  private async learnMcpServerNames(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new CodexRpcTransportError('stopped', 'mcpServerStatus/list');
     }
+    const gen = this.generation;
+    if (gen > 0 && this.mcpNamesLearnedGeneration === gen) return;
+    if (this.mcpNamesLearnPromise) {
+      await this.awaitWithAbort(this.mcpNamesLearnPromise, 'mcpServerStatus/list', signal);
+      return;
+    }
+    const task = (async () => {
+      try {
+        const nextSeen = new Set<string>();
+        const nextPlugins = new Map<string, string>();
+        let cursor: string | null = null;
+        for (let page = 0; page < 20; page += 1) {
+          const response = (await this.sendRequest<Record<string, unknown>>(
+            'mcpServerStatus/list',
+            { detail: 'toolsAndAuthOnly', ...(cursor ? { cursor } : {}) },
+            REQUEST_TIMEOUT_MS
+          )) as Record<string, unknown>;
+          for (const raw of Array.isArray(response?.data) ? response.data : []) {
+            const record = this.asObject(raw);
+            const name = record ? this.readString(record, 'name') : null;
+            if (!record || !name) continue;
+            const pluginId = this.readString(record, 'pluginId');
+            if (pluginId) nextPlugins.set(name, pluginId);
+            else nextSeen.add(name);
+          }
+          cursor = typeof response?.nextCursor === 'string' && response.nextCursor ? response.nextCursor : null;
+          if (!cursor) break;
+        }
+        if (this.generation === gen && gen > 0) {
+          this.seenMcpServerNames = nextSeen;
+          this.mcpServerPlugins = nextPlugins;
+          this.mcpNamesLearnedGeneration = gen;
+        }
+      } catch (error) {
+        if (error instanceof CodexRpcTransportError) {
+          throw error;
+        }
+        console.warn('[Codex AppServer] could not list MCP servers for a read-only thread:', error);
+      }
+    })();
+    this.mcpNamesLearnPromise = task;
+    // Prevent unhandled rejection if the initiator aborts before the shared task settles.
+    void task.catch(() => {});
+    try {
+      await this.awaitWithAbort(task, 'mcpServerStatus/list', signal);
+    } finally {
+      if (this.mcpNamesLearnPromise === task) {
+        this.mcpNamesLearnPromise = null;
+      }
+    }
+  }
+
+  private awaitWithAbort<T>(promise: Promise<T>, method: string, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) {
+      return Promise.reject(new CodexRpcTransportError('stopped', method));
+    }
+    return new Promise<T>((resolveWait, rejectWait) => {
+      const onAbort = () => {
+        cleanup();
+        rejectWait(new CodexRpcTransportError('stopped', method));
+      };
+      const cleanup = () => signal.removeEventListener('abort', onAbort);
+      signal.addEventListener('abort', onAbort, { once: true });
+      void promise.then(
+        (value) => {
+          cleanup();
+          resolveWait(value);
+        },
+        (error) => {
+          cleanup();
+          rejectWait(error);
+        }
+      );
+    });
   }
 
   async listMcpServerStatus(): Promise<CodexMcpServerRuntimeStatus[]> {
@@ -1176,6 +1337,7 @@ export class CodexAppServerManager extends EventEmitter {
     if (kind === 'plugins' || kind === 'all') {
       this.pluginsCache.clear();
       this.pluginDetailCache.clear();
+      this.invalidateMcpServerNameCache();
     }
   }
 
@@ -1185,68 +1347,93 @@ export class CodexAppServerManager extends EventEmitter {
     threadId: string,
     cwd: string,
     resumeCursor?: string,
-    options: CodexRunOptions = {}
+    options: CodexRunOptions = {},
+    signal?: AbortSignal
   ): Promise<{
     providerThreadId: string;
     model?: string;
     generation: number;
     resumeFallback?: { reason: string };
   }> {
-    this.computerUsePolicy = this.resolveComputerUsePolicy(
-      options.codexPermissionMode,
-      options.codexExecutionMode
-    );
-    // Where Codex's own reviewer answers approvals (Auto, outside Plan), a
-    // read that asked would cost a review each time and still not be checked
-    // here. Everywhere else it asks Aegis.
-    this.computerUseReadsAsk = computerUseReadsAskAegis(
-      this.normalizeCodexPermissionMode(options.codexPermissionMode),
-      this.normalizeCodexExecutionMode(options.codexExecutionMode)
-    );
-    await this.ensureSpawned(cwd);
+    if (signal?.aborted) {
+      throw new CodexRpcTransportError('stopped', resumeCursor ? 'thread/resume' : 'thread/start');
+    }
+    if (this.readOnly) {
+      this.computerUsePolicy = 'read-only';
+      this.computerUseReadsAsk = true;
+    } else {
+      this.computerUsePolicy = this.resolveComputerUsePolicy(
+        options.codexPermissionMode,
+        options.codexExecutionMode
+      );
+      // Where Codex's own reviewer answers approvals (Auto, outside Plan), a
+      // read that asked would cost a review each time and still not be checked
+      // here. Everywhere else it asks Aegis.
+      this.computerUseReadsAsk = computerUseReadsAskAegis(
+        this.normalizeCodexPermissionMode(options.codexPermissionMode),
+        this.normalizeCodexExecutionMode(options.codexExecutionMode)
+      );
+    }
+    await this.awaitWithAbort(this.ensureSpawned(cwd), 'initialize', signal);
+    if (signal?.aborted) {
+      throw new CodexRpcTransportError('stopped', resumeCursor ? 'thread/resume' : 'thread/start');
+    }
+    const spawnGen = this.generation;
+    const readOnlyThread = this.readOnly || options.ephemeral === true || isWorkflowReadOnly(threadId);
 
     let response: Record<string, unknown>;
     let resumeFallback: { reason: string } | undefined;
 
-    if (resumeCursor) {
-      // Double-binding guard: a provider thread may be attached to at most
-      // one Aegis session — silently sharing it would interleave contexts.
-      const boundThreadId = this.findThreadByProviderThreadId(resumeCursor);
-      if (boundThreadId && boundThreadId !== threadId) {
-        throw new CodexThreadBindingError(resumeCursor, boundThreadId);
-      }
+    try {
+      if (resumeCursor) {
+        // Double-binding guard: a provider thread may be attached to at most
+        // one Aegis session — silently sharing it would interleave contexts.
+        const boundThreadId = this.findThreadByProviderThreadId(resumeCursor);
+        if (boundThreadId && boundThreadId !== threadId) {
+          throw new CodexThreadBindingError(resumeCursor, boundThreadId);
+        }
 
-      // `thread/load` does not exist in 0.144.x — resume is the only path.
-      // On failure we do NOT silently continue: the caller surfaces a
-      // persistent notice before we fall back to a fresh thread, so the user
-      // sees the context break instead of an agent that quietly forgot
-      // everything. Auth errors are rethrown (auth recovery owns them).
-      try {
-        if (isWorkflowReadOnly(threadId)) await this.learnMcpServerNames();
-        response = (await this.sendRequest(
-          'thread/resume',
-          {
-            threadId: resumeCursor,
-            cwd,
-            ...(options.model ? { model: options.model } : {}),
-            ...this.buildThreadPermissionOptions(cwd, options.codexPermissionMode, options.codexExecutionMode, isWorkflowReadOnly(threadId)),
-            ...(await this.resolveServiceTierParam(threadId, options.model, options.codexFastMode)),
-          },
-          THREAD_START_TIMEOUT_MS
-        )) as Record<string, unknown>;
-      } catch (error) {
-        if (!this.isResumeFallbackEligible(error)) {
-          throw error;
+        // `thread/load` does not exist in 0.144.x — resume is the only path.
+        // On failure we do NOT silently continue: the caller surfaces a
+        // persistent notice before we fall back to a fresh thread, so the user
+        // sees the context break instead of an agent that quietly forgot
+        // everything. Auth errors are rethrown (auth recovery owns them).
+        try {
+          if (readOnlyThread) await this.learnMcpServerNames(signal);
+          response = (await this.sendRequest(
+            'thread/resume',
+            {
+              threadId: resumeCursor,
+              cwd,
+              ...(options.model ? { model: options.model } : {}),
+              ...this.buildThreadPermissionOptions(cwd, options.codexPermissionMode, options.codexExecutionMode, readOnlyThread),
+              ...(await this.resolveServiceTierParam(threadId, options.model, options.codexFastMode)),
+            },
+            THREAD_START_TIMEOUT_MS,
+            signal
+          )) as Record<string, unknown>;
+        } catch (error) {
+          if (!this.isResumeFallbackEligible(error)) {
+            throw error;
+          }
+          const reason = error instanceof Error ? error.message : String(error);
+          if (isDev()) {
+            console.log('[Codex AppServer] thread/resume failed, starting fresh thread:', reason);
+          }
+          resumeFallback = { reason };
+          response = await this.createNewThread(cwd, { ...options, workflowReadOnly: readOnlyThread }, signal);
         }
-        const reason = error instanceof Error ? error.message : String(error);
-        if (isDev()) {
-          console.log('[Codex AppServer] thread/resume failed, starting fresh thread:', reason);
-        }
-        resumeFallback = { reason };
-        response = await this.createNewThread(cwd, { ...options, workflowReadOnly: options.ephemeral || isWorkflowReadOnly(threadId) });
+      } else {
+        response = await this.createNewThread(cwd, { ...options, workflowReadOnly: readOnlyThread }, signal);
       }
-    } else {
-      response = await this.createNewThread(cwd, { ...options, workflowReadOnly: options.ephemeral || isWorkflowReadOnly(threadId) });
+    } catch (error) {
+      // A timed-out start/resume/MCP-list means the child itself is wedged
+      // (for example blocked in FSEvents registration). Tear down the child
+      // immediately so it never lingers in the background.
+      if (error instanceof CodexRpcTransportError && error.reason === 'timeout') {
+        this.cleanupGeneration(spawnGen, 'timeout');
+      }
+      throw error;
     }
 
     const providerThreadId = String(
@@ -1278,6 +1465,10 @@ export class CodexAppServerManager extends EventEmitter {
       });
     }
 
+    if (signal?.aborted) {
+      throw new CodexRpcTransportError('stopped', resumeCursor ? 'thread/resume' : 'thread/start');
+    }
+
     this.sessions.set(threadId, {
       threadId,
       providerThreadId,
@@ -1302,9 +1493,12 @@ export class CodexAppServerManager extends EventEmitter {
   }
 
   /**
-   * Resume failures that fall back to a fresh thread: RPC-level errors (thread
-   * gone, method missing) and timeouts. Auth failures and binding conflicts
-   * are rethrown — they need their own handling, not a silent new thread.
+   * Resume failures that fall back to a fresh thread: RPC-level errors only
+   * (thread gone, method missing). Transport failures (timeout, process_exit,
+   * stopped) mean the server process itself is gone or wedged, so falling back
+   * to thread/start on the same process would either hang again or overwrite
+   * the structured transport error. Auth failures and binding conflicts are
+   * rethrown as well.
    */
   private isResumeFallbackEligible(error: unknown): boolean {
     if (error instanceof CodexThreadBindingError) return false;
@@ -1312,7 +1506,7 @@ export class CodexAppServerManager extends EventEmitter {
     if (/refresh_token_reused|refresh token has already been used|sign in again|401|unauthorized/i.test(message)) {
       return false;
     }
-    return error instanceof CodexRpcError || error instanceof CodexRpcTransportError;
+    return error instanceof CodexRpcError;
   }
 
   /**
@@ -1337,11 +1531,13 @@ export class CodexAppServerManager extends EventEmitter {
 
   private async createNewThread(
     cwd: string,
-    options: CodexRunOptions = {}
+    options: CodexRunOptions = {},
+    signal?: AbortSignal
   ): Promise<Record<string, unknown>> {
-    if (options.workflowReadOnly) await this.learnMcpServerNames();
+    const readOnly = this.readOnly || options.workflowReadOnly === true;
+    if (readOnly) await this.learnMcpServerNames(signal);
     // Read-only workflow steps run without aegis-sessions, so no canvas to point at.
-    const developerInstructions = options.workflowReadOnly ? undefined : await this.threadDeveloperInstructions(cwd);
+    const developerInstructions = readOnly ? undefined : await this.threadDeveloperInstructions(cwd, signal);
     return (await this.sendRequest(
       'thread/start',
       {
@@ -1353,10 +1549,11 @@ export class CodexAppServerManager extends EventEmitter {
           cwd,
           options.codexPermissionMode,
           options.codexExecutionMode,
-          options.workflowReadOnly === true
+          readOnly
         ),
       },
-      THREAD_START_TIMEOUT_MS
+      THREAD_START_TIMEOUT_MS,
+      signal
     )) as Record<string, unknown>;
   }
 
@@ -1371,12 +1568,13 @@ export class CodexAppServerManager extends EventEmitter {
    * rollout (checked against codex-cli 0.162.1). A Codex without config/read
    * gets no note: reading config.toml here would miss profile and project layers.
    */
-  private async threadDeveloperInstructions(cwd: string): Promise<string | undefined> {
+  private async threadDeveloperInstructions(cwd: string, signal?: AbortSignal): Promise<string | undefined> {
     let configured: string | null;
     try {
-      const result = await this.sendRequest<unknown>('config/read', { includeLayers: false, cwd }, CONFIG_READ_TIMEOUT_MS);
+      const result = await this.sendRequest<unknown>('config/read', { includeLayers: false, cwd }, CONFIG_READ_TIMEOUT_MS, signal);
       configured = this.readString(this.asObject(this.asObject(result)?.config), 'developer_instructions');
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (isDev()) {
         console.log('[Codex AppServer] config/read failed, starting thread without the canvas note:', error instanceof Error ? error.message : String(error));
       }
@@ -1536,7 +1734,7 @@ export class CodexAppServerManager extends EventEmitter {
           options.codexPermissionMode || session.codexPermissionMode,
           options.codexExecutionMode || session.codexExecutionMode,
           getSessionProjectSources(threadId, session.cwd),
-          isWorkflowReadOnly(threadId)
+          this.readOnly || isWorkflowReadOnly(threadId)
         ),
         ...(await this.resolveServiceTierParam(
           threadId,
@@ -1597,7 +1795,7 @@ export class CodexAppServerManager extends EventEmitter {
         // Always leave Plan. Preserve the server's effective effort when the
         // picker has no override; null is the native default for no effort.
         collaborationMode: { mode: 'default', settings: { model, reasoning_effort: effort ?? null, developer_instructions: null } },
-        ...this.buildTurnPermissionOptions(session.cwd, permission, 'execute', getSessionProjectSources(threadId, session.cwd), isWorkflowReadOnly(threadId)),
+        ...this.buildTurnPermissionOptions(session.cwd, permission, 'execute', getSessionProjectSources(threadId, session.cwd), this.readOnly || isWorkflowReadOnly(threadId)),
         serviceTier: null,
         ...(await this.resolveServiceTierParam(threadId, model, options.codexFastMode ?? session.codexFastMode)),
       }, REQUEST_TIMEOUT_MS);
@@ -1694,10 +1892,12 @@ export class CodexAppServerManager extends EventEmitter {
       try { await this.changeGoal(threadId, { type: 'set', status: 'paused' }, {}, 500); }
       catch (error) {
         // A failed pause must not let an autonomous task immediately restart
-        // after interrupt. This process belongs to this thread only.
+        // after interrupt. Only stop the process when it belongs solely to this thread.
         this.emit('goal_pause_failed', { threadId, error });
-        this.stop();
-        return;
+        if (!this.readOnly) {
+          this.stop();
+          return;
+        }
       }
     }
 
@@ -1885,7 +2085,7 @@ export class CodexAppServerManager extends EventEmitter {
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
         sandbox: 'read-only',
-        config: readOnlyMcpOverrides(),
+        config: this.buildReadOnlyMcpOverrides(),
       };
     }
     if (this.normalizeCodexExecutionMode(executionMode) === 'plan') {
@@ -1921,6 +2121,46 @@ export class CodexAppServerManager extends EventEmitter {
       approvalsReviewer: 'user',
       sandbox: 'workspace-write',
     };
+  }
+
+  /**
+   * Per-thread overrides that switch off every MCP server this process knows
+   * about: servers declared in this process's own spawn `-c` args, entries in
+   * the user's config.toml, and servers reported by this process's
+   * mcpServerStatus/list. Scoped strictly to this manager instance so servers
+   * injected only into other processes (e.g. aegis-sessions / aegis-computer-use)
+   * or added to Aegis's private catalog after spawn are never emitted without
+   * a transport definition (which Codex 0.162+ rejects).
+   */
+  private buildReadOnlyMcpOverrides(): Record<string, boolean> {
+    const defined = new Set<string>([...this.spawnDefinedMcpServers, ...this.seenMcpServerNames]);
+    if (!this.spawnedWithRealArgs) {
+      // Synthetic in-process test managers that bypass doSpawn still consult the private catalog.
+      try {
+        for (const name of Object.keys(getCodexMcpServers())) defined.add(name);
+      } catch {
+        /* catalog unreadable: rely on the other sources */
+      }
+    }
+    const configPaths = new Set<string>([userCodexConfigPath()]);
+    if (this.codexHome?.trim()) configPaths.add(join(this.codexHome.trim(), 'config.toml'));
+    for (const configPath of configPaths) {
+      try {
+        const userConfig = readFileSync(configPath, 'utf8');
+        for (const match of userConfig.matchAll(/^\[mcp_servers\.("?)([^\].]+)\1\]\s*$/gm)) defined.add(match[2]);
+      } catch {
+        /* config missing or unreadable */
+      }
+    }
+    for (const name of this.mcpServerPlugins.keys()) defined.delete(name);
+    const overrides: Record<string, boolean> = {};
+    for (const name of defined) overrides[`mcp_servers.${name}.enabled`] = false;
+    // Thread config override keys are split on dots, not parsed as TOML keys,
+    // so plugin ids (which contain "@") are used unquoted.
+    for (const pluginId of new Set(this.mcpServerPlugins.values())) overrides[`plugins.${pluginId}.enabled`] = false;
+    // The built-in apps connector (codex_apps) has neither a config entry nor a plugin.
+    overrides['features.apps'] = false;
+    return overrides;
   }
 
   private buildTurnPermissionOptions(
@@ -2266,8 +2506,12 @@ export class CodexAppServerManager extends EventEmitter {
   private async sendRequest<T>(
     method: string,
     params: unknown,
-    timeoutMs: number
+    timeoutMs: number,
+    signal?: AbortSignal
   ): Promise<T> {
+    if (signal?.aborted) {
+      throw new CodexRpcTransportError('stopped', method);
+    }
     if (!this.child?.stdin?.writable) {
       throw new Error('Codex app-server stdin is not writable');
     }
@@ -2276,16 +2520,44 @@ export class CodexAppServerManager extends EventEmitter {
     const pendingKey = String(id);
 
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+      const settleResolve = (value: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value as T);
+      };
+      const settleReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
       const timeout = setTimeout(() => {
         this.pending.delete(pendingKey);
-        reject(new CodexRpcTransportError('timeout', method));
+        settleReject(new CodexRpcTransportError('timeout', method));
       }, timeoutMs);
+      const onAbort = signal
+        ? () => {
+            clearTimeout(timeout);
+            this.pending.delete(pendingKey);
+            settleReject(new CodexRpcTransportError('stopped', method));
+          }
+        : null;
+      if (signal && onAbort) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
 
       this.pending.set(pendingKey, {
         method,
         timeout,
-        resolve: resolve as (value: unknown) => void,
-        reject,
+        resolve: settleResolve,
+        reject: settleReject,
       });
 
       this.writeMessage({ jsonrpc: '2.0', id, method, params });
@@ -2954,7 +3226,6 @@ export class CodexAppServerManager extends EventEmitter {
 
       case 'mcpServer/startupStatus/updated': {
         const servers = this.parseMcpStartupStatus(params);
-        for (const server of servers) if (!mcpServerPlugins.has(server.name)) observedMcpServerNames.add(server.name);
         if (isDev()) {
           console.log(
             '[Codex AppServer] mcp status updated',
@@ -3763,50 +4034,11 @@ function isWorkflowReadOnly(threadId: string | undefined): boolean {
   return threadId ? getWorkflowSessionPolicy(threadId)?.readOnly === true : false;
 }
 
-/** Configured (non-plugin) MCP server names reported by mcpServerStatus/list. */
-const seenMcpServerNames = new Set<string>();
-/** Servers defined by the app-server's spawn-time `-c mcp_servers.<name>.…` overrides. */
-const spawnDefinedMcpServers = new Set<string>();
-
-function recordSpawnDefinedMcpServers(args: string[]): void {
+function extractSpawnDefinedMcpServers(args: string[]): Set<string> {
+  const names = new Set<string>();
   for (const arg of args) {
     const match = /^mcp_servers\.("?)([^".=]+)\1(?:\.(?:command|url)=|=\{)/.exec(arg);
-    if (match) spawnDefinedMcpServers.add(match[2]);
+    if (match) names.add(match[2]);
   }
-}
-/** Plugin-provided MCP servers → the plugin that provides them. */
-const mcpServerPlugins = new Map<string, string>();
-/** Names seen in startup notifications; only used when also defined in config. */
-const observedMcpServerNames = new Set<string>();
-
-/**
- * Per-thread overrides that switch off every MCP server Codex may load: the
- * user's ~/.codex config, Aegis' private catalog, and any server already seen
- * reporting status. Overrides merge per key, so each server is disabled by
- * name (`mcp_servers.<name>.enabled = false`).
- */
-function readOnlyMcpOverrides(): Record<string, boolean> {
-  // Only servers defined in configuration can be disabled by name; naming a
-  // server that has no config entry makes Codex reject the whole config.
-  const defined = new Set<string>(spawnDefinedMcpServers);
-  try {
-    for (const name of Object.keys(getCodexMcpServers())) defined.add(name);
-  } catch {
-    /* catalog unreadable: rely on the other sources */
-  }
-  try {
-    const userConfig = readFileSync(join(homedir(), '.codex', 'config.toml'), 'utf8');
-    for (const match of userConfig.matchAll(/^\[mcp_servers\.("?)([^\].]+)\1\]\s*$/gm)) defined.add(match[2]);
-  } catch {
-    /* no user config */
-  }
-  for (const name of mcpServerPlugins.keys()) defined.delete(name);
-  const overrides: Record<string, boolean> = {};
-  for (const name of defined) overrides[`mcp_servers.${name}.enabled`] = false;
-  // Thread config override keys are split on dots, not parsed as TOML keys,
-  // so plugin ids (which contain "@") are used unquoted.
-  for (const pluginId of new Set(mcpServerPlugins.values())) overrides[`plugins.${pluginId}.enabled`] = false;
-  // The built-in apps connector (codex_apps) has neither a config entry nor a plugin.
-  overrides['features.apps'] = false;
-  return overrides;
+  return names;
 }
