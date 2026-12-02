@@ -67,8 +67,110 @@ if (args[0] === 'acp' && (args.includes('--help') || args.includes('-h'))) {
   console.log('Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n\nFlags:\n  --login   Log in with Google interactively, then exit (ACP terminal auth)');
   process.exit(0);
 }
+const printFlagIndex = args.findIndex((arg) => arg === '--print' || arg === '-p');
+if (printFlagIndex >= 0) {
+  const promptArg = args[printFlagIndex + 1];
+  log({ print: { args, prompt: promptArg } });
+  if (promptArg === '/usage' || promptArg === '/quota') {
+    if (process.env.FAKE_AGY_USAGE_API_KEY === '1') {
+      console.error('GEMINI_API_KEY has no account quota to show; view usage in AI Studio.');
+      process.exit(2);
+    }
+    if (process.env.FAKE_AGY_USAGE_FAIL === '1' || process.env.FAKE_AGY_AUTH_REQUIRED === '1') {
+      console.error('Authentication required');
+      process.exit(1);
+    }
+    const payload = {
+      conversation_id: '',
+      status: 'SUCCESS',
+      response: 'Gemini Models\tWeekly Limit Remaining\t94%\t2026-12-08T06:19:16Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-02T08:03:54Z\n',
+      duration_seconds: 0,
+      num_turns: 0,
+      usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      command: {
+        name: 'usage',
+        data: {
+          description: 'Within each group, models share a weekly limit and a 5-hour limit.',
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon',
+              buckets: [
+                {
+                  id: 'gemini-weekly',
+                  name: 'Weekly Limit Remaining',
+                  description: 'You have used some of your weekly limit.',
+                  window: 'weekly',
+                  remaining_fraction: 0.9438652992248535,
+                  reset_time: '2026-12-08T06:19:16Z',
+                },
+                {
+                  id: 'gemini-5h',
+                  name: 'Five Hour Limit Remaining',
+                  description: 'You have used some of your 5-hour limit.',
+                  window: '5h',
+                  remaining_fraction: 0.9551271200180054,
+                  reset_time: '2026-12-02T08:03:54Z',
+                },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+              buckets: [
+                {
+                  id: '3p-weekly',
+                  name: 'Weekly Limit Remaining',
+                  window: 'weekly',
+                  remaining_fraction: 1,
+                  reset_time: '1970-01-01T00:00:00Z',
+                },
+                {
+                  id: '3p-5h',
+                  name: 'Five Hour Limit Remaining',
+                  window: '5h',
+                  remaining_fraction: 1,
+                  reset_time: '1970-01-01T00:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    console.log(JSON.stringify(payload));
+    process.exit(0);
+  }
+  if (promptArg === '/credits') {
+    if (process.env.FAKE_AGY_USAGE_API_KEY === '1') {
+      console.error('GEMINI_API_KEY has no account quota to show; view usage in AI Studio.');
+      process.exit(2);
+    }
+    if (process.env.FAKE_AGY_CREDITS_FAIL === '1') {
+      console.error('Credits unavailable');
+      process.exit(1);
+    }
+    const credits = Number(process.env.FAKE_AGY_CREDITS ?? '0');
+    console.log(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      response: `Remaining credits\t${credits}\nUpgrade\thttps://antigravity.google/g1-upgrade\n`,
+      duration_seconds: 0,
+      num_turns: 0,
+      usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+      command: {
+        name: 'credits',
+        data: {
+          remaining_credits: credits,
+          upgrade_uri: 'https://antigravity.google/g1-upgrade',
+        },
+      },
+    }));
+    process.exit(0);
+  }
+}
 if (args[0] !== 'acp' || args.length !== 1) {
-  // Aegis must start the server with exactly `acp`: anything else is a bug.
+  // Aegis must start the server with `acp` (or read-only `--print /usage` / `/credits`): anything else is a bug.
   log({ badArgs: args });
   console.error(`fake agy: unexpected arguments ${JSON.stringify(args)}`);
   process.exit(64);

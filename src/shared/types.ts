@@ -2706,6 +2706,45 @@ export interface GrokPlanUsageReport {
   prepaidBalance: number | null;
 }
 
+/** One Antigravity quota window inside a model group (e.g. 5h or weekly). */
+export interface AntigravityQuotaBucket {
+  /** Bucket id as reported by agy (e.g. 'gemini-5h', 'gemini-weekly', '3p-5h'). */
+  id: string;
+  /** Display name as reported by agy (e.g. 'Five Hour Limit Remaining'). */
+  name: string;
+  /** Optional status sentence from agy. */
+  description: string | null;
+  /** Window identifier from agy (e.g. '5h', 'weekly'). */
+  window: string | null;
+  /** Percentage of the window remaining, 0-100. */
+  remainingPercent: number;
+  /** Epoch ms when the bucket resets, or null when inactive / epoch 0. */
+  resetsAt: number | null;
+}
+
+/** One model group in `agy --print /usage --output-format json`. */
+export interface AntigravityQuotaGroup {
+  /** Group name (e.g. 'Gemini Models', 'Claude and GPT models'). */
+  name: string;
+  /** Models sharing this group's limits, or null. */
+  description: string | null;
+  buckets: AntigravityQuotaBucket[];
+}
+
+export interface AntigravityPlanUsageReport {
+  source: 'antigravity-cli';
+  fetchedAt: number;
+  /** False when account quotas do not apply (e.g. GEMINI_API_KEY sessions). */
+  quotasAvailable: boolean;
+  /** Policy note from agy, or null. */
+  description: string | null;
+  groups: AntigravityQuotaGroup[];
+  /** Remaining AI credits from `agy --print /credits --output-format json`, or null. */
+  remainingCredits: number | null;
+  /** Upgrade URI from `/credits`, or null. */
+  upgradeUri: string | null;
+}
+
 /** One Qoder account quota bucket (plan, add-on pack, or org resource package). */
 export interface QoderPlanQuotaBucket {
   total: number | null;

@@ -12,7 +12,8 @@ import { parseDevinAcpModelOptions, parseDevinThoughtLevels } from './devin-cli'
 
 /**
  * Google Antigravity CLI (`agy`). Aegis only ever launches the unmodified
- * binary as `agy acp` and talks ACP to it over stdio:
+ * binary through its supported interfaces (`agy acp` over stdio for sessions
+ * and read-only `agy --print /usage` / `/credits` for account quota):
  * - Sign-in is agy's own flow (`agy acp --login`); the credentials stay in
  *   agy's storage. Nothing here reads, copies or stores them, and the
  *   environment is passed through untouched.

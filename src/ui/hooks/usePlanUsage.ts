@@ -13,6 +13,7 @@ const planUsageCaches = {
   grok: createPlanUsageCache(() => window.electron.getGrokPlanUsage()),
   qoder: createPlanUsageCache(() => window.electron.getQoderPlanUsage()),
   deepseek: createPlanUsageCache(() => window.electron.getDeepseekBalance()),
+  antigravity: createPlanUsageCache(() => window.electron.getAntigravityPlanUsage()),
 };
 
 /** Forget a provider's saved report, for when its account or key was just changed in Settings. */

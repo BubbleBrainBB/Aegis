@@ -109,26 +109,29 @@ async function main(): Promise<void> {
   const turnDone = (events: Event[], count = 1) =>
     until(() => results(events).length >= count, `result #${count}`);
 
-  // ── The rule: only a person drives it ────────────────────────────────────
+  // ── The updated ToS (§6) rule: unmodified harness permitted everywhere ───
   {
-    assert.equal(policy.isHumanDrivenOnlyProvider('antigravity'), true);
+    assert.equal(policy.isHumanDrivenOnlyProvider('antigravity'), false);
     assert.equal(policy.isHumanDrivenOnlyProvider('claude'), false);
-    assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'user'), null, 'a typed message goes through');
-    assert.match(policy.humanDrivenOnlyRefusal('antigravity', 'app') ?? '', /only takes messages you type/);
-    assert.ok(policy.humanDrivenOnlyRefusal('antigravity', 'user', true), 'a prompt the app wrote is refused whoever relays it');
-    assert.equal(policy.humanDrivenOnlyRefusal('claude', 'app', true), null, 'other agents are not affected');
+    assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'user'), null);
+    assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'app'), null);
+    assert.equal(policy.humanDrivenOnlyRefusal('antigravity', 'user', true), null);
+    assert.equal(policy.humanDrivenOnlyRefusal('claude', 'app', true), null);
     assert.equal(policy.humanDrivenOnlyRefusal(undefined, 'app'), null);
 
-    // No one-shot entry point, and the service refuses to fake one through a session.
+    // The adapter has no custom one-shot; the provider service runs one-shots through unmodified `agy acp`.
     assert.equal((new AntigravityAcpAdapter() as { runOneShot?: unknown }).runOneShot, undefined);
     const service = getProviderService();
     service.registerAdapter(new AntigravityAcpAdapter());
     resetCalls();
-    await assert.rejects(
-      service.runOneShot({ provider: 'antigravity', threadId: 'title-1', cwd, prompt: 'Name this task' }),
-      /only takes messages a person types/
-    );
-    assert.deepEqual(readCalls(), [], 'agy was not even started for a one-shot');
+    const answer = await service.runOneShot({
+      provider: 'antigravity',
+      threadId: 'title-1',
+      cwd,
+      prompt: 'Name this task',
+    });
+    assert.match(answer.text, /echo: Name this task/);
+    assert.ok(readCalls().some((call) => call.method === 'session/prompt'));
   }
 
   // ── CLI: detection and status ────────────────────────────────────────────

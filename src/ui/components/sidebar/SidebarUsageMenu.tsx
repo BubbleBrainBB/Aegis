@@ -6,7 +6,7 @@ import { useAppStore } from '../../store/useAppStore';
 import type { AgentProvider } from '../../types';
 import { PROVIDERS } from '../../utils/provider';
 import {
-  claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
   type UsageBalance, type UsagePlan, type UsageWindow,
 } from '../../utils/usage-menu-model';
 import { ProviderIcon } from '../AgentModelPicker';
@@ -16,7 +16,7 @@ import {
 } from '../ui/dropdown-menu';
 
 // DeepSeek Harness has no plan; its row is the API account's balance.
-const PLAN_PROVIDERS = ['claude', 'codex', 'devin', 'grok', 'qoder', 'deepseek'] as const;
+const PLAN_PROVIDERS = ['claude', 'codex', 'devin', 'grok', 'qoder', 'deepseek', 'antigravity'] as const;
 type PlanProvider = (typeof PLAN_PROVIDERS)[number];
 /** Marks drawn in black or white, following the theme. */
 const MONOCHROME = new Set<AgentProvider>(['claude', 'codex', 'kimi', 'grok', 'pi', 'bubble']);
@@ -61,6 +61,7 @@ export function SidebarUsageButton() {
   const grok = usePlanUsage('grok', false);
   const qoder = usePlanUsage('qoder', false);
   const deepseek = usePlanUsage('deepseek', false);
+  const antigravity = usePlanUsage('antigravity', false);
   const plans: Record<PlanProvider, UsagePlan | null> = {
     claude: claudePlan(claude.report),
     codex: codexPlan(codex.report),
@@ -68,6 +69,7 @@ export function SidebarUsageButton() {
     grok: grokPlan(grok.report),
     qoder: qoderPlan(qoder.report),
     deepseek: deepseekPlan(deepseek.report),
+    antigravity: antigravityPlan(antigravity.report),
   };
   const planProvider = PLAN_PROVIDERS.find((entry) => entry === provider);
   const tightest = planProvider ? tightestLimit(plans[planProvider]) : null;
@@ -138,7 +140,8 @@ function UsageMenuBody({ open }: { open: boolean }) {
   const grok = usePlanUsage('grok', open);
   const qoder = usePlanUsage('qoder', open);
   const deepseek = usePlanUsage('deepseek', open);
-  const planSnapshots = { claude, codex, devin, grok, qoder, deepseek };
+  const antigravity = usePlanUsage('antigravity', open);
+  const planSnapshots = { claude, codex, devin, grok, qoder, deepseek, antigravity };
   const plans: Record<PlanProvider, UsagePlan | null> = {
     claude: claudePlan(claude.report),
     codex: codexPlan(codex.report),
@@ -146,6 +149,7 @@ function UsageMenuBody({ open }: { open: boolean }) {
     grok: grokPlan(grok.report),
     qoder: qoderPlan(qoder.report),
     deepseek: deepseekPlan(deepseek.report),
+    antigravity: antigravityPlan(antigravity.report),
   };
   // A plan provider without plan limits (API key, not signed in, no balance to
   // show) is counted by its tokens like any other provider.

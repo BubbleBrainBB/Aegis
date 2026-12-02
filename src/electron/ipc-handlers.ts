@@ -224,6 +224,7 @@ import { getCodexRuntimeStatus } from './libs/codex-runtime-status';
 import { getClaudePlanUsage } from './libs/claude-plan-usage';
 import { getDevinPlanUsage } from './libs/devin-plan-usage';
 import { getGrokPlanUsage } from './libs/grok-plan-usage';
+import { getAntigravityPlanUsage, invalidateAntigravityPlanUsageCache } from './libs/antigravity-plan-usage';
 import { getDeepseekBalance } from './libs/deepseek-balance';
 import { getOpencodeModelConfig, saveOpencodeModelVisibility } from './libs/opencode-settings';
 import { getOpencodeRuntimeStatus } from './libs/opencode-runtime-status';
@@ -7098,6 +7099,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     return getGrokPlanUsage();
   });
 
+  ipcMainHandle('get-antigravity-plan-usage', async () => {
+    return getAntigravityPlanUsage();
+  });
+
   // The query runs here with the Harness's own key; only the balance crosses to the renderer.
   ipcMainHandle('get-deepseek-balance', async () => {
     return getDeepseekBalance();
@@ -7518,6 +7523,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   });
 
   ipcMainHandle('get-antigravity-runtime-status', async (_event, refresh?: boolean) => {
+    if (refresh === true) invalidateAntigravityPlanUsageCache();
     return getAntigravityRuntimeStatus(refresh === true);
   });
 
@@ -7525,12 +7531,13 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     return getAntigravityThoughtLevels(typeof model === 'string' ? model : null);
   });
 
-  // The executable override: a path the user chose, run as is with `acp`.
+  // The executable override: a path the user chose, run as is.
   ipcMainHandle('set-antigravity-cli-path', async (_event, value?: string | null) => {
     const next = typeof value === 'string' ? value.trim() : '';
     const problem = describeAntigravityCliPathProblem(next);
     if (problem) return { ok: false as const, message: problem };
     setAppPreferences({ antigravityCliPath: next });
+    invalidateAntigravityPlanUsageCache();
     return { ok: true as const, status: await getAntigravityRuntimeStatus(true) };
   });
 
@@ -10432,17 +10439,19 @@ async function startSession(
   // (the composer's raw text lacks `/goal` when the objective was drafted).
   const sendsGoalAsIs = (chosenProvider === 'claude' && startGoal.isGoal)
     || (chosenProvider === 'kimi' && startGoal.isGoal && Boolean(startGoal.objective));
+  const usesEmbeddedDesign = chosenProvider === 'antigravity' || isHumanDrivenOnlyProvider(chosenProvider);
   // A goal command goes out verbatim, so a chat's folder note waits for the next message.
   const sendsChatNote = isChat && Boolean(sessionCwd) && !sendsGoalAsIs && !isHumanDrivenOnlyProvider(chosenProvider);
   // An agent only a person may drive gets the message as typed: no notes or
   // effectivePrompt instructions of Aegis's; factual UI selection/canvas state
-  // travels only as ACP embeddedResources.
+  // travels only as ACP embeddedResources. Antigravity also receives design
+  // canvas state via ACP embeddedResources instead of inline <design_context>.
   const runnerPrompt = isHumanDrivenOnlyProvider(chosenProvider) ? sourcePrompt
     : chosenProvider === 'claude' && startGoal.isGoal ? sourcePrompt
     : chosenProvider === 'kimi' && startGoal.isGoal && startGoal.objective
       ? kimiGoalStartPrompt(startGoal.objective)
       : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(chosenProvider, effectiveRunnerPrompt + referenceContext + (payload.draftSessionId ? designContextText(payload.draftSessionId, designSelection) : '') + sessions.buildProjectSourcesContext(normalizedProjectCwd, isolated?.worktreePath || normalizedWorktreePath || sessionCwd, Boolean(isolated) || normalizedEnvMode === 'worktree') + (sendsChatNote && sessionCwd ? `\n\n${chatFolderInstructions(sessionCwd)}` : ''), sessionCwd),
+    await buildRunnerPromptWithMemory(chosenProvider, effectiveRunnerPrompt + referenceContext + (!usesEmbeddedDesign && payload.draftSessionId ? designContextText(payload.draftSessionId, designSelection) : '') + sessions.buildProjectSourcesContext(normalizedProjectCwd, isolated?.worktreePath || normalizedWorktreePath || sessionCwd, Boolean(isolated) || normalizedEnvMode === 'worktree') + (sendsChatNote && sessionCwd ? `\n\n${chatFolderInstructions(sessionCwd)}` : ''), sessionCwd),
   );
   const selectedModel = normalizeProviderModel(chosenProvider, model);
   const selectedBetas = chosenProvider === 'claude' ? normalizeBetas(betas) : undefined;
@@ -10517,10 +10526,10 @@ async function startSession(
   // The task's agent names it in the background; meanwhile the first sentence
   // stands in (and stays, should naming fail), shown as loading.
   const namesItself = sessionScope !== 'dm' && !skipTitleGeneration && Boolean(sourcePrompt);
-  // Naming is a prompt Aegis writes. An agent only a person may drive is never
-  // sent one: its task keeps the first sentence until the agent's own title
-  // for the session arrives over its connection (see session_title).
-  const namedByOneShot = namesItself && !isHumanDrivenOnlyProvider(chosenProvider);
+  // Antigravity names its own sessions over ACP (`session_info_update`), so
+  // skipping a separate naming one-shot avoids spawning an extra agy process
+  // and spending extra quota; human-driven-only providers also skip one-shots.
+  const namedByOneShot = namesItself && chosenProvider !== 'antigravity' && !isHumanDrivenOnlyProvider(chosenProvider);
   const session = sessions.createSession({
     title: (namesItself && generateSessionTitleLocally(sourcePrompt)) || title,
     cwd: sessionCwd,
@@ -10574,7 +10583,7 @@ async function startSession(
   if (payload.draftSessionId) terminalManager.adoptOwner(payload.draftSessionId, session.id);
   // So do designs drawn on the draft's canvas.
   if (payload.draftSessionId) moveSessionDesigns(payload.draftSessionId, session.id);
-  const startEmbeddedResources = isHumanDrivenOnlyProvider(chosenProvider)
+  const startEmbeddedResources = usesEmbeddedDesign
     ? buildHumanDrivenEmbeddedResources(session.id, { selection: designSelection })
     : undefined;
 
@@ -11139,14 +11148,19 @@ async function handleSessionContinueImpl(
   if (session.handoff_pending === 1) {
     sessions.clearSessionHandoffPending(sessionId);
   }
+  const usesEmbeddedDesign = nextProvider === 'antigravity' || isHumanDrivenOnlyProvider(nextProvider);
   // Goal commands reach the agent verbatim: Claude's, and Kimi's `/goal --`
   // start prompt (context appended would become part of the objective).
   // An agent only a person may drive gets the message as typed: no notes or
   // effectivePrompt instructions of Aegis's; factual UI selection/canvas state
-  // travels only as ACP embeddedResources.
+  // travels only as ACP embeddedResources. Antigravity also receives design
+  // canvas and design comment state via ACP embeddedResources.
+  const continueBasePrompt = usesEmbeddedDesign && design?.kind === 'design-comment'
+    ? outgoingPrompt
+    : effectiveRunnerPrompt;
   const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
     : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(nextProvider, effectiveRunnerPrompt + referenceContext + designContextText(sessionId, designSelection) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1)), session.cwd || undefined),
+    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1)), session.cwd || undefined),
     historyBeforeContinue
   );
   const previousOpenCodePermissionMode = normalizeOpenCodePermissionMode(session.opencode_permission_mode);
@@ -11513,7 +11527,7 @@ async function handleSessionContinueImpl(
     // The thread is now in progress from the design's current version.
     if (design) markDesignCommentSent(sessionId, design, createdAt);
   }
-  const nextEmbeddedResources = isHumanDrivenOnlyProvider(nextProvider)
+  const nextEmbeddedResources = usesEmbeddedDesign
     ? buildHumanDrivenEmbeddedResources(sessionId, { selection: designSelection, comment: design, reviewComments })
     : undefined;
   // A hidden /goal prompt has no row, but the ledger still names it.

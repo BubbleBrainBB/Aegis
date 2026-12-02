@@ -65,14 +65,14 @@ import type {
  *   a step that calls tools sends the first call within 60 ms of it.
  * - agy exits by itself when its input closes.
  *
- * Usage boundary (Antigravity Additional Terms, and Google's answer in
- * google-antigravity/antigravity-cli#1493): with a personal Google sign-in,
- * agy may be driven by an interactive client whose session a person drives
- * directly, and may not be a backend worker for another agent, a loop or a
- * queue. So this adapter has no one-shot entry point, attaches only Aegis's
- * design canvas MCP tools (never workflow, sub-session or orchestration
- * tools), reads nothing of agy's but this ACP connection, and the host
- * refuses every prompt a person did not type (antigravity-policy).
+ * Usage boundary (Antigravity Additional Terms §6, updated Dec 1, 2026):
+ * Google permits running the unmodified Antigravity harness through supported
+ * interfaces — including ACP UI wrappers (`agy acp`), headless CLI (`agy -p`),
+ * and invoking it as a tool or subagent from another harness — while still
+ * prohibiting OAuth token extraction outside `agy`, runtime modification, or
+ * raw model proxying. This adapter always runs the unmodified `agy acp` binary
+ * (attaching Aegis's design canvas MCP tools over ACP) and never reads
+ * credentials or internal local state.
  */
 
 type PromptBlock =

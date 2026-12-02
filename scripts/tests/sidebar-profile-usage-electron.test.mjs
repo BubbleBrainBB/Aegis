@@ -33,6 +33,7 @@ const stubs={
  getDevinPlanUsage:()=>counted('devin',()=>window.qa.devinLoggedOut?null:({source:'devin-cli-cache',fetchedAt:Date.now(),subscriptionTier:'Pro',daily:{remainingPercent:75,resetsAt:null},weekly:{remainingPercent:40,resetsAt:null}})),
  getGrokPlanUsage:()=>counted('grok',()=>({source:'grok-acp',fetchedAt:Date.now(),creditUsagePercent:10,currentPeriod:{type:'USAGE_PERIOD_TYPE_WEEKLY',startsAt:null,endsAt:null},subscriptionTier:'Pro',onDemandCap:null,onDemandUsed:null,prepaidBalance:null})),
  getQoderPlanUsage:()=>counted('qoder',()=>({source:'qoder-sdk',fetchedAt:Date.now(),totalUsagePercentage:40,userQuota:null,addOnQuota:null,orgResourcePackage:null,expiresAt:null,userType:'pro'})),
+ getAntigravityPlanUsage:()=>counted('antigravity',()=>({source:'antigravity-cli',fetchedAt:Date.now(),quotasAvailable:true,description:null,groups:[{name:'Gemini Models',description:null,buckets:[{id:'gemini-5h',name:'Five Hour Limit Remaining',description:null,window:'5h',remainingPercent:96,resetsAt:null},{id:'gemini-weekly',name:'Weekly Limit Remaining',description:null,window:'weekly',remainingPercent:94,resetsAt:null}]}],remainingCredits:0,upgradeUri:null})),
  getAgentUsageReport:async(provider,days)=>{calls.push(provider+':'+days);if(days===365&&historyHold)await new Promise(resolve=>pendingHistory.push(resolve));if(fail||provider==='deepseek')throw Error('Unavailable');const tokens=provider==='bubble'?(days===365?12000000:1200000):provider==='claude'&&days===365?7800000:0;return {rangeDays:days,totals:{inputTokens:tokens,outputTokens:0,totalTokens:tokens,totalCostUsd:0,sessionCount:provider==='kimi'?2:tokens?1:0,cacheReadTokens:0,cacheHitRate:0},models:[],daily:[{date:new Date().toISOString().slice(0,10),totalTokens:tokens,byModel:{}}]};},
 };
 window.electron=new Proxy(stubs,{get:(t,k)=>k in t?t[k]:autoStub()});
@@ -76,11 +77,12 @@ app.whenReady().then(async()=>{
   await shot('profile-menu');
   await key('Escape');await click(ring);
   // First open: plan providers are known up front; Claude is still loading.
-  await until('document.querySelectorAll("[data-usage-provider]").length===5');
+  await until('document.querySelectorAll("[data-usage-provider]").length===6');
   await until('document.querySelector('+JSON.stringify(row('codex'))+').textContent.includes("85%")');
   assert.equal(await js('!!document.querySelector('+JSON.stringify(row('claude')+' .usage-skeleton')+')'),true,'slow provider shows a skeleton without blocking others');
   assert.ok((await rowText('codex')).includes('64%') && (await rowText('codex')).includes('Pro'),'codex windows and tier');
   assert.ok((await rowText('devin')).includes('75%') && (await rowText('devin')).includes('40%'),'devin daily and weekly quota');
+  assert.ok((await rowText('antigravity')).includes('96%') && (await rowText('antigravity')).includes('94%'),'antigravity 5-hour and weekly windows');
   assert.equal(await js('document.querySelectorAll("[aria-label=\\"Tokens, last 30 days\\"] .usage-skeleton").length>0'),true,'ledger waits behind placeholders');
   assert.equal(await js('!!document.querySelector(".usage-refresh-line")'),false,'first load is not a refresh');
   await shot('usage-loading');
@@ -92,7 +94,7 @@ app.whenReady().then(async()=>{
   assert.ok((await rowText('bubble')).includes('1.2M'),'tokens in the ledger');
   assert.ok((await rowText('kimi')).includes('—'),'sessions without token counts');
   assert.ok((await rowText('deepseek')).includes('—') && (await rowStatus('deepseek')).includes('Unavailable'),'unavailable usage is flagged');
-  assert.deepEqual(await js('[...document.querySelectorAll(".usage-idle [data-usage-provider]")].map(e=>e.dataset.usageProvider)'),['opencode','pi','mimo','minimax','antigravity'],'providers with no usage collapse into logos');
+  assert.deepEqual(await js('[...document.querySelectorAll(".usage-idle [data-usage-provider]")].map(e=>e.dataset.usageProvider)'),['opencode','pi','mimo','minimax'],'providers with no usage collapse into logos');
   const menuBounds=await rect('.usage-menu');
   const ringBounds=await rect(ring);
   assert.ok(menuBounds.x>=ringBounds.right && menuBounds.bottom<=768 && menuBounds.y>=0,'usage opens beside its ring inside the viewport');

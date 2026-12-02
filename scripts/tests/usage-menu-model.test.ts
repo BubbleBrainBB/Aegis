@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
-  claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
 } from '../../src/ui/utils/usage-menu-model';
-import type { ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
+import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
 
 // Claude: 5-hour and weekly windows, tier from the subscription; API accounts have no plan.
 const claude = {
@@ -102,6 +102,44 @@ for (const status of ['no-key', 'unsupported', 'unauthorized', 'unavailable'] as
 assert.equal(deepseekPlan(balance({ balances: [] })), null);
 assert.equal(deepseekPlan(null), null);
 assert.equal(deepseekPlan([] as unknown as DeepseekBalanceReport), null, 'a malformed bridge answer is not a balance');
+
+// Antigravity: primary Gemini group ordered 5-hour then Weekly; API-key accounts have no plan.
+const antigravity: AntigravityPlanUsageReport = {
+  source: 'antigravity-cli',
+  fetchedAt: 1,
+  quotasAvailable: true,
+  description: null,
+  groups: [
+    {
+      name: 'Gemini Models',
+      description: 'Models within this group: Gemini 4 Neon',
+      buckets: [
+        { id: 'gemini-weekly', name: 'Weekly Limit Remaining', description: null, window: 'weekly', remainingPercent: 94.4, resetsAt: 1_800_000_000_000 },
+        { id: 'gemini-5h', name: 'Five Hour Limit Remaining', description: null, window: '5h', remainingPercent: 95.5, resetsAt: 1_799_000_000_000 },
+      ],
+    },
+    {
+      name: 'Claude and GPT models',
+      description: null,
+      buckets: [
+        { id: '3p-weekly', name: 'Weekly Limit Remaining', description: null, window: 'weekly', remainingPercent: 100, resetsAt: null },
+      ],
+    },
+  ],
+  remainingCredits: 0,
+  upgradeUri: null,
+};
+assert.deepEqual(antigravityPlan(antigravity), {
+  tier: null,
+  windows: [
+    { label: '5-hour', remaining: 96, resetsAt: 1_799_000_000_000 },
+    { label: 'Weekly', remaining: 94, resetsAt: 1_800_000_000_000 },
+  ],
+}, '5-hour comes before Weekly and rounds to integer percent');
+assert.equal(antigravityPlan({ ...antigravity, quotasAvailable: false, groups: [] }), null, 'API-key sessions have no plan');
+assert.equal(antigravityPlan({ ...antigravity, groups: [] }), null);
+assert.equal(antigravityPlan(null), null);
+assert.equal(antigravityPlan([] as unknown as AntigravityPlanUsageReport), null, 'malformed answer is ignored');
 
 // Tokens use the daily series, as the detail page does.
 const usage = { totals: { sessionCount: 2, totalTokens: 999 }, daily: [{ date: '2026-09-20', totalTokens: 1200000 }] } as ClaudeUsageReport;
