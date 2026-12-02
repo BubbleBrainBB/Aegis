@@ -98,7 +98,7 @@ assert.ok(
 );
 ok('ipc + bridge + runtime probe');
 
-const providerUtils = read('src/ui/utils/provider.ts');
+const providerUtils = read('src/ui/utils/provider.ts') + read('src/ui/utils/provider-catalog.ts');
 assert.ok(providerUtils.includes("{ id: 'qoder', label: 'Qoder' }"), 'ui provider list must include qoder');
 assert.ok(
   read('src/ui/components/ProviderPicker.tsx').includes('QoderLogo') &&

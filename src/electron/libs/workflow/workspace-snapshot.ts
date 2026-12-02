@@ -52,14 +52,16 @@ export async function repoInfo(cwd: string): Promise<RepoInfo> {
   return { root: realRoot, relative: path.relative(realRoot, realCwd) };
 }
 
+/** Shared by all worktrees of a project, including nested folders and symlink aliases. */
+export async function repositoryKey(cwd: string): Promise<string> {
+  const dir = (await execFileAsync('git', ['rev-parse', '--git-common-dir'], { cwd, timeout: 5000 })).stdout.trim();
+  return fs.realpath(path.resolve(cwd, dir));
+}
+
 /** Whether two folders belong to the same repository (any of its worktrees). */
 export async function sameRepository(a: string, b: string): Promise<boolean> {
-  const commonDir = async (cwd: string) => {
-    const dir = (await execFileAsync('git', ['rev-parse', '--git-common-dir'], { cwd, timeout: 5000 })).stdout.trim();
-    return fs.realpath(path.resolve(cwd, dir));
-  };
   try {
-    return (await commonDir(a)) === (await commonDir(b));
+    return (await repositoryKey(a)) === (await repositoryKey(b));
   } catch {
     return false;
   }

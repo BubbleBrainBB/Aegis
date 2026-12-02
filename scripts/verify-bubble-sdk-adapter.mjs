@@ -268,7 +268,7 @@ assert.ok(
   'IPC handlers must label, resume, and persist Bubble sessions and serve the model config'
 );
 
-const providerUtils = read('src/ui/utils/provider.ts');
+const providerUtils = read('src/ui/utils/provider.ts') + read('src/ui/utils/provider-catalog.ts');
 const composerSelection = read('src/ui/hooks/useComposerAgentSelection.ts');
 assert.ok(
   providerUtils.includes("{ id: 'bubble', label: 'Bubble' }") &&

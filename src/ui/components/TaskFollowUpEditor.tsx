@@ -11,7 +11,7 @@ import { useComposerCapabilityMenu } from '../hooks/useClaudeSkillAutocomplete';
 import { useProjectFileMentions } from '../hooks/useProjectFileMentions';
 import { buildCodexReferencePayload, type CodexReferencePayload } from '../utils/codex-composer';
 import { buildPromptWithProjectFileMentions } from '../utils/project-file-mention-context';
-import { insertProjectFileMention } from '../utils/project-file-mentions';
+import { insertProjectFileMention, type ProjectFileSuggestion } from '../utils/project-file-mentions';
 import type { Attachment, SessionView } from '../types';
 
 /** What a task follow-up sends: the text as typed, plus what the runtime needs. */
@@ -127,10 +127,10 @@ export const TaskFollowUpEditor = forwardRef<
     });
   };
 
-  const selectProjectFile = (file: { path: string; relativePath?: string }) => {
+  const selectProjectFile = (file: ProjectFileSuggestion) => {
     const mention = projectFileMentions.mention;
     if (!cwd || !mention) return;
-    const next = insertProjectFileMention(value, mention, file.relativePath || file.path);
+    const next = insertProjectFileMention(value, mention, file);
     onChange(next.prompt);
     setCursorIndex(next.cursorIndex);
     focusAt(next.cursorIndex);

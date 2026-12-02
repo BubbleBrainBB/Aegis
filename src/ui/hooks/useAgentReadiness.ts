@@ -1,22 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentProvider, AgentRuntimeDirectoryReport, AgentRuntimeEntry } from '../types';
 
-export type AgentReadinessState =
-  | 'checking'
-  | 'ready'
-  | 'needs_login'
-  | 'needs_config'
-  | 'missing'
-  | 'error';
-
-export interface AgentReadinessEntry {
-  provider: AgentProvider;
-  label: string;
-  state: AgentReadinessState;
-  summary: string;
-  detail: string;
-  command?: string | null;
-}
+export type { AgentReadinessEntry, AgentReadinessState } from '../utils/agent-readiness-types';
+import type { AgentReadinessEntry, AgentReadinessState } from '../utils/agent-readiness-types';
 
 export interface AgentReadinessResult {
   entries: AgentReadinessEntry[];

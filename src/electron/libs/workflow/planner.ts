@@ -66,6 +66,11 @@ This request comes from a chat session, member "${CURRENT_SESSION_AGENT}". "You"
     : '';
   return `You are the workflow planner for Aegis, an app that runs several coding agents together. Turn the user's request into a workflow. Do not use any tools, do not read or write files, and do not do the task itself.
 
+Aegis handles selection of the planner, project planner preferences, proposal revisions, and confirmation outside the execution plan. When the request mentions these controls, treat them as already handled by the app.
+Exclude them from members, tasks, acceptance, assumptions and unsupported.
+Aegis presents the proposal and waits for the user's confirmation before running it. Never add an "ask" step to approve the proposal or its member assignments. Reserve "ask" for a separate decision needed during execution.
+Assign a planner provider an execution role only if the user also requests it for that work or you independently select it for the task.
+
 Available members (use these exact names for "agent"; each may appear more than once):
 ${roster}
 

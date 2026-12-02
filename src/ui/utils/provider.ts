@@ -1,21 +1,7 @@
 import { rendererStateStorage } from './renderer-state-storage';
 import type { AgentProvider } from '../types';
 
-export const PROVIDERS: Array<{ id: AgentProvider; label: string }> = [
-  { id: 'claude', label: 'Claude Code' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'opencode', label: 'OpenCode' },
-  { id: 'kimi', label: 'Kimi Code' },
-  { id: 'grok', label: 'Grok Build' },
-  { id: 'pi', label: 'Pi' },
-  { id: 'qoder', label: 'Qoder' },
-  { id: 'bubble', label: 'Bubble' },
-  { id: 'deepseek', label: 'DeepSeek Harness' },
-  { id: 'devin', label: 'Devin' },
-  { id: 'mimo', label: 'MiMo Code' },
-  { id: 'minimax', label: 'MiniMax Code' },
-  { id: 'antigravity', label: 'Antigravity' },
-];
+export { PROVIDERS } from './provider-catalog';
 
 const STORAGE_KEY = 'cowork.preferredProvider';
 

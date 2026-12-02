@@ -702,7 +702,7 @@ assert.ok(
   }
 }
 
-const providers = read('src/ui/utils/provider.ts');
+const providers = read('src/ui/utils/provider.ts') + read('src/ui/utils/provider-catalog.ts');
 const picker = read('src/ui/components/ProviderPicker.tsx');
 const onboarding = read('src/ui/components/onboarding/AgentOnboardingView.tsx');
 const deepseekLogo = read('src/ui/components/DeepseekLogo.tsx');

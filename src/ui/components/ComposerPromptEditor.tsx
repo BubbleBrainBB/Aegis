@@ -15,6 +15,7 @@ import { parseSessionLink } from '../../shared/session-links';
 import { createPortal } from 'react-dom';
 import { TaskReference } from './TaskReference';
 import { getFileTypeIconVisual } from './FileTypeIcon';
+import { mentionProvider, providerMentionName } from '../utils/agent-mentions';
 import { extractProjectFileMentions } from '../utils/project-file-mentions';
 import { extractKnownSiteLinkTokens } from '../utils/known-site-links';
 import { faviconUrlForHostname, isFaviconPlaceholder } from '../utils/link-favicons';
@@ -457,6 +458,8 @@ function createMentionNode(path: string, rawText: string): HTMLSpanElement {
   chip.dataset.segmentType = 'mention';
   chip.dataset.rawText = rawText;
   chip.dataset.mentionPath = path;
+  const provider = mentionProvider(path);
+  if (provider) chip.dataset.agentProvider = provider;
   chip.contentEditable = 'false';
   chip.spellcheck = false;
   chip.title = path;
@@ -467,7 +470,7 @@ function createMentionNode(path: string, rawText: string): HTMLSpanElement {
   chip.style.color = 'var(--composer-mention-chip-text)';
 
   const icon = document.createElement('span');
-  const iconVisual = getFileTypeIconVisual(basenameOfPath(path));
+  const iconVisual = provider ? null : getFileTypeIconVisual(basenameOfPath(path));
   icon.setAttribute('aria-hidden', 'true');
   icon.className = 'h-3.5 w-3.5 shrink-0';
   if (iconVisual) {
@@ -486,7 +489,7 @@ function createMentionNode(path: string, rawText: string): HTMLSpanElement {
 
   const label = document.createElement('span');
   label.className = 'truncate font-mono text-[11px]';
-  label.textContent = `@${basenameOfPath(path)}`;
+  label.textContent = `@${provider ? providerMentionName(provider) : basenameOfPath(path)}`;
 
   if (iconVisual) {
     chip.append(icon);
