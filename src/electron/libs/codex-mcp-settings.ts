@@ -14,7 +14,7 @@ import { NODE_REPL_SERVER_NAME } from '../../shared/computer-use';
 // read exactly once to seed that catalog and is never written. At runtime the
 // catalog is supplied to `codex app-server` through `-c` overrides, so Aegis
 // does not need to repoint CODEX_HOME merely to isolate MCP configuration.
-function userCodexConfigPath(): string {
+export function userCodexConfigPath(): string {
   return process.env.AEGIS_CODEX_USER_CONFIG_PATH?.trim() || join(homedir(), '.codex', 'config.toml');
 }
 
@@ -380,6 +380,8 @@ export function buildCodexMcpConfigOverrideArgs(options?: {
   computerUsePolicy?: ComputerUseSpawnPolicy;
   /** Whether Computer use's read tools ask Aegis before they run; see buildComputerUseMcpOverrideArgs. */
   computerUseReadsAsk?: boolean;
+  /** Shared read-only process: disable all known MCP servers and apps at spawn and never inject Computer Use. */
+  readOnlyProcess?: boolean;
 }): string[] {
   const text = readText();
   const sections = findMcpSections(splitLines(text));
@@ -424,6 +426,12 @@ export function buildCodexMcpConfigOverrideArgs(options?: {
 
     if (hasUrl) pushOverride('url', `"${escapeString(config.url!.trim())}"`);
     else pushOverride('command', `"${escapeString(config.command!.trim())}"`);
+
+    if (options?.readOnlyProcess) {
+      pushOverride('enabled', 'false');
+      continue;
+    }
+
     if (config.args && config.args.length > 0) pushOverride('args', serializeArgs(config.args));
     if (config.env && Object.keys(config.env).length > 0) pushOverride('env', serializeEnv(config.env));
     if (config.headers && Object.keys(config.headers).length > 0) {
@@ -443,6 +451,11 @@ export function buildCodexMcpConfigOverrideArgs(options?: {
       if (!key || !value) continue;
       pushOverride(key, value);
     }
+  }
+
+  if (options?.readOnlyProcess) {
+    args.push('-c', 'features.apps=false');
+    return args;
   }
 
   args.push(

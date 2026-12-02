@@ -16,9 +16,11 @@ import type {
 } from './types';
 import {
   CodexAppServerManager,
+  CodexRpcTransportError,
   CodexThreadBindingError,
   type CodexReviewTarget,
 } from './codex-app-server-manager';
+import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
 import { isDev } from '../../util';
 import {
   AEGIS_BLOCKED_BROWSER_OPEN_MESSAGE,
@@ -323,6 +325,8 @@ interface StreamingThinkingState {
 export interface CodexAdapterOptions {
   /** Test seam; production creates one fresh manager for every active thread. */
   managerFactory?: (threadId: string) => CodexAppServerManager;
+  /** Test seam for the persistent shared manager used by ephemeral and read-only workflow threads. */
+  readOnlyManagerFactory?: () => CodexAppServerManager;
 }
 
 export class CodexAdapter implements ProviderAdapter {
@@ -333,9 +337,14 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** Process used only for provider-wide discovery/settings operations. */
   private manager: CodexAppServerManager;
-  /** One app-server process owner per active Aegis thread. */
+  /** Persistent shared process for ephemeral (e.g. task naming) and read-only workflow threads. */
+  private readOnlyManager: CodexAppServerManager | null = null;
+  /** Every shared read-only manager created by this adapter (including draining instances). */
+  private sharedReadOnlyManagers = new WeakSet<CodexAppServerManager>();
+  /** One app-server process owner per active Aegis thread (or the shared read-only manager). */
   private runtimeManagers = new Map<string, CodexAppServerManager>();
   private readonly managerFactory: (threadId: string) => CodexAppServerManager;
+  private readonly readOnlyManagerFactory: () => CodexAppServerManager;
   private sessions = new Map<string, ActiveSession>();
   /** Resume cursors claimed while a per-thread app-server is still starting. */
   private providerThreadClaims = new Map<string, string>();
@@ -349,6 +358,8 @@ export class CodexAdapter implements ProviderAdapter {
   private activeLifecycleOperations = new Set<Promise<void>>();
   /** Processes removed from ownership but not yet confirmed exited. */
   private retiringManagers = new Map<CodexAppServerManager, Promise<void>>();
+  /** Per-thread abort controllers for in-flight createSession calls (so Stop cancels immediately). */
+  private inFlightStartAborts = new Map<string, AbortController>();
   /** Invalidates in-flight thread operations when all runtimes are reset. */
   private adapterLifecycleEpoch = 0;
   /** Exclusive adapter-wide stop/auth-reset barrier; new starts wait behind it. */
@@ -413,6 +424,11 @@ export class CodexAdapter implements ProviderAdapter {
     this.managerFactory =
       options.managerFactory ??
       ((threadId) => new CodexAppServerManager(binaryPath, resolveClientVersion(), { callerSessionId: threadId }));
+    this.readOnlyManagerFactory =
+      options.readOnlyManagerFactory ??
+      (options.managerFactory
+        ? () => options.managerFactory!('readonly')
+        : () => new CodexAppServerManager(binaryPath, resolveClientVersion(), { readOnly: true }));
     this.manager = new CodexAppServerManager(binaryPath, resolveClientVersion());
     this.setupEventForwarding(this.manager);
     computerUseGrants.on('change', this.grantListener);
@@ -429,11 +445,31 @@ export class CodexAdapter implements ProviderAdapter {
       listener: (payload: any) => void
     ): void => {
       manager.on(event, (payload: any) => {
-        if (
-          ownerThreadId &&
-          this.runtimeManagers.get(ownerThreadId) !== manager
-        ) {
-          return;
+        if (ownerThreadId) {
+          if (this.runtimeManagers.get(ownerThreadId) !== manager) {
+            return;
+          }
+        } else if (this.sharedReadOnlyManagers.has(manager)) {
+          const eventThreadId =
+            payload && typeof payload === 'object'
+              ? typeof payload.threadId === 'string'
+                ? payload.threadId
+                : typeof payload.aegisThreadId === 'string'
+                  ? payload.aegisThreadId
+                  : null
+              : null;
+          if (eventThreadId) {
+            if (this.runtimeManagers.get(eventThreadId) !== manager) {
+              return;
+            }
+          } else if (
+            event !== 'process_exit' &&
+            event !== 'process_error' &&
+            this.readOnlyManager !== manager &&
+            this.threadsOnManager(manager).length === 0
+          ) {
+            return;
+          }
         }
         listener(payload);
       });
@@ -781,8 +817,12 @@ export class CodexAdapter implements ProviderAdapter {
         confirmed: confirmed === true,
         ...(noTurn === true ? { noTurn: true } : {}),
       });
-      if (cleaned && ownerThreadId === aegisThreadId && managerTerminating !== true) {
-        this.releaseRuntimeManager(aegisThreadId, manager);
+      if (cleaned && managerTerminating !== true) {
+        if (ownerThreadId === aegisThreadId) {
+          this.releaseRuntimeManager(aegisThreadId, manager);
+        } else if (this.sharedReadOnlyManagers.has(manager)) {
+          this.releaseSharedReadOnlyThread(aegisThreadId, manager, false);
+        }
       }
       this.releaseThreadLifecycleEpochIfIdle(aegisThreadId);
     });
@@ -804,9 +844,23 @@ export class CodexAdapter implements ProviderAdapter {
       this.emit({ type: 'model_catalog_updated', threadId: null, models });
     });
 
+    on('app_list_updated', () => {
+      if (manager === this.manager) {
+        this.readOnlyManager?.invalidateMcpServerNameCache();
+      }
+    });
+
     on('process_exit', ({ code, signal }) => {
       // A per-thread process failure must not poison unrelated Codex threads.
-      const affectedThreadIds = ownerThreadId ? [ownerThreadId] : [];
+      const isSharedReadOnly = !ownerThreadId && this.sharedReadOnlyManagers.has(manager);
+      if (isSharedReadOnly && this.readOnlyManager === manager) {
+        this.readOnlyManager = null;
+      }
+      const affectedThreadIds = ownerThreadId
+        ? [ownerThreadId]
+        : isSharedReadOnly
+          ? this.threadsOnManager(manager)
+          : [];
       for (const threadId of affectedThreadIds) {
         if (this.runtimeManagers.get(threadId) !== manager) continue;
         this.interruptCompaction(threadId);
@@ -827,7 +881,15 @@ export class CodexAdapter implements ProviderAdapter {
     });
 
     on('process_error', (error: Error) => {
-      const affectedThreadIds = ownerThreadId ? [ownerThreadId] : [];
+      const isSharedReadOnly = !ownerThreadId && this.sharedReadOnlyManagers.has(manager);
+      if (isSharedReadOnly && this.readOnlyManager === manager) {
+        this.readOnlyManager = null;
+      }
+      const affectedThreadIds = ownerThreadId
+        ? [ownerThreadId]
+        : isSharedReadOnly
+          ? this.threadsOnManager(manager)
+          : [];
       for (const threadId of affectedThreadIds) {
         if (this.runtimeManagers.get(threadId) !== manager) continue;
         this.interruptCompaction(threadId);
@@ -1007,6 +1069,7 @@ export class CodexAdapter implements ProviderAdapter {
         return;
       }
       for (const sessionThreadId of this.sessions.keys()) {
+        if (this.runtimeManagers.get(sessionThreadId) !== manager) continue;
         this.emit({ type: 'message', threadId: sessionThreadId, message });
       }
     });
@@ -1403,10 +1466,12 @@ export class CodexAdapter implements ProviderAdapter {
       remoteMarketplaceName: input.remoteMarketplaceName,
       pluginName: input.pluginName,
     });
+    this.readOnlyManager?.invalidateMcpServerNameCache();
   }
 
   async uninstallPlugin(input: ProviderUninstallPluginInput): Promise<void> {
     await this.manager.uninstallPlugin({ pluginId: input.pluginId });
+    this.readOnlyManager?.invalidateMcpServerNameCache();
   }
 
   private runtimeManagerForThread(threadId: string): CodexAppServerManager {
@@ -1510,22 +1575,169 @@ export class CodexAdapter implements ProviderAdapter {
     return retirement;
   }
 
+  private isSharedReadOnlySession(input: ProviderSessionStartInput): boolean {
+    return input.ephemeral === true || getWorkflowSessionPolicy(input.threadId)?.readOnly === true;
+  }
+
+  private threadsOnManager(manager: CodexAppServerManager): string[] {
+    const ids: string[] = [];
+    for (const [threadId, owner] of this.runtimeManagers.entries()) {
+      if (owner === manager) ids.push(threadId);
+    }
+    return ids;
+  }
+
+  private getOrCreateReadOnlyManager(): CodexAppServerManager {
+    if (!this.readOnlyManager) {
+      const manager = this.readOnlyManagerFactory();
+      this.sharedReadOnlyManagers.add(manager);
+      this.readOnlyManager = manager;
+      this.setupEventForwarding(manager);
+    }
+    return this.readOnlyManager;
+  }
+
+  private retireSharedManager(manager: CodexAppServerManager): Promise<void> {
+    const existing = this.retiringManagers.get(manager);
+    if (existing) return existing;
+
+    if (this.readOnlyManager === manager) {
+      this.readOnlyManager = null;
+    }
+
+    let resolveRetirement!: () => void;
+    let rejectRetirement!: (error: unknown) => void;
+    const retirement = new Promise<void>((resolve, reject) => {
+      resolveRetirement = resolve;
+      rejectRetirement = reject;
+    });
+    this.retiringManagers.set(manager, retirement);
+
+    let stopping: Promise<void>;
+    try {
+      stopping = manager.stop();
+    } catch (error) {
+      stopping = Promise.reject(error);
+    }
+
+    for (const threadId of this.threadsOnManager(manager)) {
+      this.runtimeManagers.delete(threadId);
+      this.releaseThreadLifecycleEpochIfIdle(threadId);
+    }
+
+    void stopping.then(resolveRetirement, rejectRetirement);
+    void retirement.then(
+      () => this.retiringManagers.delete(manager),
+      () => this.retiringManagers.delete(manager)
+    );
+    return retirement;
+  }
+
+  private releaseSharedReadOnlyThread(
+    threadId: string,
+    manager: CodexAppServerManager,
+    transportFailed: boolean
+  ): void {
+    if (this.runtimeManagers.get(threadId) === manager) {
+      this.runtimeManagers.delete(threadId);
+    }
+    this.releaseThreadLifecycleEpochIfIdle(threadId);
+
+    if (transportFailed && this.readOnlyManager === manager) {
+      this.readOnlyManager = null;
+    }
+
+    if (this.readOnlyManager !== manager && this.threadsOnManager(manager).length === 0) {
+      void this.retireSharedManager(manager).catch((error) => {
+        console.warn('[CodexAdapter] failed to stop shared read-only runtime:', threadId, error);
+      });
+    }
+  }
+
+  /**
+   * Force-retire a wedged or dead shared read-only manager: fail and detach all
+   * sibling threads attached to it so none linger on a hung process, and stop
+   * the child immediately (SIGTERM → SIGKILL).
+   */
+  private failSharedReadOnlyManager(
+    manager: CodexAppServerManager,
+    failingThreadId: string,
+    error: Error
+  ): void {
+    if (this.readOnlyManager === manager) {
+      this.readOnlyManager = null;
+    }
+    const siblingThreadIds = this.threadsOnManager(manager).filter(
+      (id) => id !== failingThreadId
+    );
+    if (this.runtimeManagers.get(failingThreadId) === manager) {
+      this.runtimeManagers.delete(failingThreadId);
+    }
+    this.releaseThreadLifecycleEpochIfIdle(failingThreadId);
+    for (const siblingId of siblingThreadIds) {
+      const hadSession = this.sessions.has(siblingId);
+      this.inFlightStartAborts.get(siblingId)?.abort();
+      this.interruptCompaction(siblingId);
+      this.pendingManualCompacts.delete(siblingId);
+      this.finalizeStreamingAssistant(siblingId);
+      this.clearStreamingState(siblingId);
+      if (hadSession) {
+        this.updateSessionStatus(siblingId, 'error');
+        this.emit({ type: 'error', threadId: siblingId, error });
+      }
+      if (this.runtimeManagers.get(siblingId) === manager) {
+        this.runtimeManagers.delete(siblingId);
+      }
+      this.sessions.delete(siblingId);
+      this.imageGenerationItems.delete(siblingId);
+      this.releaseThreadLifecycleEpochIfIdle(siblingId);
+    }
+    void this.retireSharedManager(manager).catch((stopError) => {
+      console.warn('[CodexAdapter] failed to retire wedged shared read-only runtime:', stopError);
+    });
+  }
+
   private releaseRuntimeManager(
     threadId: string,
     expectedManager?: CodexAppServerManager
   ): void {
     const manager = this.runtimeManagers.get(threadId);
     if (!manager || (expectedManager && manager !== expectedManager)) return;
+    if (this.sharedReadOnlyManagers.has(manager)) {
+      this.releaseSharedReadOnlyThread(threadId, manager, false);
+      return;
+    }
     void this.retireRuntimeManager(threadId, manager).catch((error) => {
       console.warn('[CodexAdapter] failed to stop thread runtime:', threadId, error);
     });
+  }
+
+  private async acquireReadOnlyRuntimeManager(threadId: string): Promise<CodexAppServerManager> {
+    computerUseGrants.revokeThread(threadId, 'runtime-replaced');
+    const previous = this.runtimeManagers.get(threadId);
+    if (previous) {
+      if (this.sharedReadOnlyManagers.has(previous)) {
+        previous.disposeSessionResources(threadId);
+        this.releaseSharedReadOnlyThread(threadId, previous, false);
+      } else {
+        await this.retireRuntimeManager(threadId, previous);
+      }
+    }
+    const manager = this.getOrCreateReadOnlyManager();
+    this.runtimeManagers.set(threadId, manager);
+    return manager;
   }
 
   private async replaceRuntimeManager(threadId: string): Promise<CodexAppServerManager> {
     computerUseGrants.revokeThread(threadId, 'runtime-replaced');
     const previous = this.runtimeManagers.get(threadId);
     if (previous) {
-      await this.retireRuntimeManager(threadId, previous);
+      if (this.sharedReadOnlyManagers.has(previous)) {
+        previous.disposeSessionResources(threadId);
+        this.releaseSharedReadOnlyThread(threadId, previous, false);
+      } else {
+        await this.retireRuntimeManager(threadId, previous);
+      }
     }
     const manager = this.managerFactory(threadId);
     this.runtimeManagers.set(threadId, manager);
@@ -1536,6 +1748,11 @@ export class CodexAdapter implements ProviderAdapter {
   /** Runtime diagnostics used by the focused process-isolation E2E. */
   getRuntimeProcessId(threadId: string): number | null {
     return this.runtimeManagers.get(threadId)?.getProcessId() ?? null;
+  }
+
+  /** PID of the persistent shared read-only app-server, if spawned. */
+  getReadOnlyProcessId(): number | null {
+    return this.readOnlyManager?.getProcessId() ?? null;
   }
 
   getRuntimeCount(): number {
@@ -1583,8 +1800,13 @@ export class CodexAdapter implements ProviderAdapter {
     }
     let manager: CodexAppServerManager | null = null;
     let created: Awaited<ReturnType<CodexAppServerManager['createSession']>>;
+    const startAbort = new AbortController();
+    this.inFlightStartAborts.set(input.threadId, startAbort);
     try {
-      manager = await this.replaceRuntimeManager(input.threadId);
+      manager = this.isSharedReadOnlySession(input)
+        ? await this.acquireReadOnlyRuntimeManager(input.threadId)
+        : await this.replaceRuntimeManager(input.threadId);
+      this.assertLifecycleCurrent(input.threadId, threadEpoch, adapterEpoch, manager);
       created = await manager.createSession(
         input.threadId,
         input.cwd,
@@ -1596,14 +1818,33 @@ export class CodexAdapter implements ProviderAdapter {
           codexReasoningEffort: input.codexReasoningEffort,
           codexFastMode: input.codexFastMode,
           ephemeral: input.ephemeral,
-        }
+        },
+        startAbort.signal
       );
       this.assertLifecycleCurrent(input.threadId, threadEpoch, adapterEpoch, manager);
       this.assertProviderThreadAvailable(created.providerThreadId, input.threadId);
     } catch (error) {
-      if (manager) this.releaseRuntimeManager(input.threadId, manager);
+      if (manager) {
+        if (this.sharedReadOnlyManagers.has(manager)) {
+          const threadCancelledOnly =
+            startAbort.signal.aborted &&
+            error instanceof CodexRpcTransportError &&
+            error.reason === 'stopped';
+          if (error instanceof CodexRpcTransportError && !threadCancelledOnly) {
+            this.failSharedReadOnlyManager(manager, input.threadId, error);
+          } else {
+            manager.disposeSessionResources(input.threadId);
+            this.releaseSharedReadOnlyThread(input.threadId, manager, false);
+          }
+        } else {
+          this.releaseRuntimeManager(input.threadId, manager);
+        }
+      }
       throw error;
     } finally {
+      if (this.inFlightStartAborts.get(input.threadId) === startAbort) {
+        this.inFlightStartAborts.delete(input.threadId);
+      }
       if (
         resumeCursor &&
         this.providerThreadClaims.get(resumeCursor) === input.threadId
@@ -1621,7 +1862,9 @@ export class CodexAdapter implements ProviderAdapter {
       model,
     };
     this.sessions.set(input.threadId, session);
-    this.lastStartInput.set(input.threadId, { ...input, codexGoal: undefined });
+    if (!input.ephemeral) {
+      this.lastStartInput.set(input.threadId, { ...input, codexGoal: undefined });
+    }
 
     // Emit system init
     this.emit({
@@ -1821,6 +2064,7 @@ export class CodexAdapter implements ProviderAdapter {
     // Synchronously invalidate running and queued start/stop work. The
     // provider contract requires disposeSession itself to be synchronous.
     this.bumpThreadLifecycleEpoch(threadId);
+    this.inFlightStartAborts.get(threadId)?.abort();
     const manager = this.runtimeManagers.get(threadId);
     if (!manager) return false;
     // Dismiss approval cards while this manager still owns event routing, but
@@ -1828,10 +2072,15 @@ export class CodexAdapter implements ProviderAdapter {
     // runner's interrupt gate.
     computerUseGrants.revokeThread(threadId, 'disposed');
     manager.disposeSessionResources(threadId);
-    void this.retireRuntimeManager(threadId, manager).catch((error) => {
-      console.warn('[CodexAdapter] failed to dispose thread runtime:', threadId, error);
-    });
+    if (this.sharedReadOnlyManagers.has(manager)) {
+      this.releaseSharedReadOnlyThread(threadId, manager, false);
+    } else {
+      void this.retireRuntimeManager(threadId, manager).catch((error) => {
+        console.warn('[CodexAdapter] failed to dispose thread runtime:', threadId, error);
+      });
+    }
     this.sessions.delete(threadId);
+    this.lastStartInput.delete(threadId);
     this.clearStreamingState(threadId);
     this.activeCompactions.delete(threadId);
     this.lastKnownContextTokens.delete(threadId);
@@ -1847,6 +2096,9 @@ export class CodexAdapter implements ProviderAdapter {
     if (shutdown) await shutdown;
     const threadEpoch = this.bumpThreadLifecycleEpoch(threadId);
     const adapterEpoch = this.adapterLifecycleEpoch;
+    // Cancel an in-flight startSession (e.g. blocked in thread/start) so
+    // stopSession does not sit behind a 300s start timeout in threadLifecycleTails.
+    this.inFlightStartAborts.get(threadId)?.abort();
     return this.runThreadLifecycle(threadId, async () => {
       this.assertLifecycleCurrent(threadId, threadEpoch, adapterEpoch);
       await this.stopSessionLocked(threadId);
@@ -1882,6 +2134,9 @@ export class CodexAdapter implements ProviderAdapter {
     // createSession can win the microtask race and publish a live session
     // after stopAll has already been requested.
     this.adapterLifecycleEpoch += 1;
+    for (const controller of this.inFlightStartAborts.values()) {
+      controller.abort();
+    }
     const run = previous
       .catch(() => undefined)
       .then(operation);
@@ -1899,9 +2154,26 @@ export class CodexAdapter implements ProviderAdapter {
   private async stopRuntimeProcesses(): Promise<void> {
     // Retire known owners first. cleanupGeneration rejects in-flight RPCs, so
     // lifecycle operations waiting on create/interrupt can drain promptly.
-    const firstRetirements = [...this.runtimeManagers.entries()].map(
-      ([threadId, manager]) => this.retireRuntimeManager(threadId, manager)
-    );
+    const retireEntries = (entries: Array<[string, CodexAppServerManager]>) => {
+      const promises: Promise<void>[] = [];
+      const seenShared = new Set<CodexAppServerManager>();
+      for (const [threadId, manager] of entries) {
+        if (this.sharedReadOnlyManagers.has(manager)) {
+          if (!seenShared.has(manager)) {
+            seenShared.add(manager);
+            promises.push(this.retireSharedManager(manager));
+          }
+        } else {
+          promises.push(this.retireRuntimeManager(threadId, manager));
+        }
+      }
+      if (this.readOnlyManager && !seenShared.has(this.readOnlyManager)) {
+        promises.push(this.retireSharedManager(this.readOnlyManager));
+      }
+      return promises;
+    };
+
+    const firstRetirements = retireEntries([...this.runtimeManagers.entries()]);
     const discoveryStop = this.manager.stop();
     const activeOperations = [...this.activeLifecycleOperations];
     await Promise.allSettled([
@@ -1913,9 +2185,7 @@ export class CodexAdapter implements ProviderAdapter {
     // An operation already between queue admission and manager registration
     // can appear after the first snapshot. Its adapter epoch is stale, but a
     // second retirement pass makes process ownership explicit and awaitable.
-    const lateRetirements = [...this.runtimeManagers.entries()].map(
-      ([threadId, manager]) => this.retireRuntimeManager(threadId, manager)
-    );
+    const lateRetirements = retireEntries([...this.runtimeManagers.entries()]);
     await Promise.allSettled([
       ...lateRetirements,
       ...this.retiringManagers.values(),

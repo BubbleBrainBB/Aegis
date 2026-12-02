@@ -15,12 +15,14 @@ process.env.AEGIS_CODEX_REQUEST_TIMEOUT_MS = '2000';
 process.env.AEGIS_CODEX_THREAD_START_TIMEOUT_MS = '4500';
 process.env.AEGIS_CODEX_TURN_TIMEOUT_MS = '4000';
 process.env.AEGIS_CODEX_STOP_CONFIRM_TIMEOUT_MS = '250';
+process.env.AEGIS_CODEX_PROCESS_STOP_TIMEOUT_MS = '150';
 process.env.AEGIS_CODEX_CONFIG_READ_TIMEOUT_MS = '100';
 
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import {
   readFileSync,
+  realpathSync,
   chmodSync,
   existsSync,
   mkdtempSync,
@@ -47,6 +49,10 @@ const {
   resolveFastTier,
 } = require('../dist-electron/electron/libs/provider/codex-app-server-manager.js');
 const { CodexAdapter } = require('../dist-electron/electron/libs/provider/codex-adapter.js');
+const {
+  setWorkflowSessionPolicy,
+  clearWorkflowSessionPolicy,
+} = require('../dist-electron/electron/libs/workflow/session-hooks.js');
 const sessionHttp = require('../dist-electron/electron/libs/session-http-server.js');
 const grantsMod = require('../dist-electron/electron/libs/codex-computer-use-grants.js');
 const elicitationMod = require('../dist-electron/electron/libs/codex-computer-use-elicitation.js');
@@ -81,6 +87,7 @@ function createCapturingManager() {
   const responders = new Map();
   // thread/start reads config first (developerInstructions); answer by default.
   responders.set('config/read', () => ({ result: { config: {} } }));
+  responders.set('mcpServerStatus/list', () => ({ result: { data: [] } }));
   manager.writeMessage = (message) => {
     outbound.push(message);
     if (message && message.id !== undefined && message.method) {
@@ -136,6 +143,7 @@ function createCapturingAdapter({ attachThread = true } = {}) {
   const responders = new Map();
   // thread/start reads config first (developerInstructions); answer by default.
   responders.set('config/read', () => ({ result: { config: {} } }));
+  responders.set('mcpServerStatus/list', () => ({ result: { data: [] } }));
   manager.writeMessage = (message) => {
     outbound.push(message);
     if (message && message.id !== undefined && message.method) {
@@ -1468,6 +1476,375 @@ async function testProcessLifecycle() {
       'terminal stop must suppress late auth-recovery UI'
     );
     ok('stopAll outranks auth recovery triggered during process retirement');
+  }
+
+  // Ephemeral (task naming) and read-only workflow threads reuse one persistent
+  // read-only app-server process, cache mcpServerStatus/list once per
+  // generation, keep regular threads on dedicated processes, omit tokens and
+  // Computer Use, invalidate cache on plugin changes, and stop cleanly on stopAll.
+  {
+    process.env.FAKE_CODEX_MODE = 'normal';
+    const recordDir = mkdtempSync(join(tmpdir(), 'codex-readonly-launch-'));
+    const previousRecord = process.env.FAKE_CODEX_LAUNCH_RECORD;
+    const previousBrowserToken = process.env.AEGIS_BROWSER_USE_TOKEN;
+    const previousSessionToken = process.env.AEGIS_SESSION_MCP_TOKEN;
+    const previousComputerUsePath = process.env.AEGIS_COMPUTER_USE_CLIENT_PATH;
+    const fakeClientBin = join(recordDir, 'SkyComputerUseClient');
+    writeFileSync(fakeClientBin, '#!/bin/sh\n', { mode: 0o755 });
+    writeFileSync(
+      process.env.AEGIS_CODEX_MCP_CONFIG_PATH,
+      '[mcp_servers.sample_mcp]\ncommand = "echo"\n\n',
+      'utf8'
+    );
+    process.env.AEGIS_BROWSER_USE_TOKEN = 'secret-browser-token';
+    process.env.AEGIS_SESSION_MCP_TOKEN = 'secret-session-token';
+    process.env.AEGIS_COMPUTER_USE_CLIENT_PATH = fakeClientBin;
+    process.env.FAKE_CODEX_LAUNCH_RECORD = join(recordDir, 'readonly.json');
+    const adapter = new CodexAdapter(FAKE_BIN);
+    try {
+      setWorkflowSessionPolicy('wf-planner-1', { runId: 'run-1', role: 'planner', readOnly: true });
+      setWorkflowSessionPolicy('wf-reviewer-1', { runId: 'run-1', role: 'reviewer', readOnly: true });
+
+      await adapter.startSession({
+        provider: 'codex',
+        threadId: 'ephemeral-title-1',
+        cwd: recordDir,
+        prompt: '',
+        ephemeral: true,
+      });
+      assert.equal(adapter.lastStartInput.has('ephemeral-title-1'), false, 'ephemeral session must not pollute lastStartInput');
+      const readOnlyManager = adapter.readOnlyManager;
+      assert.ok(readOnlyManager, 'shared read-only manager must be created');
+      const readOnlyPid = adapter.getReadOnlyProcessId();
+      assert.ok(readOnlyPid, 'shared read-only process must expose a live pid');
+      assert.equal(adapter.getRuntimeProcessId('ephemeral-title-1'), readOnlyPid);
+      assert.equal(adapter.getRuntimeCount(), 1);
+
+      const launchInfo = JSON.parse(readFileSync(process.env.FAKE_CODEX_LAUNCH_RECORD, 'utf8'));
+      const joinedArgv = launchInfo.argv.join(' ');
+      assert.equal(launchInfo.caller, null, 'read-only process carries no session caller');
+      assert.equal(launchInfo.browserCaller, null, 'read-only process carries no browser caller');
+      assert.equal(launchInfo.hasSessionToken, false, 'read-only process drops AEGIS_SESSION_MCP_TOKEN');
+      assert.equal(launchInfo.hasBrowserToken, false, 'read-only process drops AEGIS_BROWSER_USE_TOKEN');
+      assert.equal(realpathSync(launchInfo.cwd), realpathSync(tmpdir()), 'read-only OS cwd stays on tmpdir, not transient worktree');
+      assert.ok(!joinedArgv.includes('aegis-sessions'), 'read-only process omits aegis-sessions MCP');
+      assert.ok(!joinedArgv.includes('aegis-computer-use'), 'read-only process never injects aegis-computer-use');
+      assert.ok(joinedArgv.includes('mcp_servers.sample_mcp.enabled=false'), 'read-only process disables known MCP servers at spawn');
+      assert.ok(joinedArgv.includes('features.apps=false'), 'read-only process disables built-in apps at spawn');
+
+      // Spy on subsequent outbound messages to verify mcpServerStatus/list is cached per generation.
+      const outboundAfterFirst = [];
+      const origWrite = readOnlyManager.writeMessage.bind(readOnlyManager);
+      readOnlyManager.writeMessage = (msg) => {
+        outboundAfterFirst.push(msg);
+        origWrite(msg);
+      };
+
+      // Stopping the first ephemeral session releases its slot without killing the shared process.
+      await adapter.stopSession('ephemeral-title-1');
+      await sleep(50);
+      assert.equal(adapter.getRuntimeCount(), 0, 'ephemeral stop releases runtime slot');
+      assert.equal(adapter.getReadOnlyProcessId(), readOnlyPid, 'shared read-only process stays warm');
+
+      // Concurrent workflow planner + reviewer + second ephemeral title all share the same PID.
+      await Promise.all([
+        adapter.startSession({ provider: 'codex', threadId: 'wf-planner-1', cwd: '/tmp', prompt: '' }),
+        adapter.startSession({ provider: 'codex', threadId: 'wf-reviewer-1', cwd: '/tmp', prompt: '' }),
+        adapter.startSession({ provider: 'codex', threadId: 'ephemeral-title-2', cwd: '/tmp', prompt: '', ephemeral: true }),
+      ]);
+      assert.equal(adapter.getRuntimeProcessId('wf-planner-1'), readOnlyPid, 'planner reuses shared read-only pid');
+      assert.equal(adapter.getRuntimeProcessId('wf-reviewer-1'), readOnlyPid, 'reviewer reuses shared read-only pid');
+      assert.equal(adapter.getRuntimeProcessId('ephemeral-title-2'), readOnlyPid, 'second title reuses shared read-only pid');
+      assert.equal(adapter.getRuntimeCount(), 3);
+      assert.equal(
+        outboundAfterFirst.filter((m) => m.method === 'mcpServerStatus/list').length,
+        0,
+        'cached mcpServerStatus/list must not rerun on the same generation'
+      );
+
+      // Plugin install spawns adapter.manager (with aegis-sessions & aegis-computer-use)
+      // and invalidates the read-only MCP cache; also add a new MCP to Aegis's private
+      // catalog AFTER the read-only process spawned. The next read-only thread/start must
+      // re-list mcpServerStatus/list AND must NOT emit bare enabled=false entries for MCP
+      // servers that were never declared with a transport in this process.
+      writeFileSync(
+        process.env.AEGIS_CODEX_MCP_CONFIG_PATH,
+        '[mcp_servers.sample_mcp]\ncommand = "echo"\n\n[mcp_servers.added_after_spawn]\ncommand = "echo"\n\n',
+        'utf8'
+      );
+      await adapter.installPlugin({ marketplacePath: '/tmp/mkt', pluginName: 'demo-plugin' });
+      await adapter.startSession({ provider: 'codex', threadId: 'ephemeral-title-3', cwd: '/tmp', prompt: '', ephemeral: true });
+      assert.equal(
+        outboundAfterFirst.filter((m) => m.method === 'mcpServerStatus/list').length,
+        1,
+        'plugin install must invalidate read-only MCP cache and trigger one re-list'
+      );
+      const title3Start = outboundAfterFirst.filter((m) => m.method === 'thread/start').at(-1);
+      assert.ok(title3Start?.params?.config, 'read-only thread/start must carry config overrides');
+      assert.equal(title3Start.params.config['mcp_servers.sample_mcp.enabled'], false, 'spawn-declared MCP is disabled');
+      assert.equal(title3Start.params.config['features.apps'], false, 'built-in apps disabled');
+      assert.equal(
+        'mcp_servers.aegis-sessions.enabled' in title3Start.params.config,
+        false,
+        'must not emit undeclared aegis-sessions from another manager'
+      );
+      assert.equal(
+        'mcp_servers.aegis-computer-use.enabled' in title3Start.params.config,
+        false,
+        'must not emit undeclared aegis-computer-use from another manager'
+      );
+      assert.equal(
+        'mcp_servers.added_after_spawn.enabled' in title3Start.params.config,
+        false,
+        'must not emit post-spawn private catalog MCP absent from this process'
+      );
+
+      // Disposing an active turn on the shared read-only manager sends best-effort
+      // turn/interrupt without killing the shared process.
+      await adapter.sendTurn({ threadId: 'ephemeral-title-3', prompt: 'hello' });
+      assert.equal(adapter.disposeSession('ephemeral-title-3'), true);
+      assert.ok(
+        outboundAfterFirst.some((m) => m.method === 'turn/interrupt'),
+        'disposeSession on shared read-only manager must interrupt active turn'
+      );
+      assert.equal(adapter.getReadOnlyProcessId(), readOnlyPid, 'disposeSession keeps shared read-only process alive');
+
+      // A regular read/write session still gets its own dedicated process, and process-scoped
+      // mcp_status_updated on the read-only manager must not leak to the dedicated session.
+      delete process.env.FAKE_CODEX_LAUNCH_RECORD;
+      const adapterEvents = [];
+      adapter.events.on('event', (event) => adapterEvents.push(event));
+      await adapter.startSession({ provider: 'codex', threadId: 'regular-rw-1', cwd: '/tmp', prompt: '' });
+      const regularPid = adapter.getRuntimeProcessId('regular-rw-1');
+      assert.ok(regularPid && regularPid !== readOnlyPid, 'regular thread keeps a distinct dedicated pid');
+      readOnlyManager.emit('mcp_status_updated', {
+        threadId: null,
+        servers: [{ name: 'ro-only', status: 'connected' }],
+      });
+      assert.equal(
+        adapterEvents.some((e) => e.type === 'message' && e.message?.type === 'mcp_status' && e.threadId === 'regular-rw-1'),
+        false,
+        'process-scoped mcp_status_updated from read-only manager must not leak to dedicated session'
+      );
+      assert.equal(
+        adapterEvents.some((e) => e.type === 'message' && e.message?.type === 'mcp_status' && e.threadId === 'wf-planner-1'),
+        true,
+        'process-scoped mcp_status_updated still reaches sessions owned by that manager'
+      );
+
+      await adapter.stopAll();
+      assert.equal(adapter.getReadOnlyProcessId(), null, 'stopAll stops the shared read-only process');
+      assert.equal(adapter.getRuntimeCount(), 0);
+      ok('ephemeral + workflowReadOnly share warm read-only app-server, isolate tokens/MCP/events, interrupt on dispose, and invalidate on plugin change');
+    } finally {
+      clearWorkflowSessionPolicy('wf-planner-1');
+      clearWorkflowSessionPolicy('wf-reviewer-1');
+      writeFileSync(process.env.AEGIS_CODEX_MCP_CONFIG_PATH, '', 'utf8');
+      if (previousRecord === undefined) delete process.env.FAKE_CODEX_LAUNCH_RECORD;
+      else process.env.FAKE_CODEX_LAUNCH_RECORD = previousRecord;
+      if (previousBrowserToken === undefined) delete process.env.AEGIS_BROWSER_USE_TOKEN;
+      else process.env.AEGIS_BROWSER_USE_TOKEN = previousBrowserToken;
+      if (previousSessionToken === undefined) delete process.env.AEGIS_SESSION_MCP_TOKEN;
+      else process.env.AEGIS_SESSION_MCP_TOKEN = previousSessionToken;
+      if (previousComputerUsePath === undefined) delete process.env.AEGIS_COMPUTER_USE_CLIENT_PATH;
+      else process.env.AEGIS_COMPUTER_USE_CLIENT_PATH = previousComputerUsePath;
+      rmSync(recordDir, { recursive: true, force: true });
+    }
+  }
+
+  // Helper to poll until an OS pid is confirmed dead (ESRCH).
+  const isPidAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return !(err && err.code === 'ESRCH');
+    }
+  };
+  const waitForPidExit = async (pid, maxMs = 1500) => {
+    const deadline = Date.now() + maxMs;
+    while (Date.now() < deadline) {
+      if (!isPidAlive(pid)) return true;
+      await sleep(25);
+    }
+    return false;
+  };
+
+  // Hung thread/start on a dedicated SIGTERM-ignoring child rejects with
+  // timeout, and an IMMEDIATE await adapter.stopAll() (with no pre-sleep) does
+  // not return until the OS child is confirmed dead via SIGKILL.
+  {
+    process.env.FAKE_CODEX_MODE = 'hang-thread-start-stubborn';
+    const adapter = new CodexAdapter(FAKE_BIN);
+    let capturedPid = null;
+    const origFactory = adapter.managerFactory;
+    adapter.managerFactory = (threadId) => {
+      const m = origFactory(threadId);
+      const origSpawn = m.ensureSpawned.bind(m);
+      m.ensureSpawned = async (cwd) => {
+        await origSpawn(cwd);
+        capturedPid = m.getProcessId();
+      };
+      return m;
+    };
+    await assert.rejects(
+      () => adapter.startSession({ provider: 'codex', threadId: 'hung-dedicated', cwd: '/tmp', prompt: '' }),
+      (err) => err instanceof CodexRpcTransportError && err.reason === 'timeout' && err.method === 'thread/start'
+    );
+    assert.ok(capturedPid, 'hung dedicated child must have spawned');
+    assert.equal(adapter.getRuntimeCount(), 0, 'failed start releases dedicated runtime ownership');
+    // Immediately await stopAll() WITHOUT sleeping first — it must wait for SIGKILL exit.
+    await adapter.stopAll();
+    assert.equal(isPidAlive(capturedPid), false, 'stopAll must not return while SIGTERM-ignoring child is still alive');
+    ok('thread/start timeout + immediate stopAll waits until SIGTERM-ignoring dedicated child exits via SIGKILL');
+  }
+
+  // When a shared read-only process already holds an existing session
+  // (e.g. wf-reviewer-1 between rounds) and a second thread/start times out,
+  // the wedged process is force-retired immediately and sibling sessions are notified.
+  {
+    process.env.FAKE_CODEX_MODE = 'hang-second-thread-start';
+    const adapter = new CodexAdapter(FAKE_BIN);
+    const events = [];
+    adapter.events.on('event', (event) => events.push(event));
+    setWorkflowSessionPolicy('wf-reviewer-live', { runId: 'run-live', role: 'reviewer', readOnly: true });
+    try {
+      await adapter.startSession({ provider: 'codex', threadId: 'wf-reviewer-live', cwd: '/tmp', prompt: '' });
+      const sharedPid = adapter.getReadOnlyProcessId();
+      assert.ok(sharedPid, 'first read-only session must establish shared pid');
+      await assert.rejects(
+        () => adapter.startSession({ provider: 'codex', threadId: 'ephemeral-hang-2', cwd: '/tmp', prompt: '', ephemeral: true }),
+        (err) => err instanceof CodexRpcTransportError && err.reason === 'timeout' && err.method === 'thread/start'
+      );
+      assert.equal(adapter.getReadOnlyProcessId(), null, 'wedged shared read-only manager must be detached immediately');
+      assert.equal(adapter.getRuntimeCount(), 0, 'all threads on wedged shared manager must be detached');
+      assert.equal(adapter.hasSession('wf-reviewer-live'), false, 'sibling session must be evicted from wedged manager');
+      assert.ok(
+        events.some((e) => e.type === 'error' && e.threadId === 'wf-reviewer-live'),
+        'sibling session must be notified with an error'
+      );
+      assert.equal(await waitForPidExit(sharedPid), true, 'wedged shared child must be terminated even with sibling session');
+
+      // Recovery: next read-only start spawns a fresh healthy process.
+      process.env.FAKE_CODEX_MODE = 'normal';
+      await adapter.startSession({ provider: 'codex', threadId: 'healthy-ro-after-sibling-timeout', cwd: '/tmp', prompt: '', ephemeral: true });
+      const recoveredPid = adapter.getReadOnlyProcessId();
+      assert.ok(recoveredPid && recoveredPid !== sharedPid, 'next read-only start spawns a fresh healthy process');
+      await adapter.stopAll();
+      ok('shared read-only thread/start timeout with existing sibling force-retires wedged child and notifies sibling');
+    } finally {
+      clearWorkflowSessionPolicy('wf-reviewer-live');
+    }
+  }
+
+  // Hung SIGTERM-ignoring shared read-only child + immediate stopAll() barrier.
+  {
+    process.env.FAKE_CODEX_MODE = 'hang-thread-start-stubborn';
+    const adapter = new CodexAdapter(FAKE_BIN);
+    let hungReadOnlyPid = null;
+    const origRoFactory = adapter.readOnlyManagerFactory;
+    adapter.readOnlyManagerFactory = () => {
+      const m = origRoFactory();
+      const origSpawn = m.ensureSpawned.bind(m);
+      m.ensureSpawned = async (cwd) => {
+        await origSpawn(cwd);
+        if (!hungReadOnlyPid) hungReadOnlyPid = m.getProcessId();
+      };
+      return m;
+    };
+    await assert.rejects(
+      () => adapter.startSession({ provider: 'codex', threadId: 'hung-ro-1', cwd: '/tmp', prompt: '', ephemeral: true }),
+      (err) => err instanceof CodexRpcTransportError && err.reason === 'timeout' && err.method === 'thread/start'
+    );
+    assert.ok(hungReadOnlyPid, 'hung shared read-only child must have spawned');
+    assert.equal(adapter.getRuntimeCount(), 0);
+    assert.equal(adapter.getReadOnlyProcessId(), null, 'hung shared read-only manager must be detached');
+    await adapter.stopAll();
+    assert.equal(isPidAlive(hungReadOnlyPid), false, 'stopAll must wait for hung shared read-only SIGKILL exit');
+    ok('thread/start timeout on shared read-only + immediate stopAll guarantees SIGKILL exit');
+  }
+
+  // stopSession during a hung thread/start cancels immediately instead of
+  // blocking behind THREAD_START_TIMEOUT_MS, and preserves sibling sessions on shared read-only.
+  {
+    process.env.FAKE_CODEX_MODE = 'hang-second-thread-start';
+    const adapter = new CodexAdapter(FAKE_BIN);
+    const events = [];
+    adapter.events.on('event', (event) => events.push(event));
+    setWorkflowSessionPolicy('wf-sibling-alive', { runId: 'run-cancel', role: 'reviewer', readOnly: true });
+    try {
+      await adapter.startSession({ provider: 'codex', threadId: 'wf-sibling-alive', cwd: '/tmp', prompt: '' });
+      const sharedPid = adapter.getReadOnlyProcessId();
+      const t0 = Date.now();
+      const hungStart = adapter.startSession({
+        provider: 'codex',
+        threadId: 'ephemeral-cancel-me',
+        cwd: '/tmp',
+        prompt: '',
+        ephemeral: true,
+      });
+      await sleep(30);
+      await adapter.stopSession('ephemeral-cancel-me');
+      const elapsed = Date.now() - t0;
+      await assert.rejects(
+        () => hungStart,
+        (err) => err instanceof CodexRpcTransportError && err.reason === 'stopped'
+      );
+      assert.ok(elapsed < 500, `stopSession must cancel hung thread/start promptly (took ${elapsed}ms)`);
+      assert.equal(adapter.getReadOnlyProcessId(), sharedPid, 'cancelling one read-only start must not kill shared sibling process');
+      assert.equal(adapter.hasSession('wf-sibling-alive'), true, 'healthy sibling session survives');
+      assert.ok(
+        events.some((e) => e.type === 'stop_settled' && e.threadId === 'ephemeral-cancel-me'),
+        'cancelled start emits stop_settled'
+      );
+      await adapter.stopAll();
+      ok('stopSession cancels in-flight hung thread/start immediately without harming shared sibling');
+    } finally {
+      clearWorkflowSessionPolicy('wf-sibling-alive');
+    }
+  }
+
+  // thread/resume encountering timeout OR process_exit does NOT fall back
+  // to thread/start on the wedged/dead process and preserves CodexRpcTransportError.
+  {
+    for (const [mode, expectedReason] of [
+      ['hang-thread-start', 'timeout'],
+      ['crash-on-resume', 'process_exit'],
+    ]) {
+      process.env.FAKE_CODEX_MODE = mode;
+      const adapter = new CodexAdapter(FAKE_BIN);
+      const sentMethods = [];
+      let resumePid = null;
+      const origFactory = adapter.managerFactory;
+      adapter.managerFactory = (threadId) => {
+        const m = origFactory(threadId);
+        const origSpawn = m.ensureSpawned.bind(m);
+        m.ensureSpawned = async (cwd) => {
+          await origSpawn(cwd);
+          resumePid = m.getProcessId();
+        };
+        const origWrite = m.writeMessage.bind(m);
+        m.writeMessage = (msg) => {
+          if (msg?.method) sentMethods.push(msg.method);
+          origWrite(msg);
+        };
+        return m;
+      };
+      await assert.rejects(
+        () => adapter.startSession({
+          provider: 'codex',
+          threadId: `bad-resume-${mode}`,
+          cwd: '/tmp',
+          prompt: '',
+          resumeSessionId: 'prev-thread-1',
+        }),
+        (err) => err instanceof CodexRpcTransportError && err.reason === expectedReason && err.method === 'thread/resume'
+      );
+      assert.ok(!sentMethods.includes('thread/start'), `${mode}: thread/resume must not fall back to thread/start`);
+      assert.ok(resumePid && (await waitForPidExit(resumePid)), `${mode}: child must be exited`);
+      await adapter.stopAll();
+    }
+    ok('thread/resume transport failures (timeout + process_exit) skip fallback and preserve error type');
   }
 }
 

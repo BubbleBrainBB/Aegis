@@ -10,6 +10,12 @@
 //   fail-initialize   — rejects initialize after a short delay
 //   sqlite-migration-race — simulates a fresh shared SQLite store that rejects
 //                       overlapping first initializers
+//   hang-thread-start — answers initialize, never answers thread/start or
+//                       thread/resume
+//   hang-thread-start-stubborn — like hang-thread-start, also ignores SIGTERM
+//                       and stdin close until SIGKILLed
+//   hang-second-thread-start — answers the 1st thread/start, hangs the 2nd
+//   crash-on-resume   — exits immediately on thread/resume without answering
 import {
   closeSync,
   existsSync,
@@ -22,11 +28,19 @@ import { join } from 'node:path';
 import * as readline from 'node:readline';
 
 const mode = process.env.FAKE_CODEX_MODE || 'normal';
+if (mode === 'hang-thread-start-stubborn') {
+  process.on('SIGTERM', () => {});
+  setInterval(() => {}, 60_000);
+}
 // How this process was launched, for tests of the spawn argv/environment.
 if (process.env.FAKE_CODEX_LAUNCH_RECORD) {
   writeFileSync(process.env.FAKE_CODEX_LAUNCH_RECORD, JSON.stringify({
     argv: process.argv.slice(2),
+    cwd: process.cwd(),
     caller: process.env.AEGIS_SESSION_MCP_CALLER ?? null,
+    browserCaller: process.env.AEGIS_BROWSER_USE_CALLER ?? null,
+    hasSessionToken: Object.prototype.hasOwnProperty.call(process.env, 'AEGIS_SESSION_MCP_TOKEN'),
+    hasBrowserToken: Object.prototype.hasOwnProperty.call(process.env, 'AEGIS_BROWSER_USE_TOKEN'),
   }));
 }
 const migrationDir = process.env.FAKE_CODEX_MIGRATION_DIR || '';
@@ -101,6 +115,12 @@ if (mode === 'silent') {
         respond(msg.id, { userAgent: 'fake-codex', codexHome: '/tmp/fake-codex-home' });
         return;
       case 'thread/start': {
+        if (mode === 'hang-thread-start' || mode === 'hang-thread-start-stubborn') {
+          return;
+        }
+        if (mode === 'hang-second-thread-start' && threadCounter >= 1) {
+          return;
+        }
         threadCounter += 1;
         const threadId = `fake-thread-${process.pid}-${threadCounter}`;
         respond(msg.id, {
@@ -111,6 +131,12 @@ if (mode === 'silent') {
         return;
       }
       case 'thread/resume': {
+        if (mode === 'crash-on-resume') {
+          process.exit(1);
+        }
+        if (mode === 'hang-thread-start' || mode === 'hang-thread-start-stubborn') {
+          return;
+        }
         respond(msg.id, {
           thread: { id: msg.params?.threadId, model: 'fake-model' },
           model: 'fake-model',
@@ -118,6 +144,13 @@ if (mode === 'silent') {
         });
         return;
       }
+      case 'plugin/install':
+      case 'plugin/uninstall':
+        respond(msg.id, {});
+        return;
+      case 'mcpServerStatus/list':
+        respond(msg.id, { data: [], nextCursor: null });
+        return;
       case 'model/list':
         respond(msg.id, {
           items: [
@@ -177,5 +210,7 @@ if (mode === 'silent') {
   });
 }
 
-// Keep the process alive until stdin closes.
-process.stdin.on('close', () => process.exit(0));
+// Keep the process alive until stdin closes (unless simulating a wedged child).
+if (mode !== 'hang-thread-start-stubborn') {
+  process.stdin.on('close', () => process.exit(0));
+}
