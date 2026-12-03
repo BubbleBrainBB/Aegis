@@ -1,6 +1,7 @@
 import { useWorkflowStore } from './useWorkflowStore';
 import { startFailed, startSucceeded } from '../utils/start-lease';
 import { useFollowUpStore } from './useFollowUpStore';
+import { useBotStore } from './useBotStore';
 import { useSessionOrganizationStore, changeSessionOrganization } from './useSessionOrganizationStore';
 import { create } from 'zustand';
 import { MAIN_BOT_NAME } from '../../shared/main-bot';
@@ -1240,6 +1241,10 @@ export const useAppStore = create<Store>()(
 
       case 'follow-up.updated':
         useFollowUpStore.getState().upsert(event.payload);
+        break;
+
+      case 'bots.changed':
+        void useBotStore.getState().refresh();
         break;
 
       case 'session.turn_report':

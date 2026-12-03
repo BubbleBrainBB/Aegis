@@ -22,6 +22,8 @@ import type { ActiveEnvironmentContext } from './useActiveEnvironmentContext';
 import type { GitEnvironmentState } from './useGitEnvironment';
 import { EnvironmentGitActionsSection } from './EnvironmentGitActionsSection';
 import { EnvironmentChatSection } from './EnvironmentChatSection';
+import { EnvironmentBotSection } from '../bots/EnvironmentBotSection';
+import { useBotOfSession } from '../../store/useBotStore';
 import { EnvironmentComputerUseSection, environmentHasComputerUseSection } from './EnvironmentComputerUseSection';
 import { useAppStore } from '../../store/useAppStore';
 import { deriveSubagentSummaries } from '../../utils/subagent-registry';
@@ -366,7 +368,8 @@ export function EnvironmentHub({
 
   // A chat without a project always has its outputs and sources to show.
   const chatSession = !context.unavailableReason && context.session?.isChat ? context.session : null;
-  const available = Boolean(chatSession) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
+  const bot = useBotOfSession(context.sessionId);
+  const available = Boolean(chatSession) || Boolean(bot) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
   const setRequested = layout?.setRequested;
   useEffect(() => {
     setRequested?.(available && dockedOpen);
@@ -402,6 +405,7 @@ export function EnvironmentHub({
           className={`no-drag overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)] ${pinnedMode ? 'environment-panel-pinned' : 'absolute right-0 top-full z-[70] mt-1.5 max-h-[min(680px,calc(100vh-64px))] w-[300px] max-w-[calc(100vw-24px)]'}`}
         >
           <div className="scrollbar-slim max-h-[min(680px,calc(100vh-64px))] overflow-y-auto py-2.5">
+            {bot && context.session ? <EnvironmentBotSection bot={bot} session={context.session} open={open} onNavigate={() => setOpen(false)} /> : null}
             {chatSession ? <>
               <EnvironmentChatSection session={chatSession} open={open} onOpenSources={onOpenSources} onNavigate={() => setOpen(false)} />
               <EnvironmentComputerUseSection

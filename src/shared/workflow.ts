@@ -9,6 +9,12 @@ export type WorkflowSessionPolicy = {
   role: WorkflowMemberRole;
   /** reviewer / advisor / planner: no file writes, no commands, no writable MCP. */
   readOnly: boolean;
+  /**
+   * A read-only session that may still run shell commands that only read
+   * (shared/read-only-commands.ts): the run of a bot's routine, which has to
+   * look at pull requests and checks. Every other command stays refused.
+   */
+  readCommands?: boolean;
 };
 
 export type WorkflowRunStatus =

@@ -162,6 +162,22 @@ declare global {
       options?: { hiddenFromThreads?: boolean; copyHistory?: boolean }
     ) => Promise<{ ok: boolean; session?: SessionInfo; message?: string }>;
     /** The main bot's conversation, made on first use. */
+    bots: {
+      list: () => Promise<import('./shared/bots').BotInfo[]>;
+      make: (sessionId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
+      update: (botId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
+      remove: (botId: string) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
+      notes: (botId: string) => Promise<import('./shared/bots').BotNoteInfo[]>;
+      routines: (botId: string) => Promise<import('./shared/bots').BotRoutineInfo[]>;
+      saveRoutine: (
+        botId: string,
+        draft: import('./shared/bots').BotRoutineDraft,
+        routineId?: string
+      ) => Promise<import('./shared/bots').BotResult<{ routine: import('./shared/bots').BotRoutineInfo }>>;
+      enableRoutine: (routineId: string, enabled: boolean) => Promise<import('./shared/bots').BotResult<{ routine: import('./shared/bots').BotRoutineInfo }>>;
+      removeRoutine: (routineId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
+      runRoutine: (routineId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
+    };
     openMainBot: () => Promise<SessionInfo>;
     getMainBotSessionId: () => Promise<string | null>;
     /** Put the main bot's agent on an empty thread: done now, or with its next turn while one runs. */

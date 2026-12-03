@@ -255,6 +255,19 @@ contextBridge.exposeInMainWorld('electron', {
     detach: (childSessionId: string) => ipcRenderer.invoke('follow-up-detach', childSessionId),
   },
 
+  bots: {
+    list: () => ipcRenderer.invoke('bots-list'),
+    make: (sessionId: string, draft: unknown) => ipcRenderer.invoke('bot-make', sessionId, draft),
+    update: (botId: string, draft: unknown) => ipcRenderer.invoke('bot-update', botId, draft),
+    remove: (botId: string) => ipcRenderer.invoke('bot-remove', botId),
+    notes: (botId: string) => ipcRenderer.invoke('bot-notes', botId),
+    routines: (botId: string) => ipcRenderer.invoke('bot-routines', botId),
+    saveRoutine: (botId: string, draft: unknown, routineId?: string) => ipcRenderer.invoke('bot-routine-save', botId, draft, routineId),
+    enableRoutine: (routineId: string, enabled: boolean) => ipcRenderer.invoke('bot-routine-enable', routineId, enabled),
+    removeRoutine: (routineId: string) => ipcRenderer.invoke('bot-routine-remove', routineId),
+    runRoutine: (routineId: string) => ipcRenderer.invoke('bot-routine-run', routineId),
+  },
+
   openMainBot: () => ipcRenderer.invoke('main-bot-open'),
   getMainBotSessionId: () => ipcRenderer.invoke('main-bot-session-id'),
   refreshMainBotContext: () => ipcRenderer.invoke('main-bot-refresh-context'),

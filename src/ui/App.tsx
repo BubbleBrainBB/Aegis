@@ -9,6 +9,8 @@ import { useDesignStore, subscribeDesignChanges } from './store/useDesignStore';
 import { subscribeAppPreferences, useAppPreferences } from './store/useAppPreferences';
 import { shortcutLabel } from '../shared/keyboard-shortcuts';
 import { TextInputDialogHost } from './components/ui/text-input-dialog';
+import { BotDialogHost } from './components/bots/BotDialog';
+import { RoutineDialogHost } from './components/bots/RoutineDialog';
 import { lazy, Suspense, useEffect, useRef, useMemo, useState, useCallback, type ReactNode } from 'react';
 import * as Dialog from '@/ui/components/ui/dialog';
 import * as DropdownMenu from '@/ui/components/ui/dropdown-menu';
@@ -1565,6 +1567,8 @@ export function App() {
       {/* Themed replacement for window.confirm() — see confirmDialog() */}
       <ConfirmDialogHost />
       <TextInputDialogHost />
+      <BotDialogHost />
+      <RoutineDialogHost />
       <ProjectFileMatchDialogHost />
 
       {/* First-run (or zero-agents) setup: a panel over the empty workspace,

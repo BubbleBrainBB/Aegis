@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { useBotStore } from '../../store/useBotStore';
 import { useSessionOrganization } from '../../store/useSessionOrganizationStore';
 import { useSidebarPullRequests, useSidebarPullRequestStore } from '../../store/useSidebarPullRequests';
 import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/useFollowUpStore';
@@ -18,6 +19,20 @@ import type { SessionView } from '../../types';
 const CHILD_INDENT = 24;
 const TREE_LINE = 'border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)]';
 
+/** What a task's state is read from, the same for every list in the sidebar. */
+export function useTaskStateSources(): TaskStateSources {
+  const organization = useSessionOrganization();
+  const prsBySession = useSidebarPullRequests(true);
+  const settledWorktrees = useSidebarPullRequestStore((s) => s.settledWorktrees);
+  const settledCheckedAt = useSidebarPullRequestStore((s) => s.settledCheckedAt);
+  const workflowSessions = useWorkflowRunningSessions();
+  const workflowWaiting = useWorkflowWaitingSessions();
+  return useMemo<TaskStateSources>(
+    () => ({ organization, prsBySession, worktrees: { settledWorktrees, settledCheckedAt }, workflowSessions, workflowWaiting }),
+    [organization, prsBySession, settledWorktrees, settledCheckedAt, workflowSessions, workflowWaiting]
+  );
+}
+
 /**
  * The sidebar's Active list: the tasks you are working through, so you can
  * move between them from inside one. Finished tasks leave it; My Tasks has
@@ -32,28 +47,25 @@ export function SidebarActiveTasks() {
   const parents = useMemo(() => subSessionParents(proposals), [proposals]);
   const sessions = useAppStore((s) => s.sessions);
   const mainBotSessionId = useAppStore((s) => s.mainBotSessionId);
-  const organization = useSessionOrganization();
-  const prsBySession = useSidebarPullRequests(true);
-  const settledWorktrees = useSidebarPullRequestStore((s) => s.settledWorktrees);
-  const settledCheckedAt = useSidebarPullRequestStore((s) => s.settledCheckedAt);
-  const workflowSessions = useWorkflowRunningSessions();
-  const workflowWaiting = useWorkflowWaitingSessions();
-  const sources = useMemo<TaskStateSources>(
-    () => ({ organization, prsBySession, worktrees: { settledWorktrees, settledCheckedAt }, workflowSessions, workflowWaiting }),
-    [organization, prsBySession, settledWorktrees, settledCheckedAt, workflowSessions, workflowWaiting]
-  );
+  const bots = useBotStore((s) => s.bots);
+  const sources = useTaskStateSources();
+  const { organization, prsBySession } = sources;
 
   const families = useMemo(() => {
+    // A bot and the work sessions it started have their own place above this list (SidebarBots).
+    const botSessions = new Set(bots.map((bot) => bot.sessionId));
     const tasks = Object.values(sessions).filter(
       (session) =>
         !session.hiddenFromThreads &&
         session.id !== mainBotSessionId &&
+        !botSessions.has(session.id) &&
+        !botSessions.has(rootSessionOf(parents, session.id) ?? '') &&
         session.scope !== 'dm' &&
         !session.isDraft &&
         !organization.sessions[session.id]?.archived
     );
     return listActiveTaskFamilies(tasks, (id) => rootSessionOf(parents, id), (task) => taskStateOf(task, sources));
-  }, [sessions, organization, parents, sources, mainBotSessionId]);
+  }, [sessions, organization, parents, sources, mainBotSessionId, bots]);
 
   if (families.length === 0) {
     return <div className="px-2 py-1 text-[13px] text-[var(--text-muted)]" data-active-tasks-empty>No active tasks</div>;
@@ -67,7 +79,7 @@ export function SidebarActiveTasks() {
             session={root}
             state={taskStateOf(root, sources)}
             naturalState={naturalTaskStateOf(root, sources)}
-            pullRequests={prsBySession[root.id]}
+            pullRequests={prsBySession[root.id] ?? undefined}
           />
           {children.map((child, index) => (
             <div key={child.id} className="relative">
@@ -75,7 +87,7 @@ export function SidebarActiveTasks() {
                 session={child}
                 state={taskStateOf(child, sources)}
                 naturalState={naturalTaskStateOf(child, sources)}
-                pullRequests={prsBySession[child.id]}
+                pullRequests={prsBySession[child.id] ?? undefined}
                 nested
               />
               <span
@@ -92,7 +104,7 @@ export function SidebarActiveTasks() {
   );
 }
 
-const ActiveTaskRow = memo(function ActiveTaskRow({
+export const ActiveTaskRow = memo(function ActiveTaskRow({
   session,
   state,
   naturalState,

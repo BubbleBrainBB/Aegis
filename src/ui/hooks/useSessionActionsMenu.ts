@@ -10,6 +10,9 @@ import type { SessionMenuAction, SessionMenuItem } from '../../shared/session-me
 import { textInputDialog } from '../components/ui/text-input-dialog';
 import { useSessionOrganization, changeSessionOrganization } from '../store/useSessionOrganizationStore';
 import { findProposalForChild, nestedSessionIds, subSessionParents, useFollowUpStore } from '../store/useFollowUpStore';
+import { useBotStore } from '../store/useBotStore';
+import { openEditBotDialog, openMakeBotDialog } from '../components/bots/BotDialog';
+import { WORKFLOW_PROVIDER_LABEL } from '../utils/workflow-board';
 import type { EnvironmentEditorLauncher } from '../../shared/types';
 
 let launcherRequest: Promise<EnvironmentEditorLauncher[]> | undefined;
@@ -187,6 +190,12 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
       : []),
     { id: 'rename', label: 'Rename…', icon: 'rename', enabled: session.source !== 'claude_remote' },
     { id: 'pin', label: session.pinned ? 'Unpin' : 'Pin', icon: 'pin' },
+    // A conversation the person keeps coming back to can be given a name, notes and routines (shared/bots.ts).
+    ...(useBotStore.getState().bots.some((bot) => bot.sessionId === session.id)
+      ? [{ id: 'edit-bot' as const, label: 'Edit bot…', icon: 'bot' as const }, { id: 'unmake-bot' as const, label: 'Stop being a bot…', icon: 'bot' as const }]
+      : useAppStore.getState().mainBotSessionId === session.id || session.hiddenFromThreads
+        ? []
+        : [{ id: 'make-bot' as const, label: 'Make this a bot…', icon: 'bot' as const, enabled: editable && session.source !== 'claude_remote' }]),
     { id: 'unread', label: metadata?.unread || session.runtimeNotice ? 'Mark as read' : 'Mark as unread', icon: 'unread', enabled: editable },
     { id: 'archive', label: metadata?.archived ? 'Unarchive' : 'Archive', icon: 'archive', enabled: editable && session.status !== 'running' },
     ...(nestedParentId ? [{ id: 'detach' as const, label: 'Detach from parent', icon: 'fork' as const }] : []),
@@ -316,6 +325,27 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
         break;
       }
       case 'toggle-sub-sessions': subSessions?.onToggle(); break;
+      case 'make-bot':
+        openMakeBotDialog(session, WORKFLOW_PROVIDER_LABEL[session.provider ?? 'claude'] ?? session.provider ?? 'its agent');
+        break;
+      case 'edit-bot': {
+        const bot = useBotStore.getState().bots.find((entry) => entry.sessionId === session.id);
+        if (bot) openEditBotDialog(bot);
+        break;
+      }
+      case 'unmake-bot': {
+        const bot = useBotStore.getState().bots.find((entry) => entry.sessionId === session.id);
+        if (!bot) break;
+        const confirmed = await confirmDialog({
+          title: `Stop ${bot.name} being a bot?`,
+          description: 'It becomes an ordinary conversation again and its routines are removed. Its folder and notes stay where they are.',
+          confirmLabel: 'Stop being a bot',
+        });
+        if (!confirmed) break;
+        const result = await useBotStore.getState().remove(bot.id);
+        if (!result.ok) toast.error(result.error);
+        break;
+      }
       case 'fresh-context': {
         const confirmed = await confirmDialog({
           title: 'Start from a fresh context?',

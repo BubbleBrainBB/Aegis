@@ -46,7 +46,7 @@ import { sanitizeDesignSelectionRef } from '../shared/design-selection';
 import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf } from '../shared/design-tools';
 import { sanitizeReviewComments, type ReviewComment } from '../shared/review-comments';
 import { designContextText, designEmbeddedResource } from './design/focus';
-import { chatFolderInstructions, chatsFolderInfo, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
+import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
 import { cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
 import type { MainBotWaitView } from '../shared/main-bot';
@@ -280,6 +280,9 @@ import {
 } from './libs/antigravity-cli';
 import { normalizeAntigravityPermissionMode, normalizeAntigravityThoughtLevel } from './libs/provider/antigravity-acp-adapter';
 import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
+import { READ_ONLY_COMMAND_REFUSAL, readOnlyToolRefusal } from '../shared/read-only-commands';
+import { bots, botTurnContext, noteBotResume, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
+import type { BotDraft, BotInfo, BotNoteInfo, BotResult, BotRoutineDraft, BotRoutineInfo } from '../shared/bots';
 import { AutomationScheduler } from './libs/automation-scheduler';
 import { recycleSessionWorktree } from './libs/worktree-hygiene';
 import {
@@ -5274,6 +5277,8 @@ function settleWorkflowTurn(sessionId: string, status: 'completed' | 'error' | '
   settleWorkflowMemberTurn(sessionId, status, error);
   // The main bot hears of its own turn ending, and of a task's it waits on.
   noteMainBotTurnEnded(sessionId, status, error);
+  // A bot's own conversation can now take what its routines found meanwhile.
+  noteBotTurnEnded(sessionId);
   const service = followUps;
   if (!service) return;
   try {
@@ -5354,6 +5359,88 @@ function startMainBotFreshThread(mainWindow: BrowserWindow, sessionId: string, e
 }
 
 /** Follow-up proposals (docs/collaboration/follow-up-sessions.md): Claude sessions propose, the user starts. */
+/**
+ * Bots (libs/bots): conversations given a name, notes and routines. They run
+ * on whatever agent their conversation runs on, through the same entry points
+ * the composer uses.
+ */
+function setupBotsEntry(mainWindow: BrowserWindow): void {
+  const service = setupBots({
+    db: sessions.getDatabase(),
+    botsRoot: () => join(chatsRoot(), 'Bots'),
+    session: (sessionId) => {
+      const row = sessions.getSession(sessionId);
+      return row
+        ? { id: row.id, title: row.title, provider: row.provider || 'claude', cwd: row.cwd ?? null, busy: row.status === 'running', hidden: row.hidden_from_threads === 1 }
+        : null;
+    },
+    ineligible: (sessionId) => {
+      const row = sessions.getSession(sessionId);
+      if (!row) return 'This conversation could not be found.';
+      if (row.session_role === 'main') return 'Ask Aegis is already your main bot.';
+      if (row.hidden_from_threads === 1 || getWorkflowSessionPolicy(sessionId)) return 'This conversation is run by Aegis, so it cannot be a bot.';
+      // Aegis adds nothing to what the person types to such an agent, so it could not be told it is a bot.
+      if (isHumanDrivenOnlyProvider(row.provider)) {
+        return `${humanDrivenProviderLabel(row.provider as string)} only takes what you type, with nothing added, so its conversations cannot be bots.`;
+      }
+      return null;
+    },
+    inheritedOptions: (sessionId) => inheritedStartOptions(sessionId),
+    start: (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
+    continue: (payload) => handleSessionContinue(mainWindow, payload),
+    projects: () => sessions.listProjects().filter((project) => existsSync(project)),
+    removeSession: (sessionId) => handleSessionDelete(mainWindow, sessionId),
+    changed: () => broadcast(mainWindow, { type: 'bots.changed', payload: { at: Date.now() } }),
+  });
+  powerMonitor.removeListener('resume', noteBotResume);
+  powerMonitor.on('resume', noteBotResume);
+  const gone = { ok: false as const, error: 'Bots are not available.' };
+  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+  ipcMainHandle('bots-list', async (): Promise<BotInfo[]> => service.list());
+  ipcMainHandle('bot-make', async (_event, sessionId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
+    text(sessionId) && draft && typeof draft === 'object' ? (bots()?.make(sessionId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-update', async (_event, botId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
+    text(botId) && draft && typeof draft === 'object' ? (bots()?.update(botId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-remove', async (_event, botId: string): Promise<BotResult<{ sessionId: string }>> =>
+    text(botId) ? (bots()?.remove(botId) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-notes', async (_event, botId: string): Promise<BotNoteInfo[]> => (text(botId) ? (bots()?.notes(botId) ?? []) : []));
+  ipcMainHandle('bot-routines', async (_event, botId: string): Promise<BotRoutineInfo[]> => (text(botId) ? (bots()?.routines(botId) ?? []) : []));
+  ipcMainHandle('bot-routine-save', async (_event, botId: string, draft: BotRoutineDraft, routineId?: string): Promise<BotResult<{ routine: BotRoutineInfo }>> =>
+    text(botId) && draft && typeof draft === 'object'
+      ? (bots()?.saveRoutine(botId, draft, text(routineId) ? routineId : undefined) ?? gone)
+      : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-routine-enable', async (_event, routineId: string, enabled: boolean): Promise<BotResult<{ routine: BotRoutineInfo }>> =>
+    text(routineId) && typeof enabled === 'boolean' ? (bots()?.setRoutineEnabled(routineId, enabled) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-routine-remove', async (_event, routineId: string): Promise<BotResult<Record<never, never>>> =>
+    text(routineId) ? (bots()?.removeRoutine(routineId) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-routine-run', async (_event, routineId: string): Promise<BotResult<Record<never, never>>> =>
+    text(routineId) ? (bots()?.runNow(routineId) ?? gone) : { ok: false, error: 'Bad request.' });
+}
+
+/** The agent, model and permission settings of a session, for one started on its behalf. */
+function inheritedStartOptions(parentSessionId: string): Partial<SessionStartPayload> {
+  const row = sessions.getSession(parentSessionId);
+  if (!row) return {};
+  const provider = (row.provider || 'claude') as AgentProvider;
+  return {
+    provider,
+    ...(row.model ? { model: row.model } : {}),
+    channelId: row.workspace_channel_id ?? undefined,
+    ...(provider === 'claude'
+      ? {
+          betas: parseStoredBetas(row.betas),
+          claudeAccessMode: normalizeClaudeAccessMode(row.claude_access_mode),
+          claudeExecutionMode: normalizeClaudeExecutionMode(
+            row.claude_execution_mode,
+            normalizeClaudeAccessMode(row.claude_access_mode),
+          ),
+          claudeReasoningEffort: normalizeClaudeReasoningEffort(row.claude_reasoning_effort),
+        }
+      : {}),
+    ...providerSettingsOf(row, provider, runnerHandles.get(parentSessionId)),
+  };
+}
+
 function setupFollowUps(mainWindow: BrowserWindow): void {
   const service = new FollowUpService(new FollowUpStore(sessions.getDatabase()), {
     start: (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
@@ -5377,28 +5464,7 @@ function setupFollowUps(mainWindow: BrowserWindow): void {
         : null;
     },
     history: (sessionId) => sessions.getSessionHistory(sessionId),
-    inheritedOptions: (parentSessionId) => {
-      const row = sessions.getSession(parentSessionId);
-      if (!row) return {};
-      const provider = (row.provider || 'claude') as AgentProvider;
-      return {
-        provider,
-        ...(row.model ? { model: row.model } : {}),
-        channelId: row.workspace_channel_id ?? undefined,
-        ...(provider === 'claude'
-          ? {
-              betas: parseStoredBetas(row.betas),
-              claudeAccessMode: normalizeClaudeAccessMode(row.claude_access_mode),
-              claudeExecutionMode: normalizeClaudeExecutionMode(
-                row.claude_execution_mode,
-                normalizeClaudeAccessMode(row.claude_access_mode),
-              ),
-              claudeReasoningEffort: normalizeClaudeReasoningEffort(row.claude_reasoning_effort),
-            }
-          : {}),
-        ...providerSettingsOf(row, provider, runnerHandles.get(parentSessionId)),
-      };
-    },
+    inheritedOptions: (parentSessionId) => inheritedStartOptions(parentSessionId),
     permissionMode: (parentSessionId) => {
       const row = sessions.getSession(parentSessionId);
       if (!row) return null;
@@ -6116,6 +6182,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   setupWorkflows(mainWindow);
   setupFollowUps(mainWindow);
   setupMainBotEntry(mainWindow);
+  setupBotsEntry(mainWindow);
   setupSessionGoalIPC({
     changeClaudeGoal: async (sessionId, action, settings) => {
       const session = sessions.getSession(sessionId);
@@ -11169,7 +11236,7 @@ async function handleSessionContinueImpl(
     : effectiveRunnerPrompt;
   const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
     : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1)), session.cwd || undefined),
+    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
     historyBeforeContinue
   );
   const previousOpenCodePermissionMode = normalizeOpenCodePermissionMode(session.opencode_permission_mode);
@@ -13034,6 +13101,20 @@ function startRunner(
       // commands or call MCP tools, and nobody may start work that outlives
       // the turn. These are answered here, never shown to the user.
       const workflowPolicy = getWorkflowSessionPolicy(session.id);
+      // The run of a bot's routine (libs/bots) may run commands that only
+      // read; its agent asked because it runs in a mode that asks, and
+      // nobody is there to answer. Anything else it asks for is refused.
+      if (workflowPolicy?.readOnly && workflowPolicy.readCommands && !requestsBackgroundExecution(input)) {
+        const refusal = readOnlyToolRefusal(toolName, input);
+        if (!refusal) {
+          return {
+            behavior: 'allow',
+            updatedInput: input && typeof input === 'object' && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : undefined,
+          };
+        }
+        recordDeniedTool(session.id, toolName);
+        return { behavior: 'deny', message: `${READ_ONLY_COMMAND_REFUSAL} (${refusal})` };
+      }
       if (workflowPolicy && (workflowPolicy.readOnly || requestsBackgroundExecution(input))) {
         recordDeniedTool(session.id, toolName);
         return {
@@ -13860,6 +13941,7 @@ function handleSessionDelete(mainWindow: BrowserWindow, sessionId: string): void
 
   // 删除数据库记录
   sessions.deleteSession(sessionId);
+  noteBotSessionDeleted(sessionId);
   deleteSessionDesigns(sessionId);
   trackTaskPowerState(sessionId, false);
   removeClaudeGoalState(sessionId);

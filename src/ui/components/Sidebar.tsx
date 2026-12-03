@@ -41,6 +41,7 @@ import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../utils/sidebar-width';
 import { SessionHistoryButtons } from './SessionHistoryButtons';
 import { SidebarProfileMenu } from './sidebar/SidebarProfileMenu';
 import { SidebarActiveTasks } from './sidebar/SidebarActiveTasks';
+import { SidebarBots } from './sidebar/SidebarBots';
 import { SettingsNavPanel } from './settings/Settings';
 import { SidebarUpdateButton } from './sidebar/SidebarUpdateButton';
 import { SidebarUsageButton } from './sidebar/SidebarUsageMenu';
@@ -557,6 +558,8 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                   onClick={() => goToWorkspace('tasks')}
                 />
               </div>
+
+              <SidebarBots />
 
               <div className="pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-active-heading>
                 Active

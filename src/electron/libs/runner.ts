@@ -52,6 +52,7 @@ import { isBrowserUseEnabled } from './browser-use-permissions';
 import { browserManager } from '../browserManager';
 import { ClaudeBackgroundTasks, type BackgroundTaskEvent } from './claude-background-tasks';
 import { readBackgroundOutputTail } from './background-task-output-file';
+import { READ_ONLY_COMMAND_REFUSAL, readOnlyCommandRefusal } from '../../shared/read-only-commands';
 import { shouldExtractMemory, hasMemoryWritesInTurn, extractMemories } from './memory-extractor';
 import {
   AEGIS_BLOCKED_BROWSER_OPEN_MESSAGE,
@@ -522,16 +523,29 @@ const WORKFLOW_READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
 const CLAUDE_TASK_LIST_TOOLS = ['TodoWrite', 'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList'];
 const WORKFLOW_IMPLEMENTER_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', ...CLAUDE_TASK_LIST_TOOLS];
 
+/** The built-in tools a session held to a workflow policy gets. */
+function workflowPolicyTools(policy: import('../../shared/workflow').WorkflowSessionPolicy): string[] {
+  if (!policy.readOnly) return WORKFLOW_IMPLEMENTER_TOOLS;
+  // A run that may look around also gets the shell, held to commands that only read (workflowToolDenial).
+  return policy.readCommands ? [...WORKFLOW_READ_ONLY_TOOLS, 'Bash'] : WORKFLOW_READ_ONLY_TOOLS;
+}
+
 function workflowToolDenial(
   policy: import('../../shared/workflow').WorkflowSessionPolicy,
   toolName: string,
   toolInput: unknown
 ): string | null {
-  const allowed = policy.readOnly ? WORKFLOW_READ_ONLY_TOOLS : WORKFLOW_IMPLEMENTER_TOOLS;
+  const allowed = workflowPolicyTools(policy);
   if (!allowed.includes(toolName)) {
-    return `${toolName} is not available to a workflow ${policy.role}. Report what you need in your result instead.`;
+    return policy.readCommands
+      ? `${toolName} is not available to a run that can only read. Say what should be done as a next step instead.`
+      : `${toolName} is not available to a workflow ${policy.role}. Report what you need in your result instead.`;
   }
   const input = (toolInput ?? {}) as Record<string, unknown>;
+  if (policy.readOnly && policy.readCommands && toolName === 'Bash') {
+    const refusal = readOnlyCommandRefusal(input.command);
+    if (refusal) return `${READ_ONLY_COMMAND_REFUSAL} (${refusal})`;
+  }
   if (input.run_in_background === true) {
     return 'Background execution is disabled in workflows: run the command in the foreground so it finishes within this turn.';
   }
@@ -989,7 +1003,7 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
           // spawn or defer work stay out), and only the MCP servers given here.
           ...(workflowPolicy
             ? {
-                tools: workflowPolicy.readOnly ? WORKFLOW_READ_ONLY_TOOLS : WORKFLOW_IMPLEMENTER_TOOLS,
+                tools: workflowPolicyTools(workflowPolicy),
                 strictMcpConfig: true,
               }
             : {

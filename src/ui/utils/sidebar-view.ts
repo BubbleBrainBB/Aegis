@@ -138,6 +138,11 @@ export const TASK_FILTERS: ReadonlyArray<{ id: TaskFilter; label: string }> = [
 /** What the sidebar's Active list holds: everything not finished. */
 const ACTIVE_STATES: ReadonlySet<SidebarSessionState> = new Set(['needs-input', 'review', 'running']);
 
+/** Whether a task in this state still has work going or waiting: what the sidebar lists. */
+export function isActiveTaskState(state: SidebarSessionState | null): boolean {
+  return state !== null && ACTIVE_STATES.has(state);
+}
+
 /** A task with the sub-tasks it started, listed together. */
 export interface TaskFamily<T> {
   root: T;

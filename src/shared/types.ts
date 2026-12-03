@@ -1059,6 +1059,7 @@ export interface AppUpdateStatus {
 export type ServerEvent =
   | { type: 'workflow.updated'; payload: import('./workflow').WorkflowRunView }
   | { type: 'follow-up.updated'; payload: import('./follow-up').FollowUpProposalView }
+  | { type: 'bots.changed'; payload: { at: number } }
   | { type: 'session.turn_report'; payload: { sessionId: string; report: import('./turn-report').TurnReport | null } }
   | { type: 'session.open'; payload: { sessionId: string } }
   | { type: 'session.list'; payload: { sessions: SessionInfo[] } }

@@ -4,6 +4,8 @@ import { stripLeakedContextTags } from '../utils/leaked-context-tags';
 import { DesignCommentPromptRow } from './design/DesignCommentPromptRow';
 import { SubSessionBriefCard } from './follow-up/SubSessionPromptRows';
 import { isDeliveredResultLabel } from '../../shared/follow-up';
+import { botRoutineNamesOfLabel } from '../../shared/bots';
+import { BotRoutineLine } from './bots/BotRoutineLine';
 import { mainBotWaitTitles } from '../../shared/main-bot';
 import { WaitOverRow } from './main-bot/MainBotWaits';
 import { DesignSelectionTag } from './design/DesignSelectionChip';
@@ -99,7 +101,10 @@ export function MessageCard({
         if (isDeliveredResultLabel(message.prompt)) return null;
         // A wait of the main bot that ended: Aegis woke it, and says for what.
         const waited = mainBotWaitTitles(message.prompt);
-        return waited ? <WaitOverRow titles={waited} /> : <FollowUpPromptChip text={message.prompt} />;
+        if (waited) return <WaitOverRow titles={waited} />;
+        // What a bot's routine found: one line that opens the run.
+        const routines = botRoutineNamesOfLabel(message.prompt);
+        return routines ? <BotRoutineLine names={routines} sessionId={sessionId ?? null} at={message.createdAt} /> : <FollowUpPromptChip text={message.prompt} />;
       }
       if (message.workflowPrompt === 'sub-session') return <SubSessionBriefCard text={message.prompt} sessionId={sessionId ?? undefined} createdAt={message.createdAt} />;
       // A comment sent from a design thread links back to it on the canvas.
