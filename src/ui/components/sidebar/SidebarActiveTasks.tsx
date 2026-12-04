@@ -48,24 +48,28 @@ export function SidebarActiveTasks() {
   const sessions = useAppStore((s) => s.sessions);
   const mainBotSessionId = useAppStore((s) => s.mainBotSessionId);
   const bots = useBotStore((s) => s.bots);
+  const botTasks = useBotStore((s) => s.tasks);
   const sources = useTaskStateSources();
   const { organization, prsBySession } = sources;
 
   const families = useMemo(() => {
-    // A bot and the work sessions it started have their own place above this list (SidebarBots).
+    // A bot, the work sessions it started and the tasks it was given have their own place above this list (SidebarBots).
     const botSessions = new Set(bots.map((bot) => bot.sessionId));
+    const botIds = new Set(bots.filter((bot) => sessions[bot.sessionId]).map((bot) => bot.id));
+    const givenToBots = new Set(botTasks.filter((task) => botIds.has(task.botId)).map((task) => task.sessionId));
     const tasks = Object.values(sessions).filter(
       (session) =>
         !session.hiddenFromThreads &&
         session.id !== mainBotSessionId &&
         !botSessions.has(session.id) &&
         !botSessions.has(rootSessionOf(parents, session.id) ?? '') &&
+        !givenToBots.has(session.id) &&
         session.scope !== 'dm' &&
         !session.isDraft &&
         !organization.sessions[session.id]?.archived
     );
     return listActiveTaskFamilies(tasks, (id) => rootSessionOf(parents, id), (task) => taskStateOf(task, sources));
-  }, [sessions, organization, parents, sources, mainBotSessionId, bots]);
+  }, [sessions, organization, parents, sources, mainBotSessionId, bots, botTasks]);
 
   if (families.length === 0) {
     return <div className="px-2 py-1 text-[13px] text-[var(--text-muted)]" data-active-tasks-empty>No active tasks</div>;

@@ -164,7 +164,13 @@ declare global {
     /** The main bot's conversation, made on first use. */
     bots: {
       list: () => Promise<import('./shared/bots').BotInfo[]>;
+      /** Every task a bot does: which bot, and who gave it. */
+      tasks: () => Promise<import('./shared/bots').BotTaskInfo[]>;
       make: (sessionId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
+      /** Make a bot from nothing, on the agent the draft names. `started`: its agent answered the first turn's start. */
+      create: (draft: import('./shared/bots').BotCreateDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo; started: boolean }>>;
+      /** Put a bot's agent on an empty thread; refused while it works. The app does this by itself when the bot's context fills up, and offers it nowhere: this is for scripts that check it. */
+      freshContext: (botId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
       update: (botId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
       remove: (botId: string) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
       notes: (botId: string) => Promise<import('./shared/bots').BotNoteInfo[]>;

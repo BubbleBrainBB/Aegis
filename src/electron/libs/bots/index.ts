@@ -10,7 +10,7 @@ import type { AgentProvider, SessionContinuePayload, SessionStartPayload } from 
 import { MainBotMemory } from '../main-bot/memory';
 import { declarationFor } from '../workflow/member-configs';
 import { cancelTurnExpectation, expectTurn, setWorkflowSessionPolicy, type TurnOutcome } from '../workflow/session-hooks';
-import { BotService, type BotRunStart, type BotRunTurn, type BotSession } from './service';
+import { BotService, type BotChatLine, type BotRunStart, type BotRunTurn, type BotSession } from './service';
 import { BotStore, type BotDb } from './store';
 
 /** What the main process lends bots: the same entry points the composer uses. */
@@ -23,6 +23,14 @@ export interface BotDeps {
   ineligible(sessionId: string): string | null;
   /** The agent, model and effort of a conversation, for a run of its routine. */
   inheritedOptions(sessionId: string): Partial<SessionStartPayload>;
+  /** Why a bot cannot be made on an agent; null when it can. */
+  agentRefusal(provider: string): string | null;
+  /** What the composer would start a conversation on an agent with: its model, permission mode and effort. */
+  agentDefaults(provider: AgentProvider): Partial<SessionStartPayload>;
+  /** Puts a conversation's agent on an empty thread; false while a turn of it runs. `automatic`: its context filled up. */
+  freshThread(sessionId: string, automatic: boolean): boolean;
+  /** What was said in a conversation, oldest first. */
+  conversation(sessionId: string): BotChatLine[];
   start(payload: SessionStartPayload, onCreated: (sessionId: string) => void): Promise<string | null>;
   continue(payload: SessionContinuePayload): Promise<boolean>;
   projects(): string[];
@@ -63,6 +71,15 @@ export function noteBotTurnEnded(sessionId: string): void {
   setTimeout(() => {
     service?.onTurnEnded(sessionId).catch((failure) => console.error('[bots] could not deliver what a routine found:', failure));
   }, 0);
+}
+
+/** An agent said how full its context is: a bot's own conversation starts afresh by itself once it fills up. */
+export function noteBotContextUsage(sessionId: string, usedTokens: number, contextWindow: number): void {
+  try {
+    service?.noteContextUsage(sessionId, usedTokens, contextWindow);
+  } catch (failure) {
+    console.error('[bots] could not note how full a context is:', failure);
+  }
 }
 
 /** A conversation was deleted: a bot that was it goes with it. */
@@ -144,6 +161,31 @@ export function setupBots(needs: BotDeps): BotService {
     newId: () => randomUUID(),
     session: (sessionId) => needs.session(sessionId),
     ineligible: (sessionId) => needs.ineligible(sessionId),
+    agentRefusal: (provider) => needs.agentRefusal(provider),
+    startConversation: async (input, onCreated) => {
+      const provider = input.provider as AgentProvider;
+      const id = await needs.start(
+        {
+          ...needs.agentDefaults(provider),
+          provider,
+          title: input.title,
+          prompt: input.shown,
+          effectivePrompt: input.prompt,
+          // Aegis wrote this first message, not the person.
+          workflowPrompt: 'event',
+          cwd: input.cwd,
+          projectCwd: null,
+          // Its own folder: no project, whatever repository the folder may lie inside.
+          chat: true,
+          envMode: 'local',
+          skipTitleGeneration: true,
+        },
+        onCreated,
+      );
+      return id !== null;
+    },
+    freshThread: (sessionId, automatic) => needs.freshThread(sessionId, automatic),
+    conversation: (sessionId) => needs.conversation(sessionId),
     routineRefusal: (provider) => {
       if (isHumanDrivenOnlyProvider(provider)) {
         return `${humanDrivenProviderLabel(provider)} only takes messages you type in Aegis on this computer, so a bot on it has no routines.`;
@@ -170,6 +212,9 @@ export function setupBots(needs: BotDeps): BotService {
     removeSession: (sessionId) => needs.removeSession(sessionId),
     changed: () => needs.changed(),
   });
+  // For a probe: a limit low enough that one turn fills the context.
+  const limit = Number(process.env.AEGIS_BOT_CONTEXT_LIMIT);
+  if (Number.isFinite(limit) && limit > 0) created.contextLimitOverride = limit;
   service = created;
   if (timer) clearInterval(timer);
   timer = setInterval(() => {

@@ -151,9 +151,12 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelectorAll("[data-qa=rows] > *").length'),6+1+3,'chips, the failed start and three lines');
   assert.match(await js('document.querySelector("[data-main-bot-task=failed]").textContent'),/^Task not started: Mac mini is offline/);
 
-  // A message or a stop: one line, named by the task's title.
+  // A message reads as the main bot writing to the task: its face and name, "sent to", and the task (no bot does this one). A stop is one line of the trace.
   const lines=await js('[...document.querySelectorAll("[data-qa=rows] [data-main-bot-task-line]")].map(e=>e.textContent)');
-  assert.deepEqual(lines,['Sent to Fix black screen after rotation','Stopped Fix black screen after rotation','Could not send to Nope']);
+  assert.deepEqual(lines,['Aegissent toFix black screen after rotation','Stopped Fix black screen after rotation','Aegiscould not send toNope'+await js('(document.querySelector("[data-main-bot-message-error]")||{}).textContent||""')]);
+  assert.equal(await js('document.querySelector("[data-main-bot-task-line=message] [data-bot-avatar]").dataset.botAvatar'),'circle:black','the face of the main bot leads the line');
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-main-bot-task-line=message]")).alignItems'),'center','centered between the turns');
+  assert.ok((await js('(document.querySelector("[data-main-bot-message-error]")||{}).textContent||""')).length>0,'a message that could not be sent says why');
 
   // A line to a task that is still working carries the same mark as its row; a stop does not.
   assert.equal(await js('(document.querySelector("[data-main-bot-task-line=message] [data-main-bot-task-mark]")||{dataset:{}}).dataset.mainBotTaskMark'),'working');

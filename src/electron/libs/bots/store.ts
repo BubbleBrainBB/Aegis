@@ -1,8 +1,9 @@
-// What Aegis keeps of bots: one row per bot (the conversation it is, its name
-// and face, its folder), its routines, and the runs of those. A bot's notes
+// What Aegis keeps of bots: one row per bot (the conversation it is, its name,
+// role, standing instructions and face, its folder), its routines, and the
+// runs of those. A bot's notes
 // are files in its folder, not rows here.
 
-import type { BotAvatarColor, BotAvatarShape, BotRoutineAccess, BotRoutineOutcome, BotRoutineSchedule } from '../../../shared/bots';
+import type { BotAvatarColor, BotAvatarShape, BotRoutineAccess, BotRoutineOutcome, BotRoutineSchedule, BotTaskGiver, BotTaskInfo } from '../../../shared/bots';
 import { isBotAvatarColor, isBotAvatarShape } from '../../../shared/bots';
 
 export interface BotDb {
@@ -18,7 +19,9 @@ export interface BotRecord {
   id: string;
   sessionId: string;
   name: string;
-  description: string;
+  role: string;
+  /** Kept in the `description` column, which it grew out of. */
+  instructions: string;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
   folder: string;
@@ -67,6 +70,7 @@ type BotRow = {
   id: string;
   session_id: string;
   name: string;
+  role: string | null;
   description: string;
   avatar_shape: string;
   avatar_color: string;
@@ -108,12 +112,20 @@ type RunRow = {
   delivered_at: number | null;
 };
 
+type TaskRow = { session_id: string; bot_id: string; given_by: string; asked_by_bot?: string | null; created_at: number };
+
+function taskFromRow(row: TaskRow): BotTaskInfo {
+  const givenBy: BotTaskGiver = row.given_by === 'person' || row.given_by === 'bot' ? row.given_by : 'aegis';
+  return { sessionId: row.session_id, botId: row.bot_id, givenBy, askedByBotId: givenBy === 'bot' ? (row.asked_by_bot ?? null) : null, createdAt: row.created_at };
+}
+
 function botFromRow(row: BotRow): BotRecord {
   return {
     id: row.id,
     sessionId: row.session_id,
     name: row.name,
-    description: row.description,
+    role: row.role ?? '',
+    instructions: row.description,
     avatarShape: isBotAvatarShape(row.avatar_shape) ? row.avatar_shape : 'circle',
     avatarColor: isBotAvatarColor(row.avatar_color) ? row.avatar_color : 'orange',
     folder: row.folder,
@@ -186,6 +198,9 @@ export class BotStore {
         updated_at INTEGER NOT NULL
       )
     `);
+    // A table made before bots had a role gets the column.
+    const columns = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === 'role')) db.exec("ALTER TABLE bots ADD COLUMN role TEXT NOT NULL DEFAULT ''");
     db.exec(`
       CREATE TABLE IF NOT EXISTS bot_routines (
         id TEXT PRIMARY KEY,
@@ -223,6 +238,44 @@ export class BotStore {
       )
     `);
     db.exec('CREATE INDEX IF NOT EXISTS idx_bot_routine_runs_routine ON bot_routine_runs(routine_id, started_at)');
+    // The tasks bots do: one row per task session, naming its bot and who gave it.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bot_tasks (
+        session_id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        given_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot ON bot_tasks(bot_id, created_at)');
+    const taskColumns = db.prepare('PRAGMA table_info(bot_tasks)').all() as Array<{ name: string }>;
+    if (!taskColumns.some((column) => column.name === 'asked_by_bot')) db.exec('ALTER TABLE bot_tasks ADD COLUMN asked_by_bot TEXT');
+  }
+
+  // ---- Tasks ----
+
+  /** Every task a bot does, newest first; of one bot when it is named. */
+  tasks(botId?: string): BotTaskInfo[] {
+    const rows = (botId
+      ? this.db.prepare('SELECT * FROM bot_tasks WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC').all(botId)
+      : this.db.prepare('SELECT * FROM bot_tasks ORDER BY created_at DESC, rowid DESC').all()) as TaskRow[];
+    return rows.map(taskFromRow);
+  }
+
+  taskOfSession(sessionId: string): BotTaskInfo | null {
+    const row = this.db.prepare('SELECT * FROM bot_tasks WHERE session_id = ?').get(sessionId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : null;
+  }
+
+  /** A task is a bot's from now on; one that was another's becomes this one's. */
+  insertTask(task: BotTaskInfo): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO bot_tasks (session_id, bot_id, given_by, asked_by_bot, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(task.sessionId, task.botId, task.givenBy, task.askedByBotId ?? null, task.createdAt);
+  }
+
+  removeTask(sessionId: string): boolean {
+    return Number(this.db.prepare('DELETE FROM bot_tasks WHERE session_id = ?').run(sessionId).changes) > 0;
   }
 
   // ---- Bots ----
@@ -244,22 +297,24 @@ export class BotStore {
   insertBot(bot: BotRecord): void {
     this.db
       .prepare(
-        `INSERT INTO bots (id, session_id, name, description, avatar_shape, avatar_color, folder, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bots (id, session_id, name, role, description, avatar_shape, avatar_color, folder, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(bot.id, bot.sessionId, bot.name, bot.description, bot.avatarShape, bot.avatarColor, bot.folder, bot.createdAt, bot.updatedAt);
+      .run(bot.id, bot.sessionId, bot.name, bot.role, bot.instructions, bot.avatarShape, bot.avatarColor, bot.folder, bot.createdAt, bot.updatedAt);
   }
 
-  updateBot(id: string, patch: Pick<BotRecord, 'name' | 'description' | 'avatarShape' | 'avatarColor'>, at: number): void {
+  updateBot(id: string, patch: Pick<BotRecord, 'name' | 'role' | 'instructions' | 'avatarShape' | 'avatarColor'>, at: number): void {
     this.db
-      .prepare('UPDATE bots SET name = ?, description = ?, avatar_shape = ?, avatar_color = ?, updated_at = ? WHERE id = ?')
-      .run(patch.name, patch.description, patch.avatarShape, patch.avatarColor, at, id);
+      .prepare('UPDATE bots SET name = ?, role = ?, description = ?, avatar_shape = ?, avatar_color = ?, updated_at = ? WHERE id = ?')
+      .run(patch.name, patch.role, patch.instructions, patch.avatarShape, patch.avatarColor, at, id);
   }
 
   /** The bot, its routines and their runs. Its folder is the person's and stays. */
   removeBot(id: string): void {
     this.db.prepare('DELETE FROM bot_routine_runs WHERE bot_id = ?').run(id);
     this.db.prepare('DELETE FROM bot_routines WHERE bot_id = ?').run(id);
+    // Its tasks stay, as ordinary tasks.
+    this.db.prepare('DELETE FROM bot_tasks WHERE bot_id = ?').run(id);
     this.db.prepare('DELETE FROM bots WHERE id = ?').run(id);
   }
 

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { buildFollowUpBrief } from '../../src/electron/libs/follow-up/brief';
-import { FollowUpService, MAX_OPEN_FOLLOW_UPS, type FollowUpHost } from '../../src/electron/libs/follow-up/service';
+import { FollowUpService, MAX_OPEN_FOLLOW_UPS, type FollowUpBot, type FollowUpHost } from '../../src/electron/libs/follow-up/service';
 import { FollowUpStore, type FollowUpDb } from '../../src/electron/libs/follow-up/store';
 import type { FollowUpProposalView } from '../../src/shared/follow-up';
 import { isProposeFollowUpToolName } from '../../src/shared/follow-up';
@@ -19,6 +19,7 @@ type Session = {
   status: string;
   projectCwd?: string | null;
   inWorktree?: boolean;
+  isChat?: boolean;
 };
 
 function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; provisionFails?: boolean; notGit?: string[] } = {}) {
@@ -31,6 +32,8 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
   const starts: SessionStartPayload[] = [];
   const continues: SessionContinuePayload[] = [];
   const broadcasts: FollowUpProposalView[] = [];
+  /** The session each start took its agent, model and permission settings from. */
+  const inherited: string[] = [];
   let provisions = 0;
   let nextChild = 0;
   const worktrees = new Set<string>();
@@ -53,7 +56,10 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
     isBusy: (id) => sessions.get(id)?.status === 'running',
     getSession: (id) => sessions.get(id) ?? null,
     history: (id) => histories.get(id) ?? [],
-    inheritedOptions: () => ({ provider: 'claude', claudeAccessMode: 'acceptEdits' as SessionStartPayload['claudeAccessMode'] }),
+    inheritedOptions: (id) => {
+      inherited.push(id);
+      return { provider: 'claude', claudeAccessMode: 'acceptEdits' as SessionStartPayload['claudeAccessMode'] };
+    },
     permissionMode: () => 'acceptEdits',
     sharedWorkspace: (id) => {
       const session = sessions.get(id);
@@ -76,7 +82,7 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
     broadcast: (view) => broadcasts.push(view),
   };
   const service = new FollowUpService(store, host);
-  return { db, store, service, sessions, histories, starts, continues, broadcasts, worktrees, provisions: () => provisions };
+  return { db, store, service, host, sessions, histories, starts, continues, broadcasts, worktrees, inherited, provisions: () => provisions };
 }
 
 function typed(prompt: string, workflowPrompt?: string): StreamMessage {
@@ -673,6 +679,127 @@ test('a lost-id retry after a failed start tries again', async () => {
   assert.equal(failed.ok, false);
   await t.service.startSession('parent', null, { ...sessionArgs, use_worktree: true });
   assert.equal(t.provisions(), 2, 'the failed row is not taken for a retry');
+});
+
+/** Two bots: Ada, who does a task Aegis gave her, and Release. Which bot a session is, or does a task as, is kept here. */
+function withBots() {
+  const t = setup();
+  const ada: FollowUpBot = { id: 'bot-ada', name: 'Ada', sessionId: 'ada-chat', folder: '/bots/ada' };
+  const release: FollowUpBot = { id: 'bot-rel', name: 'Release', sessionId: 'rel-chat', folder: '/bots/release' };
+  const all = [ada, release];
+  const whose = new Map<string, FollowUpBot>([['ada-chat', ada], ['rel-chat', release], ['ada-task', ada]]);
+  const assigned: Array<[string, string, string]> = [];
+  t.sessions.set('ada-chat', { title: 'Ada', cwd: '/bots/ada', provider: 'codex', model: 'gpt-5', status: 'idle', isChat: true });
+  t.sessions.set('rel-chat', { title: 'Release', cwd: '/bots/release', provider: 'claude', model: 'haiku', status: 'idle', isChat: true });
+  t.sessions.set('ada-task', { title: 'Fix the check', cwd: '/repo/.worktrees/x', projectCwd: '/repo', inWorktree: true, provider: 'codex', model: 'gpt-5', status: 'running' });
+  // Aegis gave Ada the task: nobody typed in it.
+  t.histories.set('ada-task', [typed('Fix the failing check', 'task')]);
+  t.histories.set('ada-chat', [typed('Bot created', 'event')]);
+  t.host.bots = {
+    of: (sessionId) => whose.get(sessionId) ?? null,
+    find: (ref) => all.find((bot) => bot.id === ref.trim() || bot.name.toLowerCase() === ref.trim().toLowerCase()) ?? null,
+    names: () => all.map((bot) => bot.name),
+    taskContext: (botId) => `\n\n<aegis_bot>\nYou do this task as ${all.find((bot) => bot.id === botId)?.name}.\n</aegis_bot>`,
+    assign: (botId, taskSessionId, askedByBotId) => {
+      assigned.push([botId, taskSessionId, askedByBotId]);
+      whose.set(taskSessionId, all.find((bot) => bot.id === botId)!);
+    },
+  };
+  return { ...t, assigned, whose, release };
+}
+
+const question = { title: 'Last green commit', prompt: 'Which commit was the last green one before the version bump?', bot: 'release' };
+
+test('a bot asks another bot: a task of that bot, on its agent, without the person typing', async () => {
+  const t = withBots();
+  const outcome = await t.service.startSession('ada-task', 'toolu_b1', question);
+  assert.equal(outcome.ok, true, outcome.ok ? '' : (outcome as { error: string }).error);
+  const [row] = t.store.childrenOf('ada-task');
+  assert.deepEqual([row.bot_id, row.provider, row.model, row.kind, row.place], ['bot-rel', 'claude', 'haiku', 'session', 'worktree']);
+  // It runs with the other bot's own settings, not the asker's.
+  assert.equal(t.inherited.at(-1), 'rel-chat');
+  assert.equal(t.starts.length, 1);
+  assert.equal(t.starts[0].prompt, question.prompt, 'the task shows the question only');
+  assert.match(t.starts[0].effectivePrompt ?? '', /^# Task from another bot/);
+  assert.match(t.starts[0].effectivePrompt ?? '', /The bot "Ada" asks this of you while it does its own work in Aegis session `ada-task` \("Fix the check"\)/);
+  assert.match(t.starts[0].effectivePrompt ?? '', /<aegis_bot>\nYou do this task as Release\.\n<\/aegis_bot>$/);
+  assert.equal(t.starts[0].workflowPrompt, 'sub-session');
+  assert.deepEqual(t.assigned, [['bot-rel', 'child-1', 'bot-ada']]);
+  assert.equal(t.service.list()[0].botId, 'bot-rel');
+  assert.equal(t.service.reportsTo('child-1'), 'ada-task', 'its answer goes back to the bot that asked');
+  // A session of its own, without a bot, still needs the person's word in a task nobody typed in.
+  const own = await t.service.startSession('ada-task', 'toolu_b2', { title: 'Split off', prompt: 'x' });
+  assert.equal(own.ok, false);
+  assert.match((own as { error: string }).error, /Only the user can ask for a new session/);
+  assert.equal(t.service.list().find((view) => view.title === 'Split off'), undefined);
+});
+
+test('only a bot asks, never itself, and the other has to exist', async () => {
+  const t = withBots();
+  const notBot = await t.service.startSession('parent', 'toolu_b1', question);
+  assert.match((notBot as { error: string }).error, /Only a bot can give work to another bot/);
+  const self = await t.service.startSession('ada-task', 'toolu_b2', { ...question, bot: 'Ada' });
+  assert.match((self as { error: string }).error, /That is you/);
+  const unknown = await t.service.startSession('ada-task', 'toolu_b3', { ...question, bot: 'Bea' });
+  assert.equal((unknown as { error: string }).error, 'There is no bot "Bea". The other bots: Release.');
+  t.sessions.delete('rel-chat');
+  const gone = await t.service.startSession('ada-task', 'toolu_b4', question);
+  assert.match((gone as { error: string }).error, /Release's conversation is gone/);
+  assert.equal(t.starts.length, 0);
+  // A Mac without bots: said so.
+  delete t.host.bots;
+  const none = await t.service.startSession('ada-task', 'toolu_b5', question);
+  assert.match((none as { error: string }).error, /There are no bots on this Mac/);
+});
+
+test('a task asked of a bot is answered, not passed on, and one conversation asks only so often', async () => {
+  const t = withBots();
+  assert.equal((await t.service.startSession('ada-task', 'toolu_b1', question)).ok, true);
+  // Release, in the task Ada asked for, may not hand it back or on.
+  const back = await t.service.startSession('child-1', 'toolu_c1', { title: 'Ask Ada', prompt: 'What do you think?', bot: 'Ada' });
+  assert.equal(back.ok, false);
+  assert.match((back as { error: string }).error, /itself asked of you by another bot: answer it/);
+  for (let n = 2; n <= 4; n += 1) assert.equal((await t.service.startSession('ada-task', `toolu_b${n}`, { ...question, title: `Question ${n}` })).ok, true);
+  const fifth = await t.service.startSession('ada-task', 'toolu_b5', { ...question, title: 'Question 5' });
+  assert.match((fifth as { error: string }).error, /At most 4 tasks for other bots from one conversation/);
+  assert.equal(t.starts.length, 4);
+  // The same call again gets the task it already started.
+  assert.equal((await t.service.startSession('ada-task', 'toolu_b1', question)).ok, true);
+  assert.equal(t.starts.length, 4);
+});
+
+test('a bot asked from a conversation with no project works in its own folder', async () => {
+  const t = withBots();
+  const outcome = await t.service.startSession('ada-chat', 'toolu_b1', question);
+  assert.equal(outcome.ok, true, outcome.ok ? '' : (outcome as { error: string }).error);
+  const [row] = t.store.childrenOf('ada-chat');
+  assert.deepEqual([row.place, row.project_cwd, row.bot_id], ['project', '/bots/release', 'bot-rel']);
+  assert.equal(t.starts[0].cwd, '/bots/release');
+  assert.equal(t.provisions(), 0, 'no worktree for a folder that is no repository');
+  // In a project it names, it gets that project.
+  await t.service.startSession('ada-chat', 'toolu_b2', { ...question, title: 'In a project', project: 'notes' });
+  assert.equal(t.starts[1].projectCwd, '/projects/notes');
+});
+
+test('a bot that asked waits until the answer has come back to it', async () => {
+  const t = withBots();
+  assert.equal(t.service.awaitsResults('ada-task'), false);
+  await t.service.startSession('ada-task', 'toolu_b1', question);
+  // Its turn ended; the other bot still works.
+  t.sessions.get('ada-task')!.status = 'idle';
+  assert.equal(t.service.awaitsResults('ada-task'), true);
+  // The answer is in, not yet handed over.
+  t.histories.set('child-1', [typed(question.prompt, 'sub-session'), { type: 'assistant', message: { content: [{ type: 'text', text: 'It was 7e61c187.' }] } } as unknown as StreamMessage]);
+  t.sessions.get('child-1')!.status = 'idle';
+  t.service.onTurnSettled('child-1', 'completed');
+  assert.equal(t.service.awaitsResults('ada-task'), true);
+  await t.service.deliverAfterTurn('child-1', 'completed');
+  assert.equal(t.continues.length, 1);
+  assert.equal(t.continues[0].sessionId, 'ada-task');
+  assert.match(t.continues[0].effectivePrompt ?? '', /7e61c187/);
+  // Handed over: Ada works on it, and once she is done nothing is waited for.
+  assert.equal(t.service.awaitsResults('ada-task'), false);
+  assert.equal(t.service.awaitsResults('parent'), false);
 });
 
 async function main() {

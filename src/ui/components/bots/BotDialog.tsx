@@ -14,16 +14,26 @@ import {
 } from '../../../shared/bots';
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
+import type { AgentProvider } from '../../types';
+import { loadPreferredProvider } from '../../utils/provider';
+import { openTask } from '../../utils/task-state';
 import { Bot, Folder, Lock } from '../icons';
+import { ProviderPicker } from '../ProviderPicker';
 import * as Dialog from '../ui/dialog';
 import { BotAvatar } from './BotAvatar';
 
 type Request =
+  | { id: number; kind: 'create' }
   | { id: number; kind: 'make'; sessionId: string; title: string; agent: string }
   | { id: number; kind: 'edit'; bot: BotInfo };
 
 let nextId = 0;
 const useRequest = create<{ request: Request | null }>(() => ({ request: null }));
+
+/** Ask who a new bot is and which agent it runs on, then make it: it greets the person in a conversation of its own. */
+export function openCreateBotDialog(): void {
+  useRequest.setState({ request: { id: ++nextId, kind: 'create' } });
+}
 
 /** Ask what a conversation should be called and look like as a bot, then make it one. */
 export function openMakeBotDialog(session: { id: string; title: string }, agent: string): void {
@@ -42,12 +52,16 @@ export function BotDialogHost() {
 const close = () => useRequest.setState({ request: null });
 const INPUT = 'w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 const LABEL = 'text-[12px] font-medium text-[var(--text-secondary)]';
+const HINT = 'text-[12px] leading-4 text-[var(--text-muted)]';
 
 function BotDialog({ request }: { request: Request }) {
   const editing = request.kind === 'edit' ? request.bot : null;
   // A conversation's title is often a task, not a name: the person names the bot.
   const [name, setName] = useState(editing?.name ?? '');
-  const [description, setDescription] = useState(editing?.description ?? '');
+  const [role, setRole] = useState(editing?.role ?? '');
+  const [instructions, setInstructions] = useState(editing?.instructions ?? '');
+  // The agent is the bot's for good, so the person picks it when they make the bot.
+  const [provider, setProvider] = useState<AgentProvider>(() => loadPreferredProvider());
   const [shape, setShape] = useState<BotAvatarShape | null>(editing?.avatarShape ?? null);
   const [color, setColor] = useState<BotAvatarColor | null>(editing?.avatarColor ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -60,8 +74,20 @@ function BotDialog({ request }: { request: Request }) {
     if (!name.trim() || saving) return;
     setSaving(true);
     setError(null);
-    const draft = { name, description, avatarShape: look.shape, avatarColor: look.color };
+    const draft = { name, role, instructions, avatarShape: look.shape, avatarColor: look.color };
     try {
+      if (request.kind === 'create') {
+        const created = await useBotStore.getState().create({ ...draft, provider });
+        if (!created.ok) {
+          setError(created.error);
+          return;
+        }
+        // It says hello itself, in its own conversation.
+        openTask(created.bot.sessionId);
+        if (!created.started) toast.error(`${created.bot.name} was made, but its agent could not start. Write to it to try again.`);
+        close();
+        return;
+      }
       const result = editing ? await useBotStore.getState().update(editing.id, draft) : await useBotStore.getState().make((request as Extract<Request, { kind: 'make' }>).sessionId, draft);
       if (result.ok) {
         // The conversation goes by the bot's name everywhere it is listed.
@@ -88,10 +114,12 @@ function BotDialog({ request }: { request: Request }) {
         >
           <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
             <div className="flex flex-col gap-1.5">
-              <Dialog.Title className="text-[17px] font-semibold text-[var(--text-primary)]">{editing ? 'Edit bot' : 'Make this a bot'}</Dialog.Title>
+              <Dialog.Title className="text-[17px] font-semibold text-[var(--text-primary)]">{editing ? 'Edit bot' : request.kind === 'create' ? 'New bot' : 'Make this a bot'}</Dialog.Title>
               {editing ? null : (
                 <Dialog.Description className="text-[13px] leading-5 text-[var(--text-secondary)]">
-                  This conversation stays as it is and moves to Bots in the sidebar. You can undo this later.
+                  {request.kind === 'create'
+                    ? 'A bot is a job on your team, like a developer, a tester or a writer. It does that kind of work in all your projects.'
+                    : 'This conversation stays as it is and moves to Bots in the sidebar. You can undo this later.'}
                 </Dialog.Description>
               )}
             </div>
@@ -139,23 +167,45 @@ function BotDialog({ request }: { request: Request }) {
                 autoFocus
                 value={name}
                 maxLength={BOT_LIMITS.name}
-                placeholder="Release"
-                onChange={(event) => setName(event.target.value)}
+                placeholder="Ada"
+                onChange={(event) => { setName(event.target.value); setError(null); }}
                 onKeyDown={(event) => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
                 className={INPUT}
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className={LABEL}>What it looks after</span>
+              <span className="flex items-baseline gap-2"><span className={LABEL}>Role</span><span className={HINT}>Its job in a word or two, shown beside its name</span></span>
               <input
-                value={description}
-                maxLength={BOT_LIMITS.description}
-                placeholder="Releases: bump, CI, tag and notes. Asks before it tags."
-                onChange={(event) => setDescription(event.target.value)}
+                value={role}
+                maxLength={BOT_LIMITS.role}
+                placeholder="Developer"
+                data-bot-role-input
+                onChange={(event) => setRole(event.target.value)}
                 onKeyDown={(event) => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
                 className={INPUT}
               />
             </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="flex items-baseline gap-2"><span className={LABEL}>What is it for?</span><span className={HINT}>Its standing instructions, in your words</span></span>
+              <textarea
+                value={instructions}
+                maxLength={BOT_LIMITS.instructions}
+                rows={4}
+                placeholder="Fix bugs and build features. Run the tests before saying something is done. Ask before pushing."
+                data-bot-instructions-input
+                onChange={(event) => setInstructions(event.target.value)}
+                className={`${INPUT} min-h-[88px] resize-y leading-5`}
+              />
+            </label>
+            {request.kind !== 'create' ? null : (
+              <div className="flex flex-col gap-1.5" data-bot-agent>
+                <span className={LABEL}>Runs on</span>
+                <div className="flex items-center gap-3">
+                  <ProviderPicker value={provider} onChange={setProvider} disabled={saving} />
+                  <span className={`${HINT} min-w-0 flex-1`}>The agent is the bot's for good. Its model can be changed later, in its conversation.</span>
+                </div>
+              </div>
+            )}
             {request.kind !== 'make' ? null : (
               <div className="flex flex-col gap-1.5 rounded-[10px] bg-[var(--sidebar-item-hover)] px-3 py-2.5 text-[12px] leading-[18px] text-[var(--text-secondary)]" data-bot-facts>
                 <div className="flex gap-2"><Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" /><span>Runs on {request.agent}, as this conversation does now, and works where it works now.</span></div>
@@ -166,7 +216,7 @@ function BotDialog({ request }: { request: Request }) {
             {error ? <div role="alert" className="text-[12px] leading-[18px] text-[var(--error)]">{error}</div> : null}
             <div className="flex justify-end gap-2 text-[13px]">
               <button type="button" onClick={close} className="rounded-lg px-4 py-2 text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]">Cancel</button>
-              <button type="submit" disabled={!name.trim() || saving} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-white disabled:opacity-50">{editing ? 'Save' : 'Make bot'}</button>
+              <button type="submit" disabled={!name.trim() || saving} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-white disabled:opacity-50">{editing ? 'Save' : request.kind === 'create' ? 'Create bot' : 'Make bot'}</button>
             </div>
           </form>
         </Dialog.Content>

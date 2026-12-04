@@ -1,11 +1,13 @@
 // A task the main bot started, as a small chip under the message that asked
 // for it: the task's state icon (the one the sidebar and My Tasks show), its
-// title and the agent that runs it. The chip opens the task beside the
+// title and who does it: the bot it was given to, or the agent that runs it. The chip opens the task beside the
 // conversation, and stays lit while that tab is the one showing.
 
 import { parseMainBotTaskResult } from '../../../shared/main-bot';
 import { useTaskStanding } from '../../hooks/useTaskStanding';
 import { useAppStore } from '../../store/useAppStore';
+import { useBotStore } from '../../store/useBotStore';
+import { BotAvatar } from '../bots/BotAvatar';
 import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
 import { taskTab } from '../../utils/right-utility-tabs';
@@ -36,10 +38,17 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
   const showing = useAppStore(
     (state) => Boolean(sessionId) && !state.rightUtilityPanelHidden && state.activeRightUtilityTab === taskTab(sessionId)
   );
+  // The bot the task was given to: as Aegis keeps it, or by the name the call named until that is read.
+  const bot = useBotStore((state) => {
+    const task = sessionId ? state.tasks.find((entry) => entry.sessionId === sessionId) : null;
+    if (task) return state.bots.find((entry) => entry.id === task.botId) ?? null;
+    const named = (result.bot || field(input, 'bot')).toLowerCase();
+    return named ? (state.bots.find((entry) => entry.name.toLowerCase() === named) ?? null) : null;
+  });
   const title = session?.title || result.title || field(input, 'title') || 'a task';
   const starting = !sessionId;
   const standing = starting ? 'Starting' : label;
-  const facts = [standing, result.agent, result.project, result.device].filter(Boolean).join(' · ');
+  const facts = [standing, bot?.name, result.agent, result.project, result.device].filter(Boolean).join(' · ');
   return (
     <button
       type="button"
@@ -62,6 +71,11 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
       <span className="min-w-0 truncate text-[var(--text-primary)]">{title}</span>
       {needsYou ? (
         <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-main-bot-task-needs-you>{NEEDS_YOU_LABEL}</span>
+      ) : bot ? (
+        <span className="inline-flex flex-shrink-0 items-center gap-1.5 text-[var(--text-secondary)]" data-main-bot-task-bot={bot.id}>
+          <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={14} />
+          {bot.name}
+        </span>
       ) : result.agent ? (
         <span className="flex-shrink-0 text-[var(--text-muted)]" data-main-bot-task-agent>{result.agent}</span>
       ) : null}

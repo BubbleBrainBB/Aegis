@@ -7,7 +7,7 @@ import { useBotStore } from '../../store/useBotStore';
 import type { SessionView } from '../../types';
 import { formatAge } from '../../utils/sidebar-view';
 import { openTask } from '../../utils/task-state';
-import { Clock, FileText, Folder, LoaderCircle, MoreHorizontal, Plus } from '../icons';
+import { Clock, FileText, LoaderCircle, MoreHorizontal, Plus } from '../icons';
 import { confirmDialog } from '../ui/confirm-dialog';
 import * as DropdownMenu from '../ui/dropdown-menu';
 import { BotAvatar } from './BotAvatar';
@@ -103,8 +103,47 @@ function RoutineRow({ bot, routine, now, onNavigate }: { bot: BotInfo; routine: 
 }
 
 /**
+ * What a task a bot does has at the top of its Environment card: which bot
+ * does it, and who gave it. Nothing for any other task.
+ */
+export function EnvironmentBotTaskSection({ sessionId, onNavigate }: { sessionId: string; onNavigate: () => void }) {
+  const task = useBotStore((state) => state.tasks.find((entry) => entry.sessionId === sessionId) ?? null);
+  const bot = useBotStore((state) => (task ? (state.bots.find((entry) => entry.id === task.botId) ?? null) : null));
+  const asker = useBotStore((state) => (task?.givenBy === 'bot' ? (state.bots.find((entry) => entry.id === task.askedByBotId) ?? null) : null));
+  const mainBotSessionId = useAppStore((state) => state.mainBotSessionId);
+  if (!task || !bot) return null;
+  const giverSession = task.givenBy === 'aegis' ? mainBotSessionId : asker?.sessionId ?? null;
+  const ROW = 'flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] leading-5';
+  const giver = (
+    <>
+      <span className="min-w-0 flex-1 text-[var(--text-secondary)]">Given by</span>
+      {task.givenBy === 'aegis' ? <BotAvatar shape="circle" color="black" size={14} /> : asker ? <BotAvatar shape={asker.avatarShape} color={asker.avatarColor} size={14} /> : null}
+      <span className="shrink-0 text-[var(--text-primary)]">{task.givenBy === 'aegis' ? 'Aegis' : task.givenBy === 'bot' ? (asker?.name ?? 'Another bot') : 'You'}</span>
+    </>
+  );
+  return (
+    <section className="environment-summary-section px-1.5" aria-label="Bot" data-bot-task-card={bot.id}>
+      <div className={HEAD}><span>Task</span></div>
+      <button type="button" className={`${ROW} hover:bg-[var(--sidebar-item-hover)]`} data-bot-task-done-by onClick={() => { openTask(bot.sessionId); onNavigate(); }}>
+        <span className="min-w-0 flex-1 text-[var(--text-secondary)]">Done by</span>
+        <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={14} />
+        <span className="shrink-0 text-[var(--text-primary)]">{bot.name}</span>
+        {bot.role ? <span className="shrink-0 text-[12px] text-[var(--text-muted)]">{bot.role}</span> : null}
+      </button>
+      {giverSession ? (
+        <button type="button" className={`${ROW} hover:bg-[var(--sidebar-item-hover)]`} data-bot-task-given-by onClick={() => { openTask(giverSession); onNavigate(); }}>{giver}</button>
+      ) : (
+        <div className={ROW} data-bot-task-given-by>{giver}</div>
+      )}
+    </section>
+  );
+}
+
+/**
  * What a bot's conversation has at the top of its Environment card: who it
- * is, its routines, its notes and its own folder.
+ * is and what it is for, its routines and its notes. Its tasks are not
+ * listed here (the sidebar hangs them under the bot), nor the agent it runs
+ * on (the composer names it).
  */
 export function EnvironmentBotSection({ bot, session, open, onNavigate }: { bot: BotInfo; session: SessionView; open: boolean; onNavigate: () => void }) {
   const routines = useBotStore((state) => state.routines[bot.id] ?? EMPTY_ROUTINES);
@@ -127,9 +166,6 @@ export function EnvironmentBotSection({ bot, session, open, onNavigate }: { bot:
       })
       .catch(() => toast.error('Could not open that note.'));
   };
-  const openFolder = () => {
-    void window.electron.openPath(bot.folder).then((result) => { if (!result.ok) toast.error(result.message || 'Could not open the folder.'); });
-  };
 
   return (
     <>
@@ -138,14 +174,23 @@ export function EnvironmentBotSection({ bot, session, open, onNavigate }: { bot:
           <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={32} />
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-[13px] font-medium leading-[18px] text-[var(--text-primary)]">{bot.name}</span>
-            <span className="truncate text-[12px] leading-4 text-[var(--text-muted)]" title={bot.description || undefined}>
-              {bot.description || 'No description yet'}
-            </span>
+            <span className="truncate text-[12px] leading-4 text-[var(--text-muted)]" data-bot-card-role>{bot.role || 'Bot'}</span>
           </div>
           <button type="button" aria-label="Edit bot" title="Edit bot" className={`${MENU_BUTTON} !mt-0`} onClick={() => openEditBotDialog(bot)}>
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
         </div>
+      </section>
+      <section className="environment-summary-section px-1.5" aria-label="What it is for" data-bot-duty>
+        <div className={HEAD}><span>What it is for</span></div>
+        {bot.instructions ? (
+          <p className="m-0 line-clamp-6 whitespace-pre-wrap px-2 pb-1 text-[13px] leading-5 text-[var(--text-primary)]" title={bot.instructions}>{bot.instructions}</p>
+        ) : (
+          <button type="button" className="environment-summary-row text-[var(--text-muted)]" onClick={() => openEditBotDialog(bot)}>
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span>Say what it is for</span>
+          </button>
+        )}
       </section>
       <section className="environment-summary-section px-1.5" aria-label="Routines" data-bot-routines>
         <div className={HEAD}>
@@ -177,12 +222,6 @@ export function EnvironmentBotSection({ bot, session, open, onNavigate }: { bot:
             </span>
           </button>
         ))}
-      </section>
-      <section className="environment-summary-section px-1.5" aria-label="Folder">
-        <button type="button" className="environment-summary-row" title={bot.folder} onClick={openFolder}>
-          <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          <span className="min-w-0 flex-1 truncate">{bot.folder}</span>
-        </button>
       </section>
     </>
   );

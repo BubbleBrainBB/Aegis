@@ -78,6 +78,7 @@ export function ProviderPicker({ value, onChange, disabled, embedded = false }: 
   return (
     <div className="relative no-drag">
       <button
+        type="button"
         onClick={() => setOpen(!open)}
         disabled={disabled}
         className={`flex items-center gap-1.5 text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
@@ -106,6 +107,7 @@ export function ProviderPicker({ value, onChange, disabled, embedded = false }: 
             {PROVIDERS.map((provider) => (
               <button
                 key={provider.id}
+                type="button"
                 onClick={() => {
                   onChange(provider.id);
                   setOpen(false);

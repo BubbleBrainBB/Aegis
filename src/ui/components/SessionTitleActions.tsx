@@ -1,6 +1,8 @@
 import { toast } from 'sonner';
 import { useAppStore } from '../store/useAppStore';
-import { useBotOfSession } from '../store/useBotStore';
+import { useBotOfSession, useBotOfTask } from '../store/useBotStore';
+import { MAIN_BOT_TEAM_ROLE } from '../../shared/main-bot';
+import { openTask } from '../utils/task-state';
 import { BotAvatar } from './bots/BotAvatar';
 import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStore';
 import { useSidebarViewStore } from '../store/useSidebarViewStore';
@@ -98,6 +100,8 @@ export function SessionTitleActions({ session, className = '', showMenu = true, 
   const isMainBot = useAppStore((state) => Boolean(session) && state.mainBotSessionId === session?.id);
   // A bot is a place of its own too: its face leads its title, and it has no task number.
   const bot = useBotOfSession(session?.id);
+  // A task a bot does says whose it is.
+  const doneBy = useBotOfTask(session?.id);
   return (
     // Without the menu beside it the title alone sets this group's width;
     // filling the row keeps its hover inset (negative margins) from clipping it.
@@ -105,8 +109,23 @@ export function SessionTitleActions({ session, className = '', showMenu = true, 
       {session && tasksCrumb && !isMainBot && !bot && !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm' ? <TasksCrumb session={session} /> : null}
       {session ? <ParentCrumb sessionId={session.id} /> : null}
       {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={20} className="no-drag" /> : null}
+      {isMainBot ? <BotAvatar shape="circle" color="black" size={20} className="no-drag" /> : null}
       <SessionTitleEditor session={session} className={className} />
+      {bot?.role ? <span className="flex-shrink-0 text-[13px] text-[var(--text-muted)]" data-bot-title-role>{bot.role}</span> : null}
+      {isMainBot ? <span className="flex-shrink-0 text-[13px] text-[var(--text-muted)]" data-bot-title-role>{MAIN_BOT_TEAM_ROLE}</span> : null}
       {session?.number && !isMainBot && !bot ? <TaskNumber number={session.number} /> : null}
+      {doneBy ? (
+        <button
+          type="button"
+          data-task-bot={doneBy.id}
+          title={`${doneBy.name} does this task${doneBy.role ? ` (${doneBy.role})` : ''}`}
+          onClick={() => openTask(doneBy.sessionId)}
+          className="no-drag inline-flex h-[22px] flex-shrink-0 items-center gap-1.5 rounded-full bg-[var(--sidebar-item-hover)] pl-1 pr-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <BotAvatar shape={doneBy.avatarShape} color={doneBy.avatarColor} size={14} />
+          {doneBy.name}
+        </button>
+      ) : null}
       {session?.device ? (
         <span data-session-machine className="no-drag inline-flex h-6 flex-shrink-0 items-center gap-[5px] rounded-[7px] bg-[var(--sidebar-item-hover)] pl-1.5 pr-2 text-[12.5px] text-[var(--text-secondary)]">
           <Monitor className="h-3.5 w-3.5" />

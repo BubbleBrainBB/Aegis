@@ -31,6 +31,8 @@ export const START_SESSION_DESCRIPTION = [
   'out unless the user asks otherwise or the task needs this session\'s uncommitted changes. Write the prompt for someone who has not seen this conversation:',
   'the task, the files or area, what done looks like. The session starts at once and runs on its own; each time it finishes a',
   'turn its reply comes back to you as a message, after every session you started has finished. Do not wait for it.',
+  'If you are a bot and Aegis told you of the other bots: bot names another bot that is to do the task instead, as a task of its own on its own agent;',
+  'that is how one bot asks another for something that is its to do or to know, and it needs no request from the user.',
 ].join(' ');
 
 export const startSessionSchema = {
@@ -49,6 +51,11 @@ export const startSessionSchema = {
     .boolean()
     .optional()
     .describe('Leave this out: the session gets a worktree wherever git allows one, and small tasks are no exception. Set false only when the user asks for no worktree or the task needs this session\'s uncommitted changes; true only when the user asks for a worktree in a folder that would not get one.'),
+  bot: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Only when you are a bot: the name of another bot that is to do this, as a task of its own. Leave out for a session of your own.'),
 };
 
 export const proposeFollowUpSchema = {
@@ -76,6 +83,7 @@ export const START_SESSION_JSON_SCHEMA = {
     prompt: { type: 'string', maxLength: SUB_SESSION_LIMITS.prompt, description: startSessionSchema.prompt.description },
     project: { type: 'string', description: startSessionSchema.project.description },
     use_worktree: { type: 'boolean', description: startSessionSchema.use_worktree.description },
+    bot: { type: 'string', description: startSessionSchema.bot.description },
   },
 };
 

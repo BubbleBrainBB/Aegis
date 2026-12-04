@@ -80,6 +80,8 @@ export interface MainBotTask {
   closedToMessages?: string;
   /** It runs a workflow that is still going: at work through its members, whether or not a turn of its own runs. */
   runsWorkflow?: true;
+  /** It asked another bot for something and has not heard back: its turn ended, its last word has not been said. */
+  awaitsAnswers?: true;
   /**
    * A workflow of its stands still until the person acts: one it prepared
    * that waits to be started (`start`), or one that asks them something
@@ -128,6 +130,36 @@ export interface MainBotStart {
 }
 
 type Done = { ok: true } | { error: string };
+
+/** One of the person's bots, as the main bot knows it. */
+export interface MainBotBot {
+  id: string;
+  name: string;
+  /** A word or two; empty when it was given none. */
+  role: string;
+  /** What it is for: its standing instructions. */
+  instructions: string;
+  /** The agent it runs on, for good: its id and its name. */
+  agent: string;
+  agentLabel: string;
+  /** The model its own conversation runs on, which its tasks take too. */
+  model?: string | null;
+  /** Its own conversation. */
+  sessionId: string;
+  /** The titles of its tasks at work now. */
+  working: string[];
+}
+
+/** The person's bots (libs/bots), for a main bot that manages them. Without it there are none. */
+export interface MainBotBots {
+  list(): MainBotBot[];
+  /** Makes a bot from nothing, on an agent; it greets the person in a conversation of its own. */
+  create(input: { name: string; role: string; instructions: string; agent: string; brief: string }): Promise<{ bot: MainBotBot } | { error: string }>;
+  /** What the agent of a task reads besides its brief when the bot does the task: who the bot is, its notes, what it did before. */
+  taskContext(botId: string): string;
+  /** The task is the bot's from now on. */
+  assign(botId: string, taskId: string): void;
+}
 
 /**
  * One thing said in the bot's conversation: by the person, by the bot, or a
@@ -183,6 +215,8 @@ export interface MainBotHost {
   conversation(): MainBotChatLine[];
   /** A message from Aegis to the bot. False when it could not be sent. */
   tellMain(label: string, text: string): Promise<boolean>;
+  /** The person's bots, when this Mac has them. */
+  bots?: MainBotBots;
 }
 
 export type ToolOutcome = { ok: true; text: string } | { ok: false; error: string };
@@ -220,10 +254,20 @@ export interface ListTasksArgs {
   include_idle?: boolean;
 }
 
+export interface CreateBotArgs {
+  name: string;
+  role?: string;
+  instructions?: string;
+  agent?: string;
+  brief?: string;
+}
+
 export interface StartTaskArgs {
   title: string;
   prompt: string;
   goal?: string;
+  /** The bot that does the task, by name. */
+  bot?: string;
   project?: string;
   device?: string;
   agent?: string;
@@ -482,6 +526,7 @@ export class MainBotService {
   /** The bot's turn the counters below belong to. */
   private countedTurn: number | null = null;
   private startsThisTurn = 0;
+  private botsThisTurn = 0;
   /** Starts, messages and waits since the user last wrote, as last read from the store; null until then. */
   private actionsCount: number | null = null;
   /** A round of looking at what the waits are for runs; `again`: another was asked for meanwhile, of everything (`all`) or of what is due. */
@@ -594,6 +639,7 @@ export class MainBotService {
     // Not the bot's, but it has to know of them: the same work may already be under way.
     section('Also working, not handed out by you:', working.filter((task) => !handedOut.has(task.id)), 8, 'list_tasks', (task) => `, last active ${ago(now, task.updatedAt)}`);
     lines.push(...this.waitsNote(now));
+    lines.push(...this.botsNote());
     return [
       '',
       '',
@@ -604,6 +650,103 @@ export class MainBotService {
       ...this.notesNote(first, now),
       '</aegis_main_bot>',
     ].join('\n');
+  }
+
+  /** The person's bots, so work goes to the one whose role covers it without a look first. */
+  private botsNote(): string[] {
+    const bots = this.botList();
+    if (bots === null) return [];
+    if (!bots.length) return ['', 'The bots: none yet. create_bot makes one when work of a kind that will come again has no bot.'];
+    const lines = ['', 'The bots (start_task with bot gives one a task; list_bots shows each in full):'];
+    for (const bot of bots.slice(0, MAIN_BOT_LIMITS.botsListed)) lines.push(`- ${this.describeBot(bot)}`);
+    if (bots.length > MAIN_BOT_LIMITS.botsListed) lines.push(`- and ${bots.length - MAIN_BOT_LIMITS.botsListed} more (list_bots shows all)`);
+    return lines;
+  }
+
+  /** Null when this Mac has no bots to manage. */
+  private botList(): MainBotBot[] | null {
+    if (!this.host.bots) return null;
+    try {
+      return this.host.bots.list();
+    } catch (failure) {
+      console.error('[main-bot] could not read the bots:', failure);
+      return [];
+    }
+  }
+
+  private describeBot(bot: MainBotBot): string {
+    const purpose = clip(bot.instructions, MAIN_BOT_LIMITS.botPurpose);
+    return `${bot.name}${bot.role ? ` (${bot.role})` : ''}, on ${bot.agentLabel}${purpose ? `: ${purpose}` : ''}${bot.working.length ? ` [working on ${bot.working.length === 1 ? `"${clip(bot.working[0], 60)}"` : `${bot.working.length} tasks`}]` : ''}`;
+  }
+
+  private findBot(ref: string): MainBotBot | { error: string } {
+    const bots = this.botList();
+    if (bots === null) return { error: 'There are no bots on this Mac. Leave "bot" out: the task goes to an agent.' };
+    const wanted = ref.trim();
+    const found = bots.find((bot) => same(bot.name, wanted) || bot.id === wanted);
+    if (found) return found;
+    return {
+      error: bots.length
+        ? `There is no bot "${wanted}". The bots: ${bots.map((bot) => bot.name).join(', ')}. Give it to the one whose role covers the work, or make one with create_bot.`
+        : `There is no bot "${wanted}": there are no bots yet. Make one with create_bot, or leave "bot" out.`,
+    };
+  }
+
+  /** The bots in full: who each is, what it is for, what it runs on and what it is doing. */
+  listBots(): ToolOutcome {
+    const bots = this.botList();
+    if (bots === null) return fail('There are no bots on this Mac.');
+    return json({
+      bots: bots.map((bot) => ({
+        name: bot.name,
+        ...(bot.role ? { role: bot.role } : {}),
+        whatItIsFor: bot.instructions || '(nothing said: a general helper)',
+        agent: bot.agentLabel,
+        ...(bot.model ? { model: bot.model } : {}),
+        workingOn: bot.working,
+        conversation: `aegis://sessions/${bot.sessionId}`,
+      })),
+      note: bots.length
+        ? 'A bot does several tasks at once: one that is working still takes another. start_task with bot gives one a task.'
+        : 'There are no bots yet. create_bot makes one when work of a kind that will come again has no bot.',
+    });
+  }
+
+  /** Makes a bot for the person, when no bot's role covers work that will come again. */
+  async createBot(args: CreateBotArgs): Promise<ToolOutcome> {
+    const bots = this.host.bots;
+    if (!bots) return fail('Bots cannot be made on this Mac.');
+    const name = args.name?.trim() ?? '';
+    if (!name) return fail('"name" is required.');
+    // Who is on the team is the person's to shape: a report or a wait makes no bot.
+    if (this.turn()?.typed !== true) return fail('A bot is made only in a turn the person wrote. Tell them which bot you would make and why; they decide.');
+    this.admit('start');
+    if (this.botsThisTurn >= MAIN_BOT_LIMITS.botsPerTurn) return fail(`At most ${MAIN_BOT_LIMITS.botsPerTurn} bots per turn. Tell the person which others you would make.`);
+    const device = this.host.devices().find((entry) => entry.id === null);
+    const agents = await this.host.agents(null).catch(() => null);
+    const named = args.agent?.trim();
+    const wanted = named || this.host.preferredAgent();
+    const agent = agents?.find((entry) => same(entry.provider, wanted) || same(entry.label, wanted));
+    const ready = () => (agents ?? []).filter((entry) => !entry.unavailable).map((entry) => entry.label).join(', ') || 'none';
+    if (agents && !agent) return fail(`There is no agent "${wanted}" on ${device?.name ?? 'this Mac'}. Ready here: ${ready()}.`);
+    if (agent?.unavailable) return fail(`${agent.label} can't take work now: ${agent.unavailable}. Ready here: ${ready()}. A bot stays on its agent for good, so ask the person which to use.`);
+    const made = await bots
+      .create({ name, role: args.role?.trim() ?? '', instructions: args.instructions?.trim() ?? '', agent: agent?.provider ?? wanted.toLowerCase(), brief: args.brief?.trim() ?? '' })
+      .catch((failure): { error: string } => ({ error: failure instanceof Error ? failure.message : String(failure) }));
+    if ('error' in made) return fail(made.error);
+    this.botsThisTurn += 1;
+    const { bot } = made;
+    return json({
+      botId: bot.id,
+      name: bot.name,
+      ...(bot.role ? { role: bot.role } : {}),
+      agent: bot.agentLabel,
+      sessionId: bot.sessionId,
+      link: `aegis://sessions/${bot.sessionId}`,
+      note:
+        `${bot.name} is made and greets the person in a conversation of its own. It runs on ${bot.agentLabel} for good${named ? '' : ', the agent the person starts new tasks with'}: say so. ` +
+        `Give it its task now with start_task (bot: "${bot.name}").`,
+    });
   }
 
   /**
@@ -1033,13 +1176,23 @@ export class MainBotService {
     const allowed = this.admit('start');
     if (allowed) return fail(allowed);
 
+    // A task a bot does runs as the bot: on its agent, knowing who it is.
+    const named = args.bot?.trim() ? this.findBot(args.bot) : null;
+    if (named && 'error' in named) return fail(named.error);
+    const bot = named as MainBotBot | null;
+    if (bot && args.agent?.trim() && !same(args.agent, bot.agent) && !same(args.agent, bot.agentLabel)) {
+      return fail(`${bot.name} runs on ${bot.agentLabel}, for good. Leave "agent" out, or leave "bot" out to give the task to ${args.agent.trim()} without a bot.`);
+    }
+
     const devices = this.host.devices();
     const place = this.findPlace(devices, args.project, args.device);
     if ('error' in place) return fail(place.error);
     const { device, project } = place;
     if (!device.online) return fail(`${device.name} is offline, so nothing can start there now.`);
+    if (bot && device.id !== null) return fail(`${bot.name} works on this Mac. A task on ${device.name} goes to an agent there: leave "bot" out.`);
 
-    const picked = await this.pickAgent(device, project, args.agent, args.model?.trim() || undefined);
+    const model = args.model?.trim() || bot?.model || undefined;
+    const picked = await this.pickAgent(device, project, bot ? bot.agent : args.agent, model);
     if ('error' in picked) return fail(picked.error);
 
     const worktree =
@@ -1050,13 +1203,20 @@ export class MainBotService {
       device,
       project,
       agent: picked.provider,
-      ...(args.model?.trim() ? { model: args.model.trim() } : {}),
+      ...(model ? { model } : {}),
       title,
       prompt,
-      effectivePrompt: taskBrief(prompt),
+      effectivePrompt: taskBrief(prompt) + (bot ? this.botTaskContext(bot) : ''),
       worktree,
     });
     if ('error' in started) return fail(started.error);
+    if (bot) {
+      try {
+        this.host.bots?.assign(bot.id, started.id);
+      } catch (failure) {
+        console.error('[main-bot] could not list a task under its bot:', failure);
+      }
+    }
     this.counted('start');
     // The goal ties the tasks for one thing together; a task given none stands for itself.
     const goal = clip(args.goal ?? '', MAIN_BOT_LIMITS.goal) || title;
@@ -1068,14 +1228,24 @@ export class MainBotService {
       agent: picked.label,
       device: device.name,
       ...(project ? { project: project.name } : {}),
+      ...(bot ? { bot: bot.name } : {}),
       goal,
       where: project === null ? 'a conversation with no project' : worktree ? 'its own worktree of the project' : 'the project folder',
       ...(isSessionId(started.id) ? { link: `aegis://sessions/${started.id}` } : {}),
       note:
-        `${picked.note ? `${picked.note} ` : ''}It works on its own; its reply comes back to you as a [Report from …] message when its turn ends. ` +
+        `${picked.note ? `${picked.note} ` : ''}${bot ? `${bot.name} does it, as a task of its own. ` : ''}It works on its own; its reply comes back to you as a [Report from …] message when its turn ends. ` +
         'Say in a sentence what you gave to whom, then end your turn; do not wait for it.',
     };
     return json(result);
+  }
+
+  private botTaskContext(bot: MainBotBot): string {
+    try {
+      return this.host.bots?.taskContext(bot.id) ?? '';
+    } catch (failure) {
+      console.error('[main-bot] could not read what a bot is told with a task:', failure);
+      return '';
+    }
   }
 
   async messageTask(args: { task: string; message: string }): Promise<ToolOutcome> {
@@ -1254,6 +1424,9 @@ export class MainBotService {
     if (!watch || watch.report || this.settling.has(taskId)) return;
     this.settling.add(taskId);
     try {
+      // A bot that asked another bot ends its turn to wait for the answer: what it
+      // said then is not its report. The turn the answer starts is the one reported.
+      if (status === 'completed' && !watch.held.length && this.host.tasks().find((task) => task.id === taskId)?.awaitsAnswers) return;
       let undelivered: string | null = null;
       // What the bot wrote while it worked goes first; its report follows that turn.
       // A turn the user stopped starts nothing new.
@@ -2139,6 +2312,7 @@ export class MainBotService {
     if (this.countedTurn !== startedAt) {
       this.countedTurn = startedAt;
       this.startsThisTurn = 0;
+      this.botsThisTurn = 0;
       if (turn?.typed) this.actionsWithoutUser = 0;
     }
     if (kind === 'start' && this.startsThisTurn >= MAIN_BOT_LIMITS.startsPerTurn) {

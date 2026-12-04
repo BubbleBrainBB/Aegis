@@ -38,6 +38,8 @@ export interface FollowUpRow {
   last_error: string | null;
   /** Where a session works; proposals always get a worktree. */
   place: FollowUpPlace;
+  /** The bot that does it (shared/bots.ts), when one bot asked this of another; null otherwise. */
+  bot_id: string | null;
   detached_at: number | null;
   created_at: number;
   updated_at: number;
@@ -57,7 +59,7 @@ export type NewFollowUp = Pick<
   | 'model'
   | 'permission_mode'
 > &
-  Partial<Pick<FollowUpRow, 'kind' | 'place' | 'status'>>;
+  Partial<Pick<FollowUpRow, 'kind' | 'place' | 'status' | 'bot_id'>>;
 
 /** Columns a transition may set besides status and revision. */
 export type FollowUpPatch = Partial<
@@ -126,6 +128,7 @@ export class FollowUpStore {
     if (!columns.has('kind')) db.exec("ALTER TABLE follow_up_proposals ADD COLUMN kind TEXT NOT NULL DEFAULT 'proposal'");
     if (!columns.has('place')) db.exec("ALTER TABLE follow_up_proposals ADD COLUMN place TEXT NOT NULL DEFAULT 'worktree'");
     if (!columns.has('detached_at')) db.exec('ALTER TABLE follow_up_proposals ADD COLUMN detached_at INTEGER');
+    if (!columns.has('bot_id')) db.exec('ALTER TABLE follow_up_proposals ADD COLUMN bot_id TEXT');
   }
 
   /**
@@ -141,8 +144,8 @@ export class FollowUpStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO follow_up_proposals (id, revision, kind, parent_session_id, tool_use_id, title, reason, plan,
-          acceptance_criteria, project_cwd, provider, model, permission_mode, status, place, created_at, updated_at)
-         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          acceptance_criteria, project_cwd, provider, model, permission_mode, status, place, bot_id, created_at, updated_at)
+         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.id,
@@ -159,6 +162,7 @@ export class FollowUpStore {
         record.permission_mode,
         record.status ?? 'proposed',
         record.place ?? 'worktree',
+        record.bot_id ?? null,
         at,
         at,
       );

@@ -2259,6 +2259,22 @@ export function updateAntigravitySessionId(sessionId: string, antigravitySession
   stmt.run(antigravitySessionId, now, sessionId);
 }
 
+/**
+ * Forget the thread a session's agent goes on from, whichever agent it is: its
+ * next turn starts on an empty one. The conversation Aegis keeps is untouched.
+ */
+export function clearAgentThread(sessionId: string): void {
+  getDb()
+    .prepare(`
+      UPDATE sessions SET claude_session_id = NULL, codex_session_id = NULL, opencode_session_id = NULL,
+        kimi_session_id = NULL, grok_session_id = NULL, pi_session_id = NULL, qoder_session_id = NULL,
+        bubble_session_id = NULL, deepseek_session_id = NULL, devin_session_id = NULL, mimo_session_id = NULL,
+        minimax_session_id = NULL, antigravity_session_id = NULL, updated_at = ?
+      WHERE id = ?
+    `)
+    .run(Date.now(), sessionId);
+}
+
 // 更新 Session Provider
 export function updateSessionProvider(sessionId: string, provider: 'claude' | 'codex' | 'opencode' | 'kimi' | 'grok' | 'pi' | 'qoder' | 'bubble' | 'deepseek' | 'devin' | 'mimo' | 'minimax' | 'antigravity'): void {
   const now = Date.now();

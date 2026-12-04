@@ -6,7 +6,9 @@
 import {
   CANCEL_WAIT_TOOL,
   CONFIRM_WORKFLOW_TOOL,
+  CREATE_BOT_TOOL,
   GET_TASK_TOOL,
+  LIST_BOTS_TOOL,
   LIST_HANDED_OUT_TOOL,
   LIST_PROJECTS_TOOL,
   LIST_TASKS_TOOL,
@@ -23,7 +25,7 @@ import {
   WRITE_MEMORY_TOOL,
 } from '../../../shared/main-bot';
 import { MAIN_BOT_MEMORY_LIMITS } from './memory';
-import type { ListTasksArgs, MainBotService, StartTaskArgs, ToolOutcome, WaitForArgs } from './service';
+import type { CreateBotArgs, ListTasksArgs, MainBotService, StartTaskArgs, ToolOutcome, WaitForArgs } from './service';
 import { PR_WAIT_EVENTS, RUN_WAIT_EVENTS } from './waits';
 
 let service: MainBotService | null = null;
@@ -99,6 +101,35 @@ const SPECS: Array<{
     run: (bot) => bot.listProjects(),
   },
   {
+    name: LIST_BOTS_TOOL,
+    description:
+      "The person's bots: each one's name, role, what it is for (its standing instructions), the agent it runs on and the tasks it is working on. " +
+      'Look here when you are not sure whose role covers a piece of work.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    run: (bot) => bot.listBots(),
+  },
+  {
+    name: CREATE_BOT_TOOL,
+    description:
+      'Make a bot: a role the person keeps, with a name, standing instructions and notes of its own, on one agent, which is its for good. ' +
+      'A bot is a job (developer, tester, writer), not a project: it takes that kind of work in every project, so name no project in it. ' +
+      'Only when no bot\'s role covers the work and it is the kind that will come again, and only in a turn the person wrote. ' +
+      'It greets the person in a conversation of its own; give it its task afterwards with start_task (bot).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name', 'role', 'instructions'],
+      properties: {
+        name: { type: 'string', maxLength: 40, description: 'Short, in the person\'s language; what they would call it. No other bot has it.' },
+        role: { type: 'string', maxLength: 24, description: 'Its job in a word or two, shown beside its name: Developer, Tester, Writer, Releases. A kind of work, never a project.' },
+        instructions: { type: 'string', maxLength: 2_000, description: 'What it is responsible for and how it should work, as the person would say it, in a way that holds in any project; it keeps this as its standing instructions.' },
+        agent: { type: 'string', description: 'Only when the person named one (Claude, Codex, …). Left out: the agent they start new tasks with. It cannot be changed afterwards.' },
+        brief: { type: 'string', maxLength: 300, description: 'Why the person wants it, in a sentence; it reads this first.' },
+      },
+    },
+    run: (bot, args) => bot.createBot(args as unknown as CreateBotArgs),
+  },
+  {
     name: START_TASK_TOOL,
     description:
       'Start a task: a session of a coding agent that works on its own in one project, on this Mac or another, and that the person can open. ' +
@@ -114,7 +145,8 @@ const SPECS: Array<{
         prompt: { type: 'string', maxLength: MAIN_BOT_LIMITS.prompt, description: 'The brief, for an agent that has not seen this conversation: the goal, where to look, what done means.' },
         project: { type: 'string', description: "The project it works in: a folder name list_projects gives, or a full path on this Mac. Left out: a conversation with no project, for work that needs no project's files." },
         device: { type: 'string', description: 'The Mac it runs on, by name. Needed only when the project is on several.' },
-        agent: { type: 'string', description: 'Only when the person named one (Claude, Codex, …). Left out: the agent they use in that project.' },
+        bot: { type: 'string', description: 'The bot that does the task, by name: the one whose role covers the work. It runs on that bot\'s agent, as a task of its own. Left out: an agent does it, without a bot. A bot works on this Mac only.' },
+        agent: { type: 'string', description: 'Only when the person named one (Claude, Codex, …), and never with bot. Left out: the agent they use in that project.' },
         model: { type: 'string', description: "Only when the person named one. Left out: that agent's usual model." },
         worktree: { type: 'boolean', description: 'Leave out. false only when the person wants the work done in the project folder itself.' },
       },

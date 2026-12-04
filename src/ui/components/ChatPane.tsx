@@ -63,7 +63,8 @@ import { MainBotTaskChip } from './main-bot/MainBotTaskChip';
 import { MainBotWorkflowCards } from './main-bot/MainBotWorkflowCards';
 import { MainBotWaitsRefresh, foldMainBotWaitCards } from './main-bot/MainBotWaits';
 import { DayDivider } from './main-bot/DayDivider';
-import { dayStarts } from '../utils/conversation-days';
+import { useBotStore } from '../store/useBotStore';
+import { timeStarts } from '../utils/conversation-days';
 import { mainBotToolKind } from '../../shared/main-bot';
 import { TaskCardsAfterAnswerProvider } from './AssistantWorkstream';
 import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStore';
@@ -1424,11 +1425,13 @@ export function ChatPane({
     return ids;
   }, [isMainBotChat, timelineItems, toolResultsMap]);
   // The main bot's conversation is the one that is never left for a new one,
-  // so it runs on for days: a divider names each day above the first thing
-  // drawn on it. Rows that draw nothing do not open a day.
+  // and so is a bot's own: they run on for days, and a divider names the day
+  // and the time above the first thing drawn on each day, and again where the
+  // conversation picks up after a quiet hour. Rows that draw nothing name none.
+  const isBotChat = useBotStore((state) => Boolean(sessionId) && state.bots.some((bot) => bot.sessionId === sessionId));
   const dayByTimelineIndex = useMemo(() => {
-    if (!isMainBotChat) return new Map<number, number>();
-    return dayStarts(timelineItems.map((item) => {
+    if (!isMainBotChat && !isBotChat) return new Map<number, number>();
+    return timeStarts(timelineItems.map((item) => {
       if (item.type === 'work') return quietWork.has(item.group.id) && !item.active ? undefined : item.group.messages[0]?.createdAt;
       const message = item.message;
       if (message.type === 'assistant') return message.createdAt;
@@ -1436,7 +1439,7 @@ export function ChatPane({
       if (message.type !== 'user_prompt' || message.workflowPrompt === 'event') return undefined;
       return message.workflowPrompt === 'follow-up' && isDeliveredResultLabel(message.prompt) ? undefined : message.createdAt;
     }));
-  }, [isMainBotChat, timelineItems, quietWork]);
+  }, [isMainBotChat, isBotChat, timelineItems, quietWork]);
   const firstDayIndex = dayByTimelineIndex.keys().next().value;
 
   // Where each finished turn ends in the timeline: its result cards (files
@@ -2336,7 +2339,7 @@ export function ChatPane({
                     ? followUpCalls.map((call) => <FollowUpCard key={call.toolUseId} {...call} />)
                     : null;
                   const day = dayByTimelineIndex.get(idx);
-                  const dayDivider = day === undefined ? null : <DayDivider day={day} first={idx === firstDayIndex} />;
+                  const dayDivider = day === undefined ? null : <DayDivider at={day} first={idx === firstDayIndex} />;
                   const taskCalls = taskCardsByTimelineIndex.get(idx);
                   // (Three or more waits the main bot set in a row fold into one line.)
                   const taskCards = taskCalls

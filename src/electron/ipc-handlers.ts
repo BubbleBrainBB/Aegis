@@ -48,13 +48,13 @@ import { sanitizeReviewComments, type ReviewComment } from '../shared/review-com
 import { designContextText, designEmbeddedResource } from './design/focus';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
-import { cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
+import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
 import type { MainBotWaitView } from '../shared/main-bot';
 import { setDesignProjectRoot } from './design/styles';
 import { setDesignAgentNamer, setDesignPromptSource } from './design/tools';
 import { setDesignCanFollowUp, setDesignFollowUp } from './design/project/tools';
 import { initializeToolCallerAttribution } from './libs/tool-caller-attribution';
-import { PROVIDER_LABELS } from './feishu/agent-settings';
+import { PROVIDER_LABELS, PROVIDERS as AGENT_PROVIDERS, readDesktopPreferences, resolveAgent } from './feishu/agent-settings';
 import { disposeSessionHttpServer, primeSessionToken, releaseKimiWidgetEntrySync, writeKimiWidgetEntry } from './libs/session-http-server';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, powerMonitor, shell, systemPreferences } from 'electron';
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'http';
@@ -281,8 +281,9 @@ import {
 import { normalizeAntigravityPermissionMode, normalizeAntigravityThoughtLevel } from './libs/provider/antigravity-acp-adapter';
 import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
 import { READ_ONLY_COMMAND_REFUSAL, readOnlyToolRefusal } from '../shared/read-only-commands';
-import { bots, botTurnContext, noteBotResume, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
-import type { BotDraft, BotInfo, BotNoteInfo, BotResult, BotRoutineDraft, BotRoutineInfo } from '../shared/bots';
+import { bots, botTurnContext, noteBotContextUsage, noteBotResume, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
+import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotRoutineDraft, BotRoutineInfo, BotTaskInfo } from '../shared/bots';
+import type { MainBotBot, MainBotBots } from './libs/main-bot/service';
 import { AutomationScheduler } from './libs/automation-scheduler';
 import { recycleSessionWorktree } from './libs/worktree-hygiene';
 import {
@@ -5295,12 +5296,55 @@ function settleWorkflowTurn(sessionId: string, status: 'completed' | 'error' | '
 }
 
 /**
+ * The person's bots as the main bot manages them: who each is and what it is
+ * working on, making one, and a task being a bot's. Read through `bots()` at
+ * each call, since the bots are set up after the main bot is.
+ */
+function mainBotBots(): MainBotBots {
+  const brief = (bot: BotInfo): MainBotBot => {
+    const row = sessions.getSession(bot.sessionId);
+    const provider = row?.provider || 'claude';
+    const working = (bots()?.tasks() ?? [])
+      .filter((task) => task.botId === bot.id)
+      .map((task) => sessions.getSession(task.sessionId))
+      .filter((task) => task?.status === 'running')
+      .map((task) => task!.title);
+    return {
+      id: bot.id,
+      name: bot.name,
+      role: bot.role,
+      instructions: bot.instructions,
+      agent: provider,
+      agentLabel: PROVIDER_LABELS[provider] ?? provider,
+      model: row?.model ?? null,
+      sessionId: bot.sessionId,
+      working,
+    };
+  };
+  return {
+    list: () => (bots()?.list() ?? []).map(brief),
+    create: async (input) => {
+      const service = bots();
+      if (!service) return { error: 'Bots are not available.' };
+      const made = await service.create({ name: input.name, role: input.role, instructions: input.instructions, provider: input.agent, madeByMainBot: { brief: input.brief } });
+      return made.ok ? { bot: brief(made.bot) } : { error: made.error };
+    },
+    taskContext: (botId) => bots()?.taskContext(botId) ?? '',
+    assign: (botId, taskId) => {
+      const result = bots()?.assignTask(botId, taskId, 'aegis');
+      if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
+    },
+  };
+}
+
+/**
  * The main bot (libs/main-bot): one Bubble conversation that starts, messages
  * and stops tasks through the same entry points the composer and the phone use.
  */
 function setupMainBotEntry(mainWindow: BrowserWindow): void {
   setupMainBot({
     userDataDir: app.getPath('userData'),
+    bots: mainBotBots(),
     // Answered once the session exists; the agent's startup follows. One that fails then reaches the bot as that task's turn ending in an error.
     start: (payload) =>
       startTaskSession(
@@ -5311,12 +5355,13 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
     stop: (sessionId) => handleSessionStop(mainWindow, sessionId),
     waitsForApproval: (sessionId) => (sessionStates.get(sessionId)?.pendingPermissions.size ?? 0) > 0,
     reportsTo: (sessionId) => followUps?.reportsTo(sessionId) ?? null,
+    awaitsResults: (sessionId) => followUps?.awaitsResults(sessionId) ?? false,
     sessionsRunningWorkflow: () => workflowRuns?.sessionsWithActiveRun() ?? [],
     workflowsWaiting: () => workflowRuns?.waitingOnUser() ?? [],
     decideWorkflow: async (sessionId, start, run) => workflowRuns?.decideWaiting(sessionId, start, run) ?? { ok: false, error: 'Workflows are not available.' },
     isGitRepo: (cwd) => assertGitRepo(cwd).then(() => true, () => false),
     startExtras: async (provider, prompt, cwd) => (provider === 'codex' ? codexReferences(prompt, cwd) : {}),
-    freshThread: (sessionId, entering, automatic) => startMainBotFreshThread(mainWindow, sessionId, entering, automatic),
+    freshThread: (sessionId, entering, automatic) => startFreshAgentThread(mainWindow, sessionId, entering, automatic),
     waitOver: notifyWaitOver,
   });
   // Timers stand still while the Mac sleeps: its waits are looked at again when it wakes.
@@ -5336,26 +5381,48 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
 }
 
 /**
- * Put the main bot's agent on an empty Bubble thread. The conversation stays
- * as the person sees it, with a line where the agent's memory of it ends; what
- * the bot keeps outside it (libs/main-bot: notes, what it handed out) carries
- * it over. Only between turns: a turn being started would run on the old
- * thread and write its id back. `entering`: the caller is the send of the
- * bot's next turn and holds its lease.
+ * Put a conversation's agent on an empty thread: the main bot's, or a bot's
+ * (libs/bots), whichever agent it runs on. The conversation stays as the
+ * person sees it, with a line where the agent's memory of it ends; what the
+ * bot keeps outside it (its notes, what it handed out) carries it over. Only
+ * between turns: a turn being started would run on the old thread and write
+ * its id back. `entering`: the caller is the send of the conversation's next
+ * turn and holds its lease.
  */
-function startMainBotFreshThread(mainWindow: BrowserWindow, sessionId: string, entering: boolean, automatic: boolean): boolean {
+function startFreshAgentThread(mainWindow: BrowserWindow, sessionId: string, entering: boolean, automatic: boolean): boolean {
   const session = sessions.getSession(sessionId);
   if (!session || session.status === 'running') return false;
   if (!entering && sessionDispatchLeases.has(sessionId)) return false;
   // No thread yet: nothing to leave behind.
-  if (!session.bubble_session_id && !runnerHandles.has(sessionId)) return true;
+  if (!agentThreadIdOf(session) && !runnerHandles.has(sessionId)) return true;
   // A kept-alive runner goes on with the thread it has, whatever the session row says.
   retireSessionRunner(sessionId);
-  sessions.setBubbleSessionId(sessionId, null);
+  sessions.clearAgentThread(sessionId);
   const divider: StreamMessage = { type: 'system', subtype: 'context_refreshed', uuid: uuidv4(), session_id: sessionId, trigger: automatic ? 'auto' : 'manual', createdAt: Date.now() };
   sessions.addMessage(sessionId, divider);
   broadcast(mainWindow, { type: 'stream.message', payload: { sessionId, message: divider } });
   return true;
+}
+
+/**
+ * What a conversation's agent still has of it: everything since its context
+ * was last started afresh (the whole of it when it never was). A thread
+ * rebuilt from the conversation is rebuilt from this, not from what the
+ * fresh context left behind.
+ */
+function historySinceFreshContext(history: StreamMessage[]): StreamMessage[] {
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index];
+    if (message.type === 'system' && message.subtype === 'context_refreshed') return history.slice(index + 1);
+  }
+  return history;
+}
+
+/** The thread a session's agent would go on from, if it has one. */
+function agentThreadIdOf(session: NonNullable<ReturnType<typeof sessions.getSession>>): string | null {
+  const row = session as unknown as Record<string, unknown>;
+  const id = row[`${session.provider || 'claude'}_session_id`];
+  return typeof id === 'string' && id ? id : null;
 }
 
 /** Follow-up proposals (docs/collaboration/follow-up-sessions.md): Claude sessions propose, the user starts. */
@@ -5371,13 +5438,13 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
     session: (sessionId) => {
       const row = sessions.getSession(sessionId);
       return row
-        ? { id: row.id, title: row.title, provider: row.provider || 'claude', cwd: row.cwd ?? null, busy: row.status === 'running', hidden: row.hidden_from_threads === 1 }
+        ? { id: row.id, title: row.title, provider: row.provider || 'claude', model: row.model ?? null, number: row.task_number ?? null, cwd: row.cwd ?? null, busy: row.status === 'running', hidden: row.hidden_from_threads === 1 }
         : null;
     },
     ineligible: (sessionId) => {
       const row = sessions.getSession(sessionId);
       if (!row) return 'This conversation could not be found.';
-      if (row.session_role === 'main') return 'Ask Aegis is already your main bot.';
+      if (row.session_role === 'main') return 'Aegis is already your main bot.';
       if (row.hidden_from_threads === 1 || getWorkflowSessionPolicy(sessionId)) return 'This conversation is run by Aegis, so it cannot be a bot.';
       // Aegis adds nothing to what the person types to such an agent, so it could not be told it is a bot.
       if (isHumanDrivenOnlyProvider(row.provider)) {
@@ -5386,21 +5453,57 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
       return null;
     },
     inheritedOptions: (sessionId) => inheritedStartOptions(sessionId),
+    agentRefusal: (provider) => {
+      if (!AGENT_PROVIDERS.includes(provider as AgentProvider)) return `"${provider}" is not an agent Aegis knows.`;
+      // Aegis adds nothing to what the person types to such an agent, so it could not be told it is a bot.
+      if (isHumanDrivenOnlyProvider(provider)) return `${humanDrivenProviderLabel(provider)} only takes what you type, with nothing added, so a bot cannot run on it.`;
+      return null;
+    },
+    // The model, permission mode and effort the composer would start this agent with; never plan mode.
+    agentDefaults: (provider) => withoutPlanMode(resolveAgent({ provider }, readDesktopPreferences(join(app.getPath('userData'), 'renderer-state.json'))).payload),
+    freshThread: (sessionId, automatic) => startFreshAgentThread(mainWindow, sessionId, false, automatic),
+    // What a bot's agent is told of its conversation once it starts on an empty thread.
+    conversation: (sessionId) =>
+      sessions.getSessionHistory(sessionId).flatMap((message): Array<{ who: 'person' | 'bot' | 'aegis'; text: string }> => {
+        if (message.type === 'user_prompt') {
+          const text = message.prompt.trim();
+          return text ? [{ who: message.workflowPrompt ? 'aegis' : 'person', text }] : [];
+        }
+        if (message.type !== 'assistant' || message.parentToolUseId) return [];
+        const text = extractAssistantText(message).trim();
+        return text ? [{ who: 'bot', text }] : [];
+      }),
     start: (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
     continue: (payload) => handleSessionContinue(mainWindow, payload),
     projects: () => sessions.listProjects().filter((project) => existsSync(project)),
     removeSession: (sessionId) => handleSessionDelete(mainWindow, sessionId),
     changed: () => broadcast(mainWindow, { type: 'bots.changed', payload: { at: Date.now() } }),
   });
+  // A bot made from nothing lives in its own folder, which belongs to no project.
+  // One made before that was recorded gets it now, or its conversation shows the
+  // Git state of whatever repository its folder happens to lie inside.
+  try {
+    sessions
+      .getDatabase()
+      .prepare('UPDATE sessions SET is_chat = 1 WHERE COALESCE(is_chat, 0) = 0 AND id IN (SELECT session_id FROM bots WHERE bots.folder = sessions.cwd)')
+      .run();
+  } catch (failure) {
+    console.error('[bots] could not mark the bots\' own folders as no project:', failure);
+  }
   powerMonitor.removeListener('resume', noteBotResume);
   powerMonitor.on('resume', noteBotResume);
   const gone = { ok: false as const, error: 'Bots are not available.' };
   const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
   ipcMainHandle('bots-list', async (): Promise<BotInfo[]> => service.list());
+  ipcMainHandle('bots-tasks', async (): Promise<BotTaskInfo[]> => bots()?.tasks() ?? []);
   ipcMainHandle('bot-make', async (_event, sessionId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
     text(sessionId) && draft && typeof draft === 'object' ? (bots()?.make(sessionId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-update', async (_event, botId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
     text(botId) && draft && typeof draft === 'object' ? (bots()?.update(botId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-create', async (_event, draft: BotCreateDraft): Promise<BotResult<{ bot: BotInfo; started: boolean }>> =>
+    draft && typeof draft === 'object' ? ((await bots()?.create(draft)) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-fresh-context', async (_event, botId: string): Promise<BotResult<Record<never, never>>> =>
+    text(botId) ? (bots()?.freshContext(botId) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-remove', async (_event, botId: string): Promise<BotResult<{ sessionId: string }>> =>
     text(botId) ? (bots()?.remove(botId) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-notes', async (_event, botId: string): Promise<BotNoteInfo[]> => (text(botId) ? (bots()?.notes(botId) ?? []) : []));
@@ -5497,6 +5600,24 @@ function setupFollowUps(mainWindow: BrowserWindow): void {
     listProjects: () => sessions.listProjects().filter((project) => existsSync(project)),
     isGitRepo: (cwd) => assertGitRepo(cwd).then(() => true, () => false),
     uncommitted: (cwd) => getShortStatus(cwd),
+    // One bot asking another (start_session with bot). Read through `bots()` at each call: the bots are set up later.
+    bots: {
+      of: (sessionId) => {
+        const bot = bots()?.ofSession(sessionId) ?? bots()?.ofTask(sessionId) ?? null;
+        return bot ? { id: bot.id, name: bot.name, sessionId: bot.sessionId, folder: bot.folder } : null;
+      },
+      find: (ref) => {
+        const wanted = ref.trim().toLowerCase();
+        const bot = (bots()?.list() ?? []).find((entry) => entry.id === ref.trim() || entry.name.toLowerCase() === wanted) ?? null;
+        return bot ? { id: bot.id, name: bot.name, sessionId: bot.sessionId, folder: bot.folder } : null;
+      },
+      names: () => (bots()?.list() ?? []).map((bot) => bot.name),
+      taskContext: (botId) => bots()?.taskContext(botId) ?? '',
+      assign: (botId, taskSessionId, askedByBotId) => {
+        const result = bots()?.assignTask(botId, taskSessionId, 'bot', askedByBotId);
+        if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
+      },
+    },
     broadcast: (view) => broadcast(mainWindow, { type: 'follow-up.updated', payload: view }),
   });
   service.recoverOnStartup();
@@ -10459,7 +10580,8 @@ async function startSession(
       return null;
     }
   }
-  const isChat = startsChat || Boolean(sessionCwd && sessions.isChatFolder(sessionCwd));
+  // A folder handed over as a chat's own (a bot's) is one too, wherever it lies.
+  const isChat = startsChat || Boolean(sessionCwd && sessionScope !== 'dm' && (chat === true || sessions.isChatFolder(sessionCwd)));
   if (sessionScope !== 'dm' && !sessionCwd) {
     broadcast(mainWindow, {
       type: 'runner.error',
@@ -11018,6 +11140,11 @@ async function handleSessionContinue(
   sessionDispatchLeases.add(payload.sessionId);
   // The main bot's tools exist on Bubble only: its conversation never moves to another agent.
   if (mainBotSession()?.id === payload.sessionId && payload.provider && payload.provider !== 'bubble') payload = { ...payload, provider: 'bubble', model: undefined };
+  // A bot is the agent it was made on, for good: only its model changes.
+  if (payload.provider && bots()?.ofSession(payload.sessionId)) {
+    const own = sessions.getSession(payload.sessionId)?.provider || 'claude';
+    if (payload.provider !== own) payload = { ...payload, provider: own as AgentProvider, model: undefined };
+  }
   try {
     // Before the session row is read: a fresh context asked for mid-turn starts with this one.
     prepareMainBotTurn(payload.sessionId, !payload.workflowPrompt);
@@ -11997,11 +12124,13 @@ async function handleSessionContinueImpl(
     // A pending handoff carries the transcript inside the prompt itself; the
     // copied history must not also be replayed into a bootstrap session.
     !handoffContextText &&
-    historyBeforeContinue.length > 0
+    historyBeforeContinue.length > 0 &&
+    // Nor what was said before a fresh context: leaving it behind is the point.
+    historySinceFreshContext(historyBeforeContinue).length > 0
   ) {
     try {
       const bootstrap = await bootstrapClaudeSessionFromHistory({
-        history: historyBeforeContinue,
+        history: historySinceFreshContext(historyBeforeContinue),
         cwd: session.cwd,
         model: nextModel,
         betas: nextBetas,
@@ -12593,6 +12722,11 @@ function startRunner(
         // The main bot's context starts afresh by itself once it fills up (libs/main-bot).
         if (session.session_role === 'main' && attributedMessage.type === 'system' && attributedMessage.subtype === 'token_usage' && !attributedMessage.parentToolUseId) {
           noteMainBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+        }
+        // So does a bot's own conversation (libs/bots), on whichever agent it runs: Claude and Qoder say it one way, the others another.
+        if (session.session_role !== 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
+          if (attributedMessage.subtype === 'token_usage') noteBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+          else if (attributedMessage.subtype === 'context_usage') noteBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
         }
         if (shouldPersistMessage) {
           // 保存消息. Stored Claude messages reload in the order they arrived.

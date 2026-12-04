@@ -1243,7 +1243,11 @@ export interface SessionStartPayload {
   channelId?: string;
   // "在隔离副本中运行"：开跑前在项目里建一个 worktree，session 全程活在里面
   createIsolatedWorkspace?: boolean;
-  /** No project: Aegis makes the chat its own folder under the chats folder. */
+  /**
+   * No project: Aegis makes the chat its own folder under the chats folder.
+   * With `cwd` given, that folder is the chat's own (a bot's): no project,
+   * and no repository it may happen to lie inside, is the conversation's.
+   */
   chat?: boolean;
   /** Set by a composer: echoed on the created session's status, or on the error if the start fails first. */
   startId?: string;

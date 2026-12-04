@@ -73,6 +73,8 @@ export interface FollowUpProposalView {
   worktreeBranch: string | null;
   baseRef: string | null;
   lastError: string | null;
+  /** The bot that does it, when one bot asked this of another; null otherwise. */
+  botId: string | null;
   /** When the user took the session out from under its parent; it no longer reports back. */
   detachedAt: number | null;
   /** Results the follow-up session reported, newest last. */

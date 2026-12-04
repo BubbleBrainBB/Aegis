@@ -4,7 +4,7 @@ import { stripLeakedContextTags } from '../utils/leaked-context-tags';
 import { DesignCommentPromptRow } from './design/DesignCommentPromptRow';
 import { SubSessionBriefCard } from './follow-up/SubSessionPromptRows';
 import { isDeliveredResultLabel } from '../../shared/follow-up';
-import { botRoutineNamesOfLabel } from '../../shared/bots';
+import { BOT_CREATED_LABEL, botRoutineNamesOfLabel } from '../../shared/bots';
 import { BotRoutineLine } from './bots/BotRoutineLine';
 import { mainBotWaitTitles } from '../../shared/main-bot';
 import { WaitOverRow } from './main-bot/MainBotWaits';
@@ -92,6 +92,8 @@ export function MessageCard({
     case 'user_prompt':
       // Prompts the workflow engine sent are not the user's words.
       if (message.workflowPrompt === 'event') {
+        // What a new bot was told to make it greet: its greeting says enough.
+        if (message.prompt === BOT_CREATED_LABEL) return null;
         return message.prompt.endsWith(WORKFLOW_REPORT_SUFFIX) ? null : <WorkflowEventRow text={message.prompt} />;
       }
       if (message.workflowPrompt === 'task') return <WorkflowTaskRow text={message.prompt} />;

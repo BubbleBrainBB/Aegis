@@ -25,7 +25,7 @@ import { getClaudeRuntimeStatusCached } from '../claude-runtime-status';
 import * as sessions from '../session-store';
 import { assistantText } from '../workflow/session-hooks';
 import { MainBotMemory } from './memory';
-import { MainBotService, NOT_SIGNED_IN, claudeForModel, localTaskState, type MainBotAgent, type MainBotChatLine, type MainBotDevice, type MainBotHost, type MainBotStart, type MainBotTask } from './service';
+import { MainBotService, NOT_SIGNED_IN, claudeForModel, localTaskState, type MainBotAgent, type MainBotBots, type MainBotChatLine, type MainBotDevice, type MainBotHost, type MainBotStart, type MainBotTask } from './service';
 import { MainBotStore, type MainBotDb } from './store';
 import { remoteStartSettings } from './start';
 import { setMainBotTools } from './tools';
@@ -46,6 +46,8 @@ export interface MainBotDeps {
   waitsForApproval(sessionId: string): boolean;
   /** The session a sub-session or follow-up task still reports to; null for any other. */
   reportsTo(sessionId: string): string | null;
+  /** Whether a session still waits to hear from sessions it started (a bot that asked another): its last word has not been said. */
+  awaitsResults?(sessionId: string): boolean;
   /** The conversations whose workflow is still going. */
   sessionsRunningWorkflow(): string[];
   /** Workflows of conversations that stand still until the person acts, latest first. */
@@ -64,6 +66,8 @@ export interface MainBotDeps {
   freshThread(sessionId: string, entering: boolean, automatic: boolean): boolean;
   /** A wait of the bot ended in a way the person is to hear of: shown as a system notification that opens its conversation. */
   waitOver?(sessionId: string, title: string, body: string): void;
+  /** The person's bots, which the main bot manages. */
+  bots?: MainBotBots;
 }
 
 const AGENTS_TTL_MS = 60_000;
@@ -176,7 +180,7 @@ export function mainBotWorkflowCards(): { tasks: string[]; held: boolean } {
 
 /** Start or Cancel on such a card. */
 export async function decideMainBotWorkflowCard(taskId: string, run: { id: string; revision: number }, start: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!service) return { ok: false, error: 'Ask Aegis is not available.' };
+  if (!service) return { ok: false, error: 'Aegis is not available.' };
   return service.decideWorkflowCard(taskId, run, start).catch((failure) => ({ ok: false as const, error: String(failure) }));
 }
 
@@ -192,7 +196,7 @@ export function mainBotWaits(): MainBotWaitView[] {
 
 /** Cancel pressed on a wait. */
 export function cancelMainBotWait(id: string): { ok: true } | { ok: false; error: string } {
-  if (!service) return { ok: false, error: 'Ask Aegis is not available.' };
+  if (!service) return { ok: false, error: 'Aegis is not available.' };
   try {
     return service.cancelWaitByPerson(id);
   } catch (error) {
@@ -235,6 +239,8 @@ function stateOf(
   waitsForApproval: boolean,
   runsWorkflow: boolean,
   workflowWaits: MainBotTask['workflowWaits'],
+  /** It waits to hear from another bot it asked: at work, though no turn of its own runs. */
+  awaitsAnswers = false,
 ): { state: MainBotTaskState; waitingOn?: string } {
   let report = null;
   try {
@@ -244,7 +250,7 @@ function stateOf(
   }
   return localTaskState({
     waitsForApproval,
-    running: row.status === 'running',
+    running: row.status === 'running' || awaitsAnswers,
     runsWorkflow,
     workflowWaits,
     asks: report && (report.outcome === 'question' || report.outcome === 'blocked') ? turnReportTitle(report) : null,
@@ -277,6 +283,7 @@ function localTasks(needs: MainBotDeps): MainBotTask[] {
     if (!waiting.has(sessionId)) waiting.set(sessionId, { runId, kind, title, detail });
   }
   const main = mainBotSession()?.id;
+  const awaits = (sessionId: string) => needs.awaitsResults?.(sessionId) === true;
   const organization = sessions.getSessionOrganization().sessions;
   const device = machineName();
   return sessions
@@ -293,7 +300,8 @@ function localTasks(needs: MainBotDeps): MainBotTask[] {
         project: project ? basename(project) : null,
         agent: PROVIDER_LABELS[row.provider || 'claude'] ?? row.provider ?? 'Claude',
         model: row.model ?? null,
-        ...stateOf(row, waitsForApproval(row.id), workflows.has(row.id), waiting.get(row.id)),
+        ...stateOf(row, waitsForApproval(row.id), workflows.has(row.id), waiting.get(row.id), awaits(row.id)),
+        ...(awaits(row.id) ? { awaitsAnswers: true as const } : {}),
         ...(workflows.has(row.id) ? { runsWorkflow: true as const } : {}),
         ...(waiting.has(row.id) ? { workflowWaits: waiting.get(row.id) } : {}),
         branch: row.env_mode === 'worktree' ? (row.associated_worktree_branch ?? null) : null,
@@ -372,7 +380,8 @@ function claudeModelFor(named: string | undefined): string | null {
 }
 
 /** A dispatched task does the work: never the composer's leftover plan mode. */
-function withoutPlanMode(payload: Partial<SessionStartPayload>): Partial<SessionStartPayload> {
+/** The same start, never in plan mode: what Aegis starts for the person does the work. */
+export function withoutPlanMode(payload: Partial<SessionStartPayload>): Partial<SessionStartPayload> {
   return {
     ...payload,
     ...(payload.claudeExecutionMode ? { claudeExecutionMode: 'execute' as const } : {}),
@@ -523,6 +532,7 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
       return row ? needs.freshThread(row.id, entering, automatic) : false;
     },
     conversation,
+    ...(needs.bots ? { bots: needs.bots } : {}),
     tellMain: (label, text) => {
       const row = mainBotSession();
       if (!row) return Promise.resolve(false);

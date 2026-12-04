@@ -77,7 +77,7 @@ app.whenReady().then(async () => {
   if (!started) { console.log('[bots] errors:', JSON.stringify(await js('window.__errors'))); console.log('[bots] FAIL'); app.exit(1); return; }
   const id = botSession.id;
 
-  const made = await js('window.electron.bots.make(' + JSON.stringify(id) + ', { name: "Scout", description: "Looks after project alpha." })');
+  const made = await js('window.electron.bots.make(' + JSON.stringify(id) + ', { name: "Scout", role: "Researcher", instructions: "Looks after project alpha." })');
   console.log('[bots] made:', JSON.stringify(made));
   const bot = made.ok ? made.bot : null;
   const again = await js('window.electron.bots.make(' + JSON.stringify(id) + ', { name: "Twice" })');

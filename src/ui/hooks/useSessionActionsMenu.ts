@@ -192,8 +192,12 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
     { id: 'pin', label: session.pinned ? 'Unpin' : 'Pin', icon: 'pin' },
     // A conversation the person keeps coming back to can be given a name, notes and routines (shared/bots.ts).
     ...(useBotStore.getState().bots.some((bot) => bot.sessionId === session.id)
-      ? [{ id: 'edit-bot' as const, label: 'Edit bot…', icon: 'bot' as const }, { id: 'unmake-bot' as const, label: 'Stop being a bot…', icon: 'bot' as const }]
-      : useAppStore.getState().mainBotSessionId === session.id || session.hiddenFromThreads
+      ? [
+          { id: 'edit-bot' as const, label: 'Edit bot…', icon: 'bot' as const },
+          { id: 'unmake-bot' as const, label: 'Stop being a bot…', icon: 'bot' as const },
+        ]
+      // The main bot is one already; a task a bot does stays that bot's task.
+      : useAppStore.getState().mainBotSessionId === session.id || session.hiddenFromThreads || useBotStore.getState().tasks.some((task) => task.sessionId === session.id)
         ? []
         : [{ id: 'make-bot' as const, label: 'Make this a bot…', icon: 'bot' as const, enabled: editable && session.source !== 'claude_remote' }]),
     { id: 'unread', label: metadata?.unread || session.runtimeNotice ? 'Mark as read' : 'Mark as unread', icon: 'unread', enabled: editable },

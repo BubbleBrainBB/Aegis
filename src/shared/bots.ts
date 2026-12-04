@@ -1,7 +1,10 @@
-// Bots: a conversation the person keeps coming back to, given a name, a face,
-// notes of its own and routines. It stays the session it was, on the agent it
-// already runs on; nothing about that agent's own configuration changes.
-// When its work is in a project it opens a work session there (start_session).
+// Bots: a role the person keeps (a developer, a release manager), with a name,
+// a face, standing instructions, notes of its own and routines. A bot is made
+// from nothing, on the agent the person picks for it, or an existing
+// conversation is made one and stays on the agent it already runs on; either
+// way nothing about that agent's own configuration changes, and the agent is
+// the bot's for good (its model can change). When its work is in a project it
+// opens a work session there (start_session).
 
 export const BOT_AVATAR_SHAPES = ['circle', 'squircle', 'blob', 'egg'] as const;
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
@@ -28,7 +31,10 @@ export const BOT_AVATAR_RADII: Record<BotAvatarShape, string> = {
 
 export const BOT_LIMITS = {
   name: 40,
-  description: 200,
+  /** A word or two, shown beside the name. */
+  role: 24,
+  /** What it is for: its standing instructions. */
+  instructions: 2_000,
   /** Bots one profile holds. */
   bots: 24,
   routineName: 60,
@@ -43,6 +49,30 @@ export const BOT_LIMITS = {
   failuresBeforePause: 3,
   /** Runs kept per routine. */
   runsKept: 30,
+  /** Earlier tasks a bot is shown when it starts a new one. */
+  tasksShown: 15,
+  /** Characters of what another bot is for, as a bot is told of it. */
+  otherBotPurpose: 160,
+  /**
+   * How full a bot's own conversation may get before Aegis puts its agent on
+   * an empty thread by itself, between turns: this share of the model's
+   * window, never more than this many tokens. A limit lower than the floor
+   * leaves an empty thread no room, so such a window is left to the agent.
+   */
+  contextShare: 0.6,
+  contextTokens: 100_000,
+  contextFloor: 16_000,
+  /** The share of the limit the context has to have grown by since it last started empty, or starting over frees nothing. */
+  contextGrown: 0.25,
+  /** Turns a bot answers after a fresh context before another may start. */
+  turnsBetweenFresh: 5,
+  /** What an agent on an empty thread is told of the conversation: its last turns, and the characters of the whole, of what was asked and of a reply. */
+  recapTurns: 8,
+  recap: 8_000,
+  recapAsked: 600,
+  recapReply: 1_500,
+  /** Characters of why the main bot made a bot. */
+  brief: 300,
 };
 
 export interface BotInfo {
@@ -50,8 +80,10 @@ export interface BotInfo {
   /** The conversation that is the bot. */
   sessionId: string;
   name: string;
-  /** What it looks after, in the person's words. */
-  description: string;
+  /** Its role in a word or two ("Developer"); empty when it was given none. */
+  role: string;
+  /** What it is for, in the person's words: its standing instructions. */
+  instructions: string;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
   /** Its own folder, outside every project. */
@@ -60,11 +92,62 @@ export interface BotInfo {
   updatedAt: number;
 }
 
+/** Who gave a bot a task: the main bot, the person themselves, or another bot that asked it. */
+export type BotTaskGiver = 'aegis' | 'person' | 'bot';
+
+/**
+ * A task a bot does: an ordinary task (a session of the bot's agent, in the
+ * project the work is in) that carries who the bot is. It is the unit work
+ * is handed out in; the bot's own conversation is for talking to it.
+ */
+export interface BotTaskInfo {
+  /** The task's session. */
+  sessionId: string;
+  botId: string;
+  givenBy: BotTaskGiver;
+  /** The bot that asked, when another bot did. */
+  askedByBotId?: string | null;
+  createdAt: number;
+}
+
 export interface BotDraft {
   name: string;
-  description?: string;
+  role?: string;
+  instructions?: string;
   avatarShape?: BotAvatarShape;
   avatarColor?: BotAvatarColor;
+}
+
+/** A bot made from nothing: what a draft says, and the agent it is to run on. */
+export interface BotCreateDraft extends BotDraft {
+  /** The agent's id (`claude`, `codex`, …). It cannot be changed afterwards. */
+  provider: string;
+  /** Made by the main bot for the person, and why, in a sentence. Left out when the person made it. */
+  madeByMainBot?: { brief: string };
+}
+
+/**
+ * The label the first message of a bot made from nothing carries: Aegis
+ * wrote it, and the chat draws nothing for it. The bot's greeting opens its
+ * conversation.
+ */
+export const BOT_CREATED_LABEL = 'Bot created';
+
+/** How many tokens a bot's conversation may hold before its agent starts on an empty thread by itself; 0 when its window is too small to say. */
+export function botContextLimit(window: number): number {
+  const limit = Math.min(BOT_LIMITS.contextTokens, window > 0 ? Math.floor(window * BOT_LIMITS.contextShare) : BOT_LIMITS.contextTokens);
+  return limit >= BOT_LIMITS.contextFloor ? limit : 0;
+}
+
+/** A role as it is kept: one line, a word or two. */
+export function botRoleOf(role: unknown): string {
+  return typeof role === 'string' ? role.replace(/\s+/g, ' ').trim().slice(0, BOT_LIMITS.role) : '';
+}
+
+/** Standing instructions as they are kept: the person's lines, without the space around them. */
+export function botInstructionsOf(instructions: unknown): string {
+  if (typeof instructions !== 'string') return '';
+  return instructions.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, BOT_LIMITS.instructions);
 }
 
 export type BotRoutineSchedule =

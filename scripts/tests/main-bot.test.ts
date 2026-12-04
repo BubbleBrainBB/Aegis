@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeF
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MAIN_BOT_BUILTIN_TOOLS, MAIN_BOT_INSTRUCTIONS, MAIN_BOT_LIMITS, isMainBotLookupToolName, isMainBotTaskActionToolName, mainBotReportTitles, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../src/shared/main-bot';
+import { MAIN_BOT_BUILTIN_TOOLS, MAIN_BOT_INSTRUCTIONS, MAIN_BOT_LIMITS, isMainBotCreateBotToolName, isMainBotLookupToolName, isMainBotTaskActionToolName, mainBotReportTitles, parseMainBotCreatedBot, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../src/shared/main-bot';
 import {
   MainBotService,
   NOT_SIGNED_IN,
@@ -18,6 +18,7 @@ import {
   taskBrief,
   workflowWaitingOn,
   type MainBotAgent,
+  type MainBotBot,
   type MainBotChatLine,
   type MainBotDevice,
   type MainBotHost,
@@ -89,6 +90,12 @@ function setup(prepare?: (db: MainBotDb) => void) {
     conversation: [] as Array<{ asked: string | null; reply: string; at?: number }>,
     /** Its lines as they are, when a test needs more than turns. */
     chat: null as MainBotChatLine[] | null,
+    /** The person's bots; null on a Mac that has none to manage. */
+    bots: [] as MainBotBot[] | null,
+    botsCreated: [] as Array<{ name: string; role: string; instructions: string; agent: string; brief: string }>,
+    botCreateFails: null as string | null,
+    /** Which task was listed under which bot. */
+    assigned: [] as Array<[string, string]>,
   };
   const host: MainBotHost = {
     now: () => clock,
@@ -161,6 +168,22 @@ function setup(prepare?: (db: MainBotDb) => void) {
       }
       return lines;
     },
+    get bots() {
+      const bots = world.bots;
+      if (!bots) return undefined;
+      return {
+        list: () => bots,
+        create: async (input: { name: string; role: string; instructions: string; agent: string; brief: string }) => {
+          if (world.botCreateFails) return { error: world.botCreateFails };
+          world.botsCreated.push(input);
+          const made: MainBotBot = { id: `bot-${bots.length + 1}`, name: input.name, role: input.role, instructions: input.instructions, agent: input.agent, agentLabel: input.agent === 'codex' ? 'Codex' : 'Claude', model: null, sessionId: `bot-chat-${bots.length + 1}`, working: [] };
+          bots.push(made);
+          return { bot: made };
+        },
+        taskContext: (botId: string) => `\n\n<aegis_bot>\nYou do this task as ${bots.find((bot) => bot.id === botId)?.name}.\n</aegis_bot>`,
+        assign: (botId: string, taskId: string) => void world.assigned.push([botId, taskId]),
+      };
+    },
     tellMain: async (label, text) => {
       if (world.tellFails) return false;
       world.told.push({ label, text });
@@ -186,7 +209,152 @@ const finish = (task: MainBotTask | undefined, state: MainBotTask['state'] = 'id
   task.state = state;
 };
 
+const ADA: MainBotBot = { id: 'bot-ada', name: 'Ada', role: 'Developer', instructions: 'Fix bugs and build features.\nRun the tests first.', agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.2-codex', sessionId: 'bot-chat-ada', working: [] };
+
 async function main() {
+  // --- The bots: a task goes to the bot whose role covers it, and runs as that bot ---
+  {
+    const { bot, world } = setup();
+    world.bots!.push({ ...ADA }, { id: 'bot-rel', name: 'Release', role: 'Releases', instructions: '', agent: 'claude', agentLabel: 'Claude', model: null, sessionId: 'bot-chat-rel', working: ['Draft the notes'] });
+    // It is told who they are with each message, and can look at each in full.
+    const note = bot.turnContext('main');
+    assert.match(note, /The bots \(start_task with bot gives one a task/);
+    assert.match(note, /- Ada \(Developer\), on Codex: Fix bugs and build features\. Run the tests first\./);
+    assert.match(note, /- Release \(Releases\), on Claude \[working on "Draft the notes"\]/);
+    const listed = ok(bot.listBots());
+    assert.deepEqual(listed.bots.map((entry: { name: string; role?: string; agent: string }) => [entry.name, entry.role, entry.agent]), [['Ada', 'Developer', 'Codex'], ['Release', 'Releases', 'Claude']]);
+    assert.equal(listed.bots[0].model, 'gpt-5.2-codex');
+    assert.deepEqual(listed.bots[1].workingOn, ['Draft the notes']);
+    assert.match(listed.bots[1].whatItIsFor, /nothing said/);
+    assert.equal(isMainBotLookupToolName('list_bots'), true, 'looking at the bots draws no trace row');
+
+    // A task for a bot: the bot's agent and model whatever the project's usual agent is, with who it is added to the brief.
+    world.preferred = 'claude';
+    const given = ok(await bot.startTask({ title: 'Fix the check', prompt: 'Fix the failing check', goal: 'Green master', project: '/code/coworker', bot: 'ada' }));
+    assert.equal(given.bot, 'Ada');
+    assert.equal(given.agent, 'Codex');
+    assert.match(given.note, /Ada does it, as a task of its own/);
+    assert.equal(world.starts[0].agent, 'codex');
+    assert.equal(world.starts[0].model, 'gpt-5.2-codex');
+    assert.equal(world.starts[0].prompt, 'Fix the failing check', 'the task shows the brief only');
+    assert.equal(world.starts[0].effectivePrompt, `${taskBrief('Fix the failing check')}\n\n<aegis_bot>\nYou do this task as Ada.\n</aegis_bot>`);
+    assert.equal(world.starts[0].worktree, true, 'still a task of its own, in its own worktree');
+    assert.deepEqual(world.assigned, [['bot-ada', LOCAL_ID(1)]]);
+    assert.equal(world.agentModels.at(-1), 'gpt-5.2-codex', 'whether its agent can take work is asked for its model');
+    // A model the person named for this task wins over the bot's.
+    ok(await bot.startTask({ title: 'Try another', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-6' }));
+    assert.equal(world.starts[1].model, 'gpt-6');
+    // A bot without a model of its own leaves the model to its agent.
+    ok(await bot.startTask({ title: 'Notes', prompt: 'x', bot: 'Release' }));
+    assert.equal(world.starts[2].agent, 'claude');
+    assert.equal(world.starts[2].model, undefined);
+    assert.equal(world.starts[2].project, null, 'a bot takes a task with no project too');
+
+    // A bot is its agent for good, works on this Mac, and has to exist.
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Ada', agent: 'Claude' })), /Ada runs on Codex, for good/);
+    ok(await bot.startTask({ title: 'Same agent named', prompt: 'x', project: '/code/coworker', bot: 'Ada', agent: 'Codex' }));
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: 'server', bot: 'Ada' })), /Ada works on this Mac\. A task on Mac mini goes to an agent there/);
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Bea' })), /There is no bot "Bea"\. The bots: Ada, Release\./);
+    const before = world.starts.length;
+    // Its agent cannot take work now: said, and nothing starts on another.
+    world.agents.local![1].unavailable = 'not signed in';
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Ada' })), /Codex can't take work on MacBook now: not signed in/);
+    assert.equal(world.starts.length, before);
+    world.agents.local![1].unavailable = null;
+    // Without a bot a task goes to an agent as before, and is no bot's.
+    const plain = ok(await bot.startTask({ title: 'Plain', prompt: 'x', project: '/code/coworker' }));
+    assert.equal(plain.bot, undefined);
+    assert.equal(world.starts.at(-1)!.effectivePrompt, taskBrief('x'));
+    assert.equal(world.assigned.length, 4);
+  }
+
+  // --- A bot that asked another bot: what it said before the answer came is not its report ---
+  {
+    const { bot, world } = setup();
+    world.bots!.push({ ...ADA });
+    const given = ok(await bot.startTask({ title: 'Fix the check', prompt: 'Fix the failing check', project: '/code/coworker', bot: 'Ada' }));
+    const task = world.tasks.find((entry) => entry.id === given.sessionId)!;
+    // Its turn ended because it waits to hear from the bot it asked.
+    task.state = 'working';
+    task.awaitsAnswers = true;
+    world.replies.set(task.id, { asked: 'Fix the failing check', reply: 'I asked Release which commit was last green.' });
+    await bot.onTaskTurnEnded(task.id, 'completed');
+    assert.equal(world.told.length, 0, 'nothing is reported while it waits for the answer');
+    assert.match(bot.turnContext('main'), /Handed out by you, still working:\n- "Fix the check"/);
+    // The answer came, it finished: this turn is the one reported.
+    delete task.awaitsAnswers;
+    task.state = 'idle';
+    world.replies.set(task.id, { asked: null, reply: 'Fixed: the baseline named the old version. Master is green.' });
+    await bot.onTaskTurnEnded(task.id, 'completed');
+    assert.equal(world.told.length, 1);
+    assert.match(world.told[0].text, /Master is green/);
+    assert.doesNotMatch(world.told[0].text, /I asked Release/);
+    // A turn that failed or was stopped while it waited is reported as it is.
+    const second = ok(await bot.startTask({ title: 'Second', prompt: 'x', project: '/code/coworker', bot: 'Ada' }));
+    const other = world.tasks.find((entry) => entry.id === second.sessionId)!;
+    other.awaitsAnswers = true;
+    await bot.onTaskTurnEnded(other.id, 'error', 'The agent crashed.');
+    assert.equal(world.told.length, 2);
+    assert.match(world.told[1].text, /The agent crashed/);
+  }
+
+  // --- Making a bot: only when the person wrote, on the agent they named or start tasks with ---
+  {
+    const { bot, world } = setup();
+    world.preferred = 'codex';
+    const made = ok(await bot.createBot({ name: ' Triage ', role: 'Issues', instructions: 'Read new issues each morning.', brief: 'The person wants new issues watched.' }));
+    assert.deepEqual([made.name, made.role, made.agent, made.sessionId], ['Triage', 'Issues', 'Codex', 'bot-chat-1']);
+    assert.equal(made.link, 'aegis://sessions/bot-chat-1');
+    assert.match(made.note, /runs on Codex for good, the agent the person starts new tasks with: say so/);
+    assert.match(made.note, /start_task \(bot: "Triage"\)/);
+    assert.deepEqual(world.botsCreated[0], { name: 'Triage', role: 'Issues', instructions: 'Read new issues each morning.', agent: 'codex', brief: 'The person wants new issues watched.' });
+    assert.deepEqual(parseMainBotCreatedBot(JSON.stringify(made)), { botId: 'bot-1', name: 'Triage', role: 'Issues', agent: 'Codex', sessionId: 'bot-chat-1' });
+    assert.equal(isMainBotCreateBotToolName('create_bot'), true);
+    assert.equal(isMainBotCreateBotToolName('mcp__aegis__create_bot'), true);
+    assert.equal(isMainBotTaskActionToolName('create_bot'), false);
+    // The task then goes to it, in the same turn.
+    const given = ok(await bot.startTask({ title: 'Read the issues', prompt: 'x', bot: 'Triage' }));
+    assert.equal(given.bot, 'Triage');
+    // The agent the person named; one that is not set up, or cannot take work, is said, since the agent is for good.
+    const named = ok(await bot.createBot({ name: 'Docs', role: 'Writer', instructions: 'x', agent: 'claude' }));
+    assert.equal(named.agent, 'Claude');
+    assert.doesNotMatch(named.note, /starts new tasks with/);
+    assert.match(error(await bot.createBot({ name: 'Third', role: 'x', instructions: 'x' })), /At most 2 bots per turn/);
+    world.main.turn = { startedAt: 2, typed: true };
+    assert.match(error(await bot.createBot({ name: 'K', role: 'x', instructions: 'x', agent: 'Kimi' })), /Kimi can't take work now: not signed in.*for good/);
+    assert.match(error(await bot.createBot({ name: 'K', role: 'x', instructions: 'x', agent: 'Gemini' })), /There is no agent "Gemini" on MacBook/);
+    assert.match(error(await bot.createBot({ name: '  ', role: 'x', instructions: 'x' })), /"name" is required/);
+    world.botCreateFails = 'There is already a bot called "Docs".';
+    assert.equal(error(await bot.createBot({ name: 'Docs', role: 'x', instructions: 'x' })), 'There is already a bot called "Docs".');
+    world.botCreateFails = null;
+    // A report or a wait makes no bot.
+    world.main.turn = { startedAt: 3, typed: false };
+    assert.match(error(await bot.createBot({ name: 'Auto', role: 'x', instructions: 'x' })), /only in a turn the person wrote/);
+    assert.equal(world.botsCreated.length, 2);
+    // The note that comes with a message names them once they exist.
+    assert.match(bot.turnContext('main'), /- Triage \(Issues\), on Codex: Read new issues each morning\./);
+  }
+
+  // --- No bots yet, and a Mac that has none to manage ---
+  {
+    const { bot, world } = setup();
+    assert.match(bot.turnContext('main'), /The bots: none yet\. create_bot makes one/);
+    assert.match(ok(bot.listBots()).note, /There are no bots yet/);
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', bot: 'Ada' })), /there are no bots yet\. Make one with create_bot, or leave "bot" out/);
+    world.bots = null;
+    assert.doesNotMatch(bot.turnContext('main'), /The bots/);
+    assert.match(error(bot.listBots()), /There are no bots on this Mac/);
+    assert.match(error(await bot.createBot({ name: 'Ada', role: 'x', instructions: 'x' })), /Bots cannot be made on this Mac/);
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', bot: 'Ada' })), /There are no bots on this Mac\. Leave "bot" out/);
+    // The instructions tell it how to manage them.
+    assert.match(MAIN_BOT_INSTRUCTIONS, /the manager of their bots/);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /start_task with bot/);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /create_bot/);
+    // Bots are jobs, as in a team of people: one developer for every project, never a bot per project.
+    assert.match(MAIN_BOT_INSTRUCTIONS, /divided by the kind of work.*never by project/);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /never make a bot for one project/);
+  }
+
   // --- Where a task runs ---
   {
     const { bot, world } = setup();
@@ -1455,7 +1623,8 @@ async function main() {
     assert.equal(isMainBotLookupToolName('read_conversation'), true);
   }
 
-  assert.deepEqual(parseMainBotTaskResult('{"sessionId":"s","title":"T","agent":"Claude"}'), { sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, note: undefined });
+  assert.deepEqual(parseMainBotTaskResult('{"sessionId":"s","title":"T","agent":"Claude"}'), { sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, bot: undefined, note: undefined });
+  assert.equal(parseMainBotTaskResult('{"sessionId":"s","bot":"Ada"}').bot, 'Ada');
   assert.deepEqual(parseMainBotTaskResult('not json'), {});
   console.log('main-bot: ok');
 }

@@ -1027,6 +1027,7 @@ export function ComposerAgentModelPicker({
   modelValue,
   modelValueByProvider,
   allAgentModelOptions,
+  onlyAgent,
   disabled,
   onAgentChange,
   onModelChange,
@@ -1070,6 +1071,8 @@ export function ComposerAgentModelPicker({
   modelValue: string | null;
   modelValueByProvider: Record<AgentProvider, string | null>;
   allAgentModelOptions: Record<string, ComposerModelOption[]>;
+  /** The conversation is this agent's for good (a bot): only its models are offered. */
+  onlyAgent?: AgentProvider;
   disabled?: boolean;
   onAgentChange: (provider: AgentProvider) => void;
   onModelChange: (option: ComposerModelOption, provider?: AgentProvider) => void;
@@ -1233,7 +1236,7 @@ export function ComposerAgentModelPicker({
           sideOffset={8}
           className="z-50 w-[220px] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
         >
-          {PROVIDERS.map((providerItem) => {
+          {PROVIDERS.filter((providerItem) => !onlyAgent || providerItem.id === onlyAgent).map((providerItem) => {
             const provider = providerItem.id;
             const readiness = readinessByProvider.get(provider);
             const hint = readiness ? readinessHint(readiness) : null;

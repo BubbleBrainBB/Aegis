@@ -22,7 +22,7 @@ import type { ActiveEnvironmentContext } from './useActiveEnvironmentContext';
 import type { GitEnvironmentState } from './useGitEnvironment';
 import { EnvironmentGitActionsSection } from './EnvironmentGitActionsSection';
 import { EnvironmentChatSection } from './EnvironmentChatSection';
-import { EnvironmentBotSection } from '../bots/EnvironmentBotSection';
+import { EnvironmentBotSection, EnvironmentBotTaskSection } from '../bots/EnvironmentBotSection';
 import { useBotOfSession } from '../../store/useBotStore';
 import { EnvironmentComputerUseSection, environmentHasComputerUseSection } from './EnvironmentComputerUseSection';
 import { useAppStore } from '../../store/useAppStore';
@@ -406,6 +406,7 @@ export function EnvironmentHub({
         >
           <div className="scrollbar-slim max-h-[min(680px,calc(100vh-64px))] overflow-y-auto py-2.5">
             {bot && context.session ? <EnvironmentBotSection bot={bot} session={context.session} open={open} onNavigate={() => setOpen(false)} /> : null}
+            {!bot && context.sessionId ? <EnvironmentBotTaskSection sessionId={context.sessionId} onNavigate={() => setOpen(false)} /> : null}
             {chatSession ? <>
               <EnvironmentChatSection session={chatSession} open={open} onOpenSources={onOpenSources} onNavigate={() => setOpen(false)} />
               <EnvironmentComputerUseSection

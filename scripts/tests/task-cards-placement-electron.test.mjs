@@ -23,6 +23,7 @@ import {createRoot} from 'react-dom/client';
 import {ChatPane} from '/src/ui/components/ChatPane';
 import {Tooltip} from '@base-ui-components/react/tooltip';
 import {useAppStore} from '/src/ui/store/useAppStore';
+import {useBotStore} from '/src/ui/store/useBotStore';
 import {useFollowUpStore} from '/src/ui/store/useFollowUpStore';
 import {AppearancePreferences} from '/src/ui/components/AppearancePreferences';
 import '/src/ui/index.css';
@@ -106,11 +107,12 @@ const days=[
  say('y5',noon(0)+2000,'TODAY-ANSWER'),
  done(noon(0)+3000,1000),
 ];
+// Each names the day and the time its first row was written at.
 const dayLabels=[
  new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric'}).format(new Date(noon(400))),
  new Intl.DateTimeFormat('en-US',{weekday:'long'}).format(new Date(noon(3))),
  'Yesterday','Today',
-];
+].map(day=>day+' 12:00 PM');
 // A turn that has not finished: the chip is there already, and the trace still shows.
 const live=bot.slice(0,5);
 const put=(id,messages,extra={})=>store.setState(s=>({sessions:{...s.sessions,[id]:{...s.sessions[id],isDraft:false,hydrated:true,hasMoreHistory:false,provider:'claude',status:'completed',model:'x',messages,...extra}}}));
@@ -125,7 +127,7 @@ store.setState({mainBotSessionId:botId});
 const now=Date.now();
 useFollowUpStore.setState({loaded:true,proposals:{f1:{id:'f1',revision:2,kind:'session',parentSessionId:parentId,toolUseId:'tu-f1',title:'Fix empty export file names',reason:'',plan:'',acceptanceCriteria:'',provider:'claude',model:null,permissionMode:null,status:'started',childSessionId:childId,place:'worktree',worktreeBranch:null,baseRef:null,lastError:null,detachedAt:null,reports:[],createdAt:now,updatedAt:now}}});
 useAppStore.getState().setTheme('light');
-window.qa={store,botId,parentId,liveId,taskId,reviewId,daysId,dayLabels};
+window.qa={store,bots:useBotStore,botId,parentId,liveId,taskId,reviewId,daysId,dayLabels};
 function Pane(){
  const [id,setId]=useState(botId);
  window.qa.show=setId;
@@ -215,6 +217,12 @@ app.whenReady().then(async()=>{
   assert.ok(dayRows.yesterday<dayRows.tops[3]&&dayRows.tops[3]<dayRows.fresh&&dayRows.fresh<dayRows.today,'the date, then the New rule: '+JSON.stringify(dayRows));
   assert.equal(await js('document.querySelectorAll("#real-chat [data-day-divider]").length'),4,'one divider a day');
   await shot('5-days');
+  // A bot's own conversation runs on for days too, and names them the same way; once it is neither, the days go.
+  await js('qa.store.setState({mainBotSessionId:qa.botId});qa.bots.setState({loaded:true,bots:[{id:"b1",sessionId:qa.daysId,name:"Ada",role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"blue",folder:"/bots/ada",createdAt:1,updatedAt:1}]})');
+  await until('document.querySelectorAll("#real-chat [data-day-divider]").length===4','the day dividers of a bot');
+  assert.deepEqual(await js('[...document.querySelectorAll("#real-chat [data-day-divider]")].map(e=>e.dataset.dayDivider)'),await js('qa.dayLabels'),'the same days in a bot\'s conversation');
+  await js('qa.bots.setState({bots:[]})');
+  await until('document.querySelectorAll("#real-chat [data-day-divider]").length===0','no day dividers once it is an ordinary conversation');
   assert.deepEqual(errors,[],'renderer errors');
   console.log(JSON.stringify({ok:true}));app.exit(0);
  }catch(e){console.error(e);await shot('failure');app.exit(1)}

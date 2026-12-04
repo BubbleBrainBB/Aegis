@@ -1,7 +1,7 @@
 import { isStartWorkflowToolName } from '../../shared/workflow';
 import { isShowWidgetToolName, isWidgetGuideToolName, widgetFromToolInput } from '../../shared/widget';
 import { isProposeFollowUpToolName, isStartSessionToolName, isWithdrawFollowUpToolName } from '../../shared/follow-up';
-import { GET_TASK_TOOL, isMainBotLookupToolName, isMainBotNoteWriteToolName, isMainBotTaskActionToolName, LIST_HANDED_OUT_TOOL, LIST_PROJECTS_TOOL, LIST_WAITS_TOOL, mainBotToolKind, mainBotWorkflowCalledOff, READ_CONVERSATION_TOOL, READ_MEMORY_TOOL } from '../../shared/main-bot';
+import { GET_TASK_TOOL, isMainBotCreateBotToolName, isMainBotLookupToolName, isMainBotNoteWriteToolName, isMainBotTaskActionToolName, LIST_BOTS_TOOL, LIST_HANDED_OUT_TOOL, LIST_PROJECTS_TOOL, LIST_WAITS_TOOL, mainBotToolKind, mainBotWorkflowCalledOff, READ_CONVERSATION_TOOL, READ_MEMORY_TOOL } from '../../shared/main-bot';
 import { isReportStatusToolName, TURN_REPORT_OUTCOMES, turnReportLabel, type TurnReportOutcome } from '../../shared/turn-report';
 
 /** The task a main bot call names: the new task's title, or the one it was pointed at. */
@@ -24,6 +24,12 @@ const mainBotNoteOf = (input: unknown) => {
 };
 const mainBotNoteRemoved = (input: unknown) => (input as { mode?: unknown } | null)?.mode === 'delete';
 
+const mainBotBotOf = (input: unknown) => {
+  const value = input as { name?: unknown; role?: unknown } | null;
+  const name = typeof value?.name === 'string' && value.name.trim() ? value.name.trim() : 'a bot';
+  return typeof value?.role === 'string' && value.role.trim() ? `${name} (${value.role.trim()})` : name;
+};
+
 const mainBotLookupOf = (name: string, input: unknown) => {
   const bare = name.replace(/^mcp__.+?__/, '');
   if (bare === LIST_PROJECTS_TOOL) return 'projects';
@@ -32,6 +38,7 @@ const mainBotLookupOf = (name: string, input: unknown) => {
   if (bare === READ_MEMORY_TOOL) return `note ${mainBotNoteOf(input)}`;
   if (bare === READ_CONVERSATION_TOOL) return 'the conversation';
   if (bare === LIST_WAITS_TOOL) return 'waits';
+  if (bare === LIST_BOTS_TOOL) return 'the bots';
   return 'tasks';
 };
 
@@ -107,6 +114,7 @@ export function getToolSummary(name: string, input: unknown): string {
     if (kind === 'unwait') return `Called off the wait for ${mainBotWaitOf(input)}`;
     return `${kind === 'start' ? 'Started' : kind === 'stop' ? 'Stopped' : 'Sent to'} ${mainBotTaskOf(input)}`;
   }
+  if (isMainBotCreateBotToolName(name)) return `Made bot ${mainBotBotOf(input)}`;
   if (isMainBotLookupToolName(name)) return `Checked ${mainBotLookupOf(name, input)}`;
   if (isMainBotNoteWriteToolName(name)) return `${mainBotNoteRemoved(input) ? 'Removed' : 'Updated'} note ${mainBotNoteOf(input)}`;
   if (isReportStatusToolName(name)) return reportedStatus(input);
@@ -441,6 +449,9 @@ export function deriveReadableToolDisplay(
         ? (status === 'pending' ? 'Stopping' : 'Stopped')
         : status === 'pending' ? 'Sending to' : 'Sent to';
     return { verb, target: mainBotTaskOf(input) };
+  }
+  if (isMainBotCreateBotToolName(name)) {
+    return { verb: status === 'pending' ? 'Making bot' : status === 'error' ? 'Could not make bot' : 'Made bot', target: mainBotBotOf(input) };
   }
   if (isMainBotLookupToolName(name)) {
     return { verb: status === 'pending' ? 'Checking' : 'Checked', target: mainBotLookupOf(name, input) };

@@ -14,7 +14,6 @@ import {
   Palette,
   HomeFilled,
   ListChecks,
-  MessageCircle,
   MoreHorizontal,
   Pin,
   PinFilled,
@@ -26,7 +25,6 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { openTask } from '../utils/task-state';
-import { MAIN_BOT_NAME } from '../../shared/main-bot';
 import { toggleSidebar, useSidebarCollapsed } from '../store/sidebar-collapse';
 import { SearchPalette } from './search/SearchPalette';
 import type {
@@ -135,10 +133,8 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
     setProjectCwd,
     setActiveChannelForProject,
     setActiveWorkspace,
-    showNewSession,
     mainBotSessionId,
     setMainBotSessionId,
-    openMainBot,
     showSettings,
     setShowSettings,
     openDraftSession,
@@ -157,10 +153,8 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
       setProjectCwd: s.setProjectCwd,
       setActiveChannelForProject: s.setActiveChannelForProject,
       setActiveWorkspace: s.setActiveWorkspace,
-      showNewSession: s.showNewSession,
       mainBotSessionId: s.mainBotSessionId,
       setMainBotSessionId: s.setMainBotSessionId,
-      openMainBot: s.openMainBot,
       showSettings: s.showSettings,
       setShowSettings: s.setShowSettings,
       openDraftSession: s.openDraftSession,
@@ -543,12 +537,6 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                   label="Search"
                   title={['Search', shortcutLabel('search', shortcuts)].filter(Boolean).join(' · ')}
                   onClick={() => setSearchPaletteOpen(true)}
-                />
-                <SidebarNavRow
-                  icon={<MessageCircle className="h-[15px] w-[15px]" strokeWidth={1.5} />}
-                  label={`Ask ${MAIN_BOT_NAME}`}
-                  active={activeWorkspace === 'chat' && !showSettings && !showNewSession && Boolean(mainBotSessionId) && activeSessionId === mainBotSessionId}
-                  onClick={() => void openMainBot()}
                 />
                 <SidebarNavRow
                   icon={<ListChecks className="h-[15px] w-[15px]" strokeWidth={1.5} />}

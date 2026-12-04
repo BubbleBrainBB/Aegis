@@ -81,6 +81,29 @@ export interface FollowUpWorkspace {
   baseRef: string;
 }
 
+/** A bot, as one that asks another needs to know it. */
+export interface FollowUpBot {
+  id: string;
+  name: string;
+  /** Its own conversation, whose agent, model and permission mode its tasks take. */
+  sessionId: string;
+  /** Its own folder, outside every project. */
+  folder: string;
+}
+
+/** The person's bots (libs/bots), so one can ask another. Without it no bot can. */
+export interface FollowUpBots {
+  /** The bot a session is, or does a task as; null for any other session. */
+  of(sessionId: string): FollowUpBot | null;
+  /** A bot by its name or id. */
+  find(ref: string): FollowUpBot | null;
+  names(): string[];
+  /** What the agent of a task reads besides its brief when the bot does it. */
+  taskContext(botId: string): string;
+  /** The task is the bot's from now on, asked of it by another bot. */
+  assign(botId: string, taskSessionId: string, askedByBotId: string): void;
+}
+
 export interface FollowUpHost {
   start(payload: SessionStartPayload, onCreated: (sessionId: string) => void): Promise<string | null>;
   continue(payload: SessionContinuePayload): Promise<boolean>;
@@ -101,6 +124,8 @@ export interface FollowUpHost {
   /** `git status --short` of a folder; null when unknown. */
   uncommitted(cwd: string): Promise<string[] | null>;
   broadcast(view: FollowUpProposalView): void;
+  /** The person's bots, when this Mac has them. */
+  bots?: FollowUpBots;
 }
 
 export interface ProposeArgs {
@@ -117,6 +142,8 @@ export interface StartSessionArgs {
   project?: string;
   /** true: a new worktree; false: no worktree; omitted: a worktree wherever git allows one. */
   use_worktree?: boolean;
+  /** Another bot, by name, that is to do it: only a bot may name one. */
+  bot?: string;
 }
 
 export type ToolOutcome = { ok: true; text: string } | { ok: false; error: string };
@@ -228,9 +255,12 @@ export class FollowUpService {
       ? null
       : this.store.findRecentSession(callerSessionId, title, prompt, RETRY_WINDOW_MS, targetProject ? [targetProject] : [callerProject, session.cwd]);
     if (existing) return this.startSessionOutcome(existing);
+    // One bot asking another: its own rules, since the work it does is rarely typed to it.
+    const asked = args.bot?.trim() ? this.botAsked(callerSessionId, args.bot) : null;
+    if (asked && 'error' in asked) return { ok: false, error: asked.error };
     // Only words the user typed start sessions: never a turn that a report,
     // a workflow or the starting session's brief began.
-    if (!this.userTypedLatest(callerSessionId)) {
+    if (!asked && !this.userTypedLatest(callerSessionId)) {
       return {
         ok: false,
         error: this.children.has(callerSessionId)
@@ -242,8 +272,11 @@ export class FollowUpService {
     if (!prompt) return { ok: false, error: '"prompt" is required.' };
     if (title.length > SUB_SESSION_LIMITS.title) return { ok: false, error: `"title" is longer than ${SUB_SESSION_LIMITS.title} characters.` };
     if (prompt.length > SUB_SESSION_LIMITS.prompt) return { ok: false, error: `"prompt" is longer than ${SUB_SESSION_LIMITS.prompt} characters.` };
-    const project = targetProject ?? callerProject;
-    const place = await this.chooseSubSessionPlace(session, project, targetProject !== null && targetProject !== callerProject, args.use_worktree);
+    // A bot asked from a conversation with no project works in its own folder, not in the asker's.
+    const inOwnFolder = Boolean(asked) && session.isChat === true && targetProject === null;
+    const project = inOwnFolder ? asked!.target.folder : (targetProject ?? callerProject);
+    const place = inOwnFolder ? 'project' : await this.chooseSubSessionPlace(session, project, targetProject !== null && targetProject !== callerProject, args.use_worktree);
+    const botSession = asked ? this.host.getSession(asked.target.sessionId) : null;
     const { row, created } = this.store.insert({
       id: randomUUID(),
       kind: 'session',
@@ -257,14 +290,52 @@ export class FollowUpService {
       acceptance_criteria: '',
       // A worktree comes from the project, not from the parent's own worktree.
       project_cwd: place === 'shared' ? session.cwd : project,
-      provider: session.provider,
-      model: session.model,
-      permission_mode: this.host.permissionMode(callerSessionId),
+      // A task another bot does runs as that bot: its agent, its model, its permission mode.
+      provider: botSession?.provider ?? session.provider,
+      model: botSession ? botSession.model : session.model,
+      permission_mode: this.host.permissionMode(asked ? asked.target.sessionId : callerSessionId),
+      bot_id: asked?.target.id ?? null,
     });
     this.publish(row.id);
     // A call that lost the race to insert this tool_use leaves the start to the winner.
     if (created && row.status === 'starting' && !row.child_session_id) await this.runStart(row.id);
     return this.startSessionOutcome(this.store.get(row.id) ?? row);
+  }
+
+  /**
+   * One bot asks another to do something: who asks and who is asked, or why
+   * it cannot be. Only a bot asks; never itself; a task that was itself asked
+   * of a bot is answered, not passed on, so two bots cannot hand work back and
+   * forth; and one conversation asks only so many times.
+   */
+  private botAsked(callerSessionId: string, ref: string): { asker: FollowUpBot; target: FollowUpBot } | { error: string } {
+    const bots = this.host.bots;
+    if (!bots) return { error: 'There are no bots on this Mac. Leave "bot" out.' };
+    const asker = bots.of(callerSessionId);
+    if (!asker) return { error: 'Only a bot can give work to another bot. Leave "bot" out, or tell the user which bot could do this.' };
+    const target = bots.find(ref);
+    if (!target) {
+      const names = bots.names().filter((name) => name !== asker.name);
+      return { error: `There is no bot "${ref.trim()}". ${names.length ? `The other bots: ${names.join(', ')}.` : 'There are no other bots.'}` };
+    }
+    if (target.id === asker.id) return { error: 'That is you. Do it yourself, or leave "bot" out to start a session of your own.' };
+    if (!this.host.getSession(target.sessionId)) return { error: `${target.name}'s conversation is gone, so it cannot take work.` };
+    const own = this.store.findByChild(callerSessionId);
+    if (own?.bot_id) return { error: 'This task was itself asked of you by another bot: answer it, and say in your reply what else is needed, rather than passing it on.' };
+    const asks = this.store.childrenOf(callerSessionId).filter((child) => child.bot_id).length;
+    if (asks >= SUB_SESSION_LIMITS.botAsks) return { error: `At most ${SUB_SESSION_LIMITS.botAsks} tasks for other bots from one conversation. Say in your reply what else you would ask, and of whom.` };
+    return { asker, target };
+  }
+
+  /** Whether a session still waits to hear from sessions it started: its last word has not been said. */
+  awaitsResults(sessionId: string): boolean {
+    const children = this.store.childrenOf(sessionId).filter((child) => child.kind === 'session');
+    if (!children.length) return false;
+    return (
+      this.delivering.has(sessionId) ||
+      children.some((child) => this.host.isBusy(child.child_session_id!)) ||
+      this.store.undeliveredReports(sessionId).length > 0
+    );
   }
 
   /**
@@ -572,9 +643,11 @@ export class FollowUpService {
     worktree: { branch: string; baseRef: string } | null,
   ): Promise<Pick<SessionStartPayload, 'prompt' | 'effectivePrompt' | 'workflowPrompt'>> {
     const parent = this.host.getSession(row.parent_session_id);
+    const bots = row.bot_id ? this.host.bots : undefined;
     return {
       prompt: row.plan,
       effectivePrompt: buildSubSessionBrief({
+        askedByBot: bots ? (bots.of(row.parent_session_id)?.name ?? 'Another bot') : null,
         title: row.title,
         prompt: row.plan,
         parentSessionId: row.parent_session_id,
@@ -582,14 +655,21 @@ export class FollowUpService {
         worktree,
         projectFolder: row.place === 'project' ? row.project_cwd : null,
         repoRoot: worktree ? row.repo_root : null,
-      }),
+      }) + (bots && row.bot_id ? bots.taskContext(row.bot_id) : ''),
       workflowPrompt: 'sub-session',
     };
   }
 
   private async launch(row: FollowUpRow, fields: Partial<SessionStartPayload> & Pick<SessionStartPayload, 'prompt'>): Promise<void> {
+    // A task another bot does takes that bot's agent, model and permission settings, not the asker's.
+    const bots = row.bot_id ? this.host.bots : undefined;
+    const target = bots && row.bot_id ? bots.find(row.bot_id) : null;
+    if (row.bot_id && !target) {
+      this.store.transition(row.id, ['starting'], 'start_failed', { patch: { last_error: 'The bot this was asked of is gone.' } });
+      return;
+    }
     const payload: SessionStartPayload = {
-      ...this.host.inheritedOptions(row.parent_session_id),
+      ...this.host.inheritedOptions(target ? target.sessionId : row.parent_session_id),
       title: row.title,
       skipTitleGeneration: true,
       background: true,
@@ -600,6 +680,13 @@ export class FollowUpService {
       // Registered before the runner starts, so the session never sees the proposal tool.
       this.children.add(created);
       this.store.bindChild(row.id, created);
+      if (bots && target) {
+        try {
+          bots.assign(target.id, created, bots.of(row.parent_session_id)?.id ?? '');
+        } catch (error) {
+          console.error('[follow-up] a task could not be listed under its bot:', error);
+        }
+      }
     });
     if (sessionId) this.store.transition(row.id, ['starting'], 'started', { patch: { last_error: null } });
     else {
@@ -683,6 +770,7 @@ export class FollowUpService {
       status: row.status as FollowUpStatus,
       childSessionId: row.child_session_id,
       place: (row.place ?? 'worktree') as FollowUpPlace,
+      botId: row.bot_id ?? null,
       worktreeBranch: row.worktree_branch,
       baseRef: row.base_ref,
       lastError: row.last_error,

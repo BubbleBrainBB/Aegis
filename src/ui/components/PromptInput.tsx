@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { isHumanDrivenOnlyProvider } from '../../shared/human-driven-providers';
 import { getSessionReferenceCapabilityError, supportsSessionReferences } from '../../shared/session-links';
 import { useAppStore } from '../store/useAppStore';
+import { useBotStore } from '../store/useBotStore';
 import {
   claimQueueFlushOwner,
   releaseQueueFlushOwner,
@@ -212,6 +213,8 @@ export function PromptInput({
   const submitInjectedPromptRef = useRef<(text: string, extras?: InjectedPromptExtras) => void>(() => {});
   const isComposingRef = useRef(false);
   const targetSessionId = sessionId ?? activeSessionId;
+  // A bot is the agent it was made on for good: its composer offers that agent's models only.
+  const isBotConversation = useBotStore((state) => Boolean(targetSessionId) && state.bots.some((bot) => bot.sessionId === targetSessionId));
   const imageStudio = useImageStudioStore(state => targetSessionId ? state.sessions[targetSessionId] || EMPTY_IMAGE_STUDIO : EMPTY_IMAGE_STUDIO);
   // What is selected on this chat's open design canvas; the next message is about it.
   const designSelection = useDesignStore(state => targetSessionId ? state.selections[targetSessionId] : undefined);
@@ -2140,6 +2143,7 @@ export function PromptInput({
                 modelValue={selectedModel}
                 modelValueByProvider={agentSelection.modelValueByProvider}
                 allAgentModelOptions={agentSelection.allAgentModelOptions}
+                onlyAgent={isBotConversation ? runtimeProvider : undefined}
                 disabled={isBusy}
                 onAgentChange={handleAgentChange}
                 onModelChange={handleModelChange}

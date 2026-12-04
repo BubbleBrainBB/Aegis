@@ -1,12 +1,16 @@
 // A session the agent started because the user asked (start_session): one
 // row in the turn that started it, the task and a status mark; the row opens
-// it. Its result comes back to this conversation on its own.
+// it. Its result comes back to this conversation on its own. When a bot asked
+// another bot for it, the row is one line that names that bot and says
+// whether it has answered.
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import type { FollowUpProposalView } from '../../../shared/follow-up';
 import { turnReportNeedsUser, type TurnReport } from '../../../shared/turn-report';
 import { useAppStore } from '../../store/useAppStore';
+import { useBotStore } from '../../store/useBotStore';
+import { BotAvatar } from '../bots/BotAvatar';
 import { findProposalForToolUse, useFollowUpStore } from '../../store/useFollowUpStore';
 import { cn } from '../../utils/cn';
 import { AlertTriangle, ChevronRight, LoaderCircle } from '../icons';
@@ -59,7 +63,41 @@ export function SubSessionCard({
       </div>
     );
   }
-  return <SessionRow proposal={proposal} />;
+  return proposal.botId ? <BotAskRow proposal={proposal} /> : <SessionRow proposal={proposal} />;
+}
+
+/**
+ * One bot asked another: who was asked, what, and whether the answer is in.
+ * The line opens the task the other bot does it in.
+ */
+function BotAskRow({ proposal }: { proposal: FollowUpProposalView }) {
+  const bot = useBotStore((state) => state.bots.find((entry) => entry.id === proposal.botId) ?? null);
+  const child = useAppStore((state) => (proposal.childSessionId ? state.sessions[proposal.childSessionId] : undefined));
+  const state = sessionState(proposal, child);
+  const label = state.label === 'Done' ? 'Answered' : state.label === 'Running' ? 'Working' : state.label;
+  const failed = state.tone === 'danger';
+  const open = () => {
+    if (proposal.childSessionId) useAppStore.getState().setActiveSession(proposal.childSessionId);
+  };
+  return (
+    <button
+      type="button"
+      className="my-1 flex min-h-[30px] w-full max-w-[736px] items-center gap-2 rounded-md text-left text-[13px] disabled:cursor-default"
+      onClick={open}
+      disabled={!proposal.childSessionId}
+      title={proposal.lastError ?? `${bot?.name ?? 'Another bot'} · ${label}`}
+      aria-label={`Asked ${bot?.name ?? 'another bot'}: ${proposal.title} · ${label}`}
+      data-bot-ask={proposal.id}
+    >
+      <span className="flex-shrink-0 text-[var(--text-muted)]">Asked</span>
+      {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={16} /> : null}
+      <span className="flex-shrink-0 font-medium text-[var(--text-primary)]" data-bot-ask-name>{bot?.name ?? 'another bot'}</span>
+      <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">{proposal.title}</span>
+      <span className={cn('flex-shrink-0 text-[12px]', failed ? 'text-[var(--error)]' : state.tone === 'warning' ? 'font-medium text-[var(--warning)]' : 'text-[var(--text-muted)]')} data-bot-ask-state>
+        {label}
+      </span>
+    </button>
+  );
 }
 
 /** Only unfinished work gets a mark: a pulsing accent dot while it runs, amber when it needs you, red when it failed. */

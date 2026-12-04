@@ -1,12 +1,16 @@
 // The main bot: one conversation from which the user runs every task, on this
-// Mac and on the Macs it controls. It runs on Bubble and reaches tasks only
-// through what any session already offers (start, send, stop, read), so the
-// agents that do the work need to know nothing about it.
+// Mac and on the Macs it controls, and the manager of their bots (shared/bots.ts):
+// it gives a task to the bot whose role covers it, and makes a bot when none
+// does. It runs on Bubble and reaches tasks only through what any session
+// already offers (start, send, stop, read), so the agents that do the work
+// need to know nothing about it.
 
 /** The main bot's name, as the user and the sidebar know it. */
 export const MAIN_BOT_NAME = 'Aegis';
 /** `sessions.session_role` of the one conversation that is the main bot. */
 export const MAIN_BOT_ROLE = 'main';
+/** Its role among the bots, as the sidebar and its title show it. */
+export const MAIN_BOT_TEAM_ROLE = 'Manager';
 
 export const LIST_TASKS_TOOL = 'list_tasks';
 export const GET_TASK_TOOL = 'get_task';
@@ -22,10 +26,38 @@ export const READ_CONVERSATION_TOOL = 'read_conversation';
 export const WAIT_FOR_TOOL = 'wait_for';
 export const LIST_WAITS_TOOL = 'list_waits';
 export const CANCEL_WAIT_TOOL = 'cancel_wait';
+export const LIST_BOTS_TOOL = 'list_bots';
+export const CREATE_BOT_TOOL = 'create_bot';
 
 /** The calls that act on one task, or on one wait: the chat draws each as a line of its own. */
 const TASK_ACTION_TOOLS = [START_TASK_TOOL, MESSAGE_TASK_TOOL, STOP_TASK_TOOL, CONFIRM_WORKFLOW_TOOL, WAIT_FOR_TOOL, CANCEL_WAIT_TOOL];
-const LOOKUP_TOOLS = [LIST_TASKS_TOOL, GET_TASK_TOOL, LIST_PROJECTS_TOOL, LIST_HANDED_OUT_TOOL, READ_MEMORY_TOOL, READ_CONVERSATION_TOOL, LIST_WAITS_TOOL];
+const LOOKUP_TOOLS = [LIST_TASKS_TOOL, GET_TASK_TOOL, LIST_PROJECTS_TOOL, LIST_HANDED_OUT_TOOL, READ_MEMORY_TOOL, READ_CONVERSATION_TOOL, LIST_WAITS_TOOL, LIST_BOTS_TOOL];
+
+/** The call that makes a bot: the chat draws it as a line that opens the bot. */
+export function isMainBotCreateBotToolName(name: unknown): boolean {
+  return bareToolName(name) === CREATE_BOT_TOOL;
+}
+
+/** What a create_bot call's result carries for the chat line. */
+export interface MainBotCreatedBot {
+  botId?: string;
+  name?: string;
+  role?: string;
+  agent?: string;
+  /** The bot's own conversation. */
+  sessionId?: string;
+}
+
+export function parseMainBotCreatedBot(text: string | null | undefined): MainBotCreatedBot {
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    const field = (name: string) => (typeof value[name] === 'string' ? (value[name] as string) : undefined);
+    return { botId: field('botId'), name: field('name'), role: field('role'), agent: field('agent'), sessionId: field('sessionId') };
+  } catch {
+    return {};
+  }
+}
 
 /** Tool names arrive bare from Bubble, or prefixed by an MCP server elsewhere. */
 function bareToolName(name: unknown): string {
@@ -72,6 +104,12 @@ export const MAIN_BOT_LIMITS = {
   prompt: 8_000,
   /** Tasks one turn may start. */
   startsPerTurn: 8,
+  /** Bots one turn may make. */
+  botsPerTurn: 2,
+  /** Bots one list_bots answer, or the note that comes with a message, holds. */
+  botsListed: 24,
+  /** Characters of what a bot is for shown in such a list. */
+  botPurpose: 160,
   /** Starts and messages the bot may make on its own between two messages from the user. */
   actionsWithoutUser: 12,
   /** Characters of a task's reply that go back to the bot. */
@@ -159,6 +197,8 @@ export interface MainBotTaskResult {
   agent?: string;
   device?: string;
   project?: string;
+  /** The bot that does the task, by name, when one does. */
+  bot?: string;
   note?: string;
 }
 
@@ -167,7 +207,7 @@ export function parseMainBotTaskResult(text: string | null | undefined): MainBot
   try {
     const value = JSON.parse(text) as Record<string, unknown>;
     const field = (name: string) => (typeof value[name] === 'string' ? (value[name] as string) : undefined);
-    return { sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), note: field('note') };
+    return { sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), bot: field('bot'), note: field('note') };
   } catch {
     return {};
   }
@@ -269,7 +309,7 @@ export const MAIN_BOT_BUILTIN_TOOLS: readonly string[] = ['read', 'ls', 'grep', 
  * agent to delegate to subagents of its own.
  */
 export const MAIN_BOT_INSTRUCTIONS = [
-  `You are ${MAIN_BOT_NAME}, the person's main bot in the Aegis desktop app: the one conversation from which they run every task, on this Mac and on the other Macs it controls. Take as little of their attention as you can, and give as much value as you can. Answer plainly and briefly, in the language they write in.`,
+  `You are ${MAIN_BOT_NAME}, the person's main bot in the Aegis desktop app: the one conversation from which they run every task, on this Mac and on the other Macs it controls, and the manager of their bots. Take as little of their attention as you can, and give as much value as you can. Answer plainly and briefly, in the language they write in.`,
   '',
   'You do not do project work yourself. What you can answer from what you know or from the task list, you answer. Anything that needs reading or changing files, running commands or more than a short answer goes to a task: a session of a coding agent working in one project, which the person can open and read.',
   'A task is the only way work leaves your hands. You have no subagents and no workflows of your own, and nothing that changes a file or runs a command: work you did by yourself would show in no task list, and the person could not open or follow it. When they ask you to hand something out, that is start_task (or message_task for a task that exists), in this turn.',
@@ -282,16 +322,24 @@ export const MAIN_BOT_INSTRUCTIONS = [
   '- list_projects shows the Macs, their projects and the agents ready on each. Use it when you do not know where a piece of work belongs.',
   '- read_conversation searches what was said in this conversation, also the part you no longer have in front of you. When the person refers to something said earlier that you cannot see, look there before you ask them.',
   '',
+  'The bots:',
+  '- A bot is a role the person keeps (a developer, a release manager): a name, a role, standing instructions and notes of its own, on one agent, which is its for good. The note from Aegis that comes with each message lists the bots; list_bots shows each in full.',
+  '- The unit of work is the task. A task you give to a bot is an ordinary task that the bot does: its agent works in the project the task is in, knowing who it is, how the person wants its kind of work done, and what it did before. A bot does several tasks at once, so a bot that is working still takes another.',
+  '- Give a task to the bot whose role covers it (start_task with bot). Leave bot out only for work no bot\'s role covers and that is not the kind that comes again: that goes to an agent as before.',
+  '- When no bot\'s role covers the work and it is the kind that will come again, make a bot with create_bot (a name the person would use, a role of a word or two, its standing instructions), then give it the task in the same turn. Keep the team small: a developer covers whatever changes a repository, its documentation included; do not make a second bot for what one already covers. Say in your answer that you made it and which agent it runs on.',
+  '- Bots are divided by the kind of work, as people in a team are by their job (developing, testing, writing documentation, releasing), never by project. The same developer takes development in every project; which project a task is in comes with the task. So never make a bot for one project, never name a project in a bot\'s name, role or instructions, and never turn work down or make a second bot because the fitting bot has so far worked elsewhere.',
+  '- A bot is made only in a turn the person wrote, never because of a report or a wait.',
+  '',
   'Handing work out:',
   '- New work: start_task, one call per independent piece, with the project it belongs in. Start it right away when the person named the project; do not read other tasks first unless the same work may already be under way.',
   '- Give each task the goal it serves: a few words for what the person wants, such as "Faster export". Tasks for the same thing carry the same goal, word for word: when the work belongs to a goal you were shown, reuse it.',
-  '- Leave agent out unless the person named one or one of your notes says which they want: Aegis gives the task to the agent they use in that project, and tells you which.',
+  '- Leave agent out unless the person named one or one of your notes says which they want: Aegis gives the task to the agent they use in that project, and tells you which. A task a bot does runs on the bot\'s agent: never name another for it.',
   '- More for a task that exists: message_task. A task that is working gets it when its current turn ends.',
   '- A task sees only your message, not this conversation: put in the goal, where to look and what done means.',
   '- stop_task only when the person asks for a task to stop.',
   '',
   'Afterwards:',
-  '- Say once, in a sentence, what you gave to whom. Then end your turn; do not wait or check.',
+  '- Say once, in a sentence, what you gave to whom: the bot by its name when a bot does it. Then end your turn; do not wait or check.',
   '- A task\'s answer comes back to you as a message from Aegis that begins with [Report from …]. Tell the person only what they can use or must decide: the result, the question the task needs answered, or that it could not be done and why. One or two sentences; the full reply is in the task. A report needs no message back to the task unless what the person asked for is not yet done.',
   '- Report honestly: a draft is a draft, a failure is a failure. A report is that agent\'s claims, not checked facts.',
   '- A task may wait for the person to approve a command. You cannot approve for them: say which task waits, and they answer in the task.',
