@@ -7,13 +7,13 @@ import { createServer } from 'vite';
 // Bots, rendered with the real components against fixtures: a bot has a row
 // of its own above Active, with its face and its role, and the work sessions
 // it started that are still going hang under it; neither is listed in Active.
-// Its card shows who it is and what it is for, the agent it runs on, its
-// routines with how each stands, and its notes. What a routine found comes into its conversation as one line. A
+// Its card shows who it is, what it is for and its notes; what it runs on a
+// schedule is on the Automations page, not here. A
 // bot is made from nothing with the + beside Bots (a name, a role, what it is
-// for, a look and the agent it runs on), or a conversation is made one, and a
-// routine is added from a dialog that asks when and what. The main bot is the
+// for, a look and the agent it runs on), or a conversation is made one. The main bot is the
 // first of the bots, as their manager; a task it gave a bot hangs under that
-// bot and says in its title whose it is. What
+// bot and says in its title whose it is, and so does a task an automation
+// started, which names the automation as who gave it. What
 // one bot asked another is one line in the asker's conversation, and a task
 // of the bot that was asked.
 // QA_CAPTURE=<dir> saves screenshots.
@@ -33,7 +33,7 @@ import {SubSessionCard} from '/src/ui/components/follow-up/SubSessionCard.tsx';
 import {MainBotTaskLine} from '/src/ui/components/main-bot/MainBotTaskLine.tsx';
 import {BotDialogHost, openMakeBotDialog, openEditBotDialog} from '/src/ui/components/bots/BotDialog.tsx';
 import {ConfirmDialogHost} from '/src/ui/components/ui/confirm-dialog.tsx';
-import {RoutineDialogHost} from '/src/ui/components/bots/RoutineDialog.tsx';
+import {BotTaskGiverLine} from '/src/ui/components/bots/BotTaskGiverLine.tsx';
 import {SessionTitleActions} from '/src/ui/components/SessionTitleActions.tsx';
 import {MessageCard} from '/src/ui/components/MessageCard.tsx';
 import {useAppStore} from '/src/ui/store/useAppStore.ts';
@@ -54,13 +54,12 @@ const rows=[
  ['ask1','Last green commit',{status:'running',number:132},1],
  ['task1','Permission card copy',{status:'running'},4],
  ['plain','Release v0.0.99',{status:'completed',runtimeNotice:'completed',provider:'codex'},9],
- ['run1','Release · Morning check',{status:'completed',hiddenFromThreads:true,provider:'codex'},60],
+ ['auto1','Morning check',{status:'completed',provider:'codex',number:457,isChat:true,cwd:'/Users/me/Documents/Aegis/Bots/release',projectCwd:null},60],
 ];
 useAppStore.setState({sessions:Object.fromEntries(rows.map(([id,title,extra,age])=>[id,{...base,id,isDraft:false,title,cwd:'/projects/coworker',projectCwd:'/projects/coworker',provider:'claude',messages:[],permissionRequests:[],envMode:'local',updatedAt:now-age*min,createdAt:now-age*min,...extra}]))});
 const child=(id,parent,childId,title)=>({id,kind:'session',status:'started',place:'worktree',parentSessionId:parent,childSessionId:childId,title,reason:'',plan:'x',acceptanceCriteria:'',projectCwd:'/projects/coworker',provider:'codex',model:null,permissionMode:null,worktreeBranch:'aegis/x',baseRef:'main',toolUseId:null,detachedAt:null,botId:null,revision:1,createdAt:now,updatedAt:now,reports:[],lastError:null});
 useFollowUpStore.setState({loaded:true,proposals:{f1:child('f1','release','work1','Fix the stream-perf check'),f2:child('f2','release','work2','Bump to 0.1.0'),f3:{...child('f3','release','ask1','Last green commit'),provider:'claude',botId:'b2',toolUseId:'toolu_ask'}}});
 window.qa={app:useAppStore,bots:useBotStore,openMake:()=>openMakeBotDialog({id:'plain',title:'Release v0.0.99'},'Codex'),openEdit:()=>openEditBotDialog(useBotStore.getState().bots[0])};
-const label={type:'user_prompt',prompt:'Routine: Morning check',workflowPrompt:'follow-up',createdAt:new Date(2026,11,2,9,0).getTime()};
 function Card(){const bot=useBotStore(s=>s.bots[0]);const session=useAppStore(s=>s.sessions.release);return bot?<EnvironmentBotSection bot={bot} session={session} open onNavigate={()=>{}}/>:null}
 function Harness(){
  const release=useAppStore(s=>s.sessions.release);
@@ -74,14 +73,14 @@ function Harness(){
  <main style={{flex:1,padding:'20px 28px',overflow:'auto'}}>
   <div data-qa="title" style={{display:'flex',height:40,alignItems:'center'}}><SessionTitleActions session={release} showMenu={false} tasksCrumb/></div>
   <div data-qa="task-title" style={{display:'flex',height:40,alignItems:'center'}}><SessionTitleActions session={given} showMenu={false} tasksCrumb/></div>
-  <div data-qa="line" style={{maxWidth:560}}><MessageCard message={label} sessionId="release"/></div>
+  <div data-qa="givers" style={{maxWidth:560}}><BotTaskGiverLine sessionId="auto1"/><BotTaskGiverLine sessionId="given1"/><BotTaskGiverLine sessionId="ask1"/><BotTaskGiverLine sessionId="task1"/></div>
   <div data-qa="created" style={{maxWidth:560}}><MessageCard message={{type:'user_prompt',prompt:'Bot created',workflowPrompt:'event',createdAt:now}} sessionId="release"/></div>
   <div data-qa="sent" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'#131',message:'One more pass, please.'}} resultText={JSON.stringify({sessionId:'given1',title:'Draft the 0.1.0 notes'})} failed={false} pending={false}/></div>
   <div data-qa="ask" style={{maxWidth:560}}><SubSessionCard toolUseId="toolu_ask" input={{title:'Last green commit',bot:'PR watch'}} resultText={JSON.stringify({proposalId:'f3'})} failed={false}/></div>
-  <div data-qa="task-card" className="overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)]" style={{width:300,marginTop:12,padding:'10px 0'}}><EnvironmentBotTaskSection sessionId="given1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="ask1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="task1" onNavigate={()=>{}}/></div>
+  <div data-qa="task-card" className="overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)]" style={{width:300,marginTop:12,padding:'10px 0'}}><EnvironmentBotTaskSection sessionId="given1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="ask1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="auto1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="task1" onNavigate={()=>{}}/></div>
  </main>
  <div data-qa="card" className="overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)]" style={{width:300,margin:12,alignSelf:'flex-start',padding:'10px 0'}}><Card/></div>
- <BotDialogHost/><RoutineDialogHost/><ConfirmDialogHost/><Toaster/>
+ <BotDialogHost/><ConfirmDialogHost/><Toaster/>
  </div></Tooltip.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
@@ -102,26 +101,17 @@ app.whenReady().then(async()=>{
  const at=Date.now();
  const bot=(id,sessionId,name,role,instructions,avatarShape,avatarColor)=>({id,sessionId,name,role,instructions,avatarShape,avatarColor,folder:'/Users/me/Documents/Aegis/Bots/'+name.toLowerCase().replace(/ /g,'-'),createdAt:at,updatedAt:at});
  const bots=[bot('b1','release','Release','Releases','Aegis releases: bump, CI, tag and notes.\\nAsk before tagging.','circle','orange'),bot('b2','watch','PR watch','Pull requests','Open pull requests.','squircle','blue'),bot('b3','docs','Docs','','','blob','green')];
- const routine=(id,name,extra)=>({id,botId:'b1',name,prompt:'Look at open pull requests and CI on master.',schedule:{kind:'daily',time:'09:00'},access:'read',enabled:true,pausedReason:null,nextRunAt:at+3600000,lastRunAt:null,lastOutcome:null,lastError:null,lastRunSessionId:null,running:false,createdAt:at,updatedAt:at,...extra});
- const routines=[
-  routine('r1','Morning check',{lastRunAt:at-2*3600000,lastOutcome:'reported',lastRunSessionId:'run1'}),
-  routine('r2','Release watch',{schedule:{kind:'interval',minutes:120},lastRunAt:at-30*60000,lastOutcome:'nothing'}),
-  routine('r3','Docs links',{schedule:{kind:'weekly',day:1,time:'18:30'},lastRunAt:at-86400000,lastOutcome:'failed',lastError:'GitHub CLI is signed out.'}),
-  routine('r4','Old check',{enabled:false,nextRunAt:null,pausedReason:'Paused after 3 runs in a row could not be done.'}),
- ];
  ipcMain.handle('bots-list',()=>bots);
  // Tasks the main bot gave Release: one still going, one long done.
  // And what Release asked PR watch, which is PR watch's task.
- ipcMain.handle('bots-tasks',()=>[{sessionId:'ask1',botId:'b2',givenBy:'bot',askedByBotId:'b1',createdAt:at-60000},{sessionId:'given1',botId:'b1',givenBy:'aegis',createdAt:at-5*60000},{sessionId:'given2',botId:'b1',givenBy:'aegis',createdAt:at-300*60000}]);
+ ipcMain.handle('bots-tasks',()=>[{sessionId:'ask1',botId:'b2',givenBy:'bot',askedByBotId:'b1',createdAt:at-60000},{sessionId:'given1',botId:'b1',givenBy:'aegis',createdAt:at-5*60000},{sessionId:'given2',botId:'b1',givenBy:'aegis',createdAt:at-300*60000},{sessionId:'auto1',botId:'b1',givenBy:'automation',automationName:'Morning check',createdAt:at-60*60000}]);
  ipcMain.handle('main-bot-open',()=>{throw new Error('not in this harness')});
- ipcMain.handle('bot-routines',(_e,id)=>id==='b1'?routines:[]);
  ipcMain.handle('bot-notes',(_e,id)=>id==='b1'?[{name:'release',description:'How a release goes, what needs your yes',updatedAt:at-60000},{name:'person',description:'Short answers, ask before tagging',updatedAt:at-4*86400000}]:[]);
- const made=[];const saved=[];const updated=[];const created=[];const freshened=[];
+ const made=[];const updated=[];const created=[];const freshened=[];
  ipcMain.handle('bot-create',(_e,draft)=>{created.push(draft);if(draft.name==='Release')return {ok:false,error:'There is already a bot called "Release".'};const b=bot('b5','task1',draft.name,draft.role,draft.instructions,draft.avatarShape,draft.avatarColor);bots.push(b);return {ok:true,bot:b,started:true}});
  ipcMain.handle('bot-fresh-context',(_e,id)=>{freshened.push(id);return {ok:true}});
  ipcMain.handle('bot-make',(_e,sessionId,draft)=>{made.push([sessionId,draft]);if(draft.name==='Release')return {ok:false,error:'There is already a bot called "Release".'};const b=bot('b4',sessionId,draft.name,draft.role,draft.instructions,draft.avatarShape,draft.avatarColor);bots.push(b);return {ok:true,bot:b}});
  ipcMain.handle('bot-update',(_e,id,draft)=>{updated.push([id,draft]);Object.assign(bots[0],draft);return {ok:true,bot:bots[0]}});
- ipcMain.handle('bot-routine-save',(_e,botId,draft,routineId)=>{saved.push([botId,draft,routineId]);const r=routine('r9',draft.name,{schedule:draft.schedule,prompt:draft.prompt});routines.push(r);return {ok:true,routine:r}});
  const win=new BrowserWindow({width:1180,height:780,show:true,webPreferences:{backgroundThrottling:false,preload:path.join(root,'dist-electron/electron/preload.cjs')}});
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
  const js=code=>win.webContents.executeJavaScript(code,true);
@@ -129,7 +119,7 @@ app.whenReady().then(async()=>{
  const type=(selector,text)=>js('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');const proto=el.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:el.tagName==="SELECT"?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,"value").set.call(el,'+JSON.stringify(text)+');el.dispatchEvent(new Event(el.tagName==="SELECT"?"change":"input",{bubbles:true}))})()');
  try{
   await win.loadURL(process.env.QA_URL);
-  await js('new Promise(r=>{const t=()=>document.querySelector("[data-sidebar-bots] [data-bot-row]")&&document.querySelector("[data-bot-routine]")?r():setTimeout(t,50);t()})');await delay(400);
+  await js('new Promise(r=>{const t=()=>document.querySelector("[data-sidebar-bots] [data-bot-row]")&&document.querySelector("[data-bot-notes] button")?r():setTimeout(t,50);t()})');await delay(400);
   await screenshot('bots');
 
   // Bots: one row each, in the order they were made, with the face each was given.
@@ -162,14 +152,22 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-card]")].map(e=>[e.dataset.botTaskCard,e.querySelector("[data-bot-task-done-by]").textContent,e.querySelector("[data-bot-task-given-by]").textContent])'),[
    ['b1','Done byReleaseReleases','Given byAegis'],
    ['b2','Done byPR watchPull requests','Given byRelease'],
+   ['b1','Done byReleaseReleases','Given byMorning check'],
+  ]);
+  // A task an automation started names the automation, with a clock where a face would be.
+  assert.equal(await js('!!document.querySelector("[data-bot-task-card=b1] ~ [data-bot-task-card=b1] [data-bot-task-given-by] svg")'),true);
+  assert.equal(await js('!!document.querySelector("[data-bot-task-card=b1] ~ [data-bot-task-card=b1] [data-bot-task-given-by] [data-bot-avatar]")'),false);
+  // Above the first message of a task a bot was handed: who gave it. One a bot asked for, or anybody's task, has no such line.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=givers] [data-bot-task-giver-line]")].map(e=>[e.dataset.botTaskGiverLine,e.textContent,!!e.querySelector("[data-bot-avatar]")])'),[
+   ['automation','Morning checkgave Release this task',false],
+   ['aegis','Aegisgave Release this task',true],
   ]);
   // The main bot is the first of the bots, as their manager.
   assert.equal(await js('document.querySelector("[data-sidebar-bots] [data-main-bot-row]").textContent'),'AegisManager');
   assert.equal(await js('(()=>{const rows=[...document.querySelectorAll("[data-sidebar-bots] [data-main-bot-row],[data-sidebar-bots] [data-bot-row]")];return rows[0].hasAttribute("data-main-bot-row")})()'),true);
   assert.equal(await js('document.querySelector("[data-main-bot-row] [data-bot-avatar]").dataset.botAvatar'),'circle:black');
-  // Neither a bot nor its work is a task in Active; other tasks are, and a run of a routine is listed nowhere.
+  // Neither a bot nor its work is a task in Active; other tasks are.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)'),['task1','plain']);
-  assert.equal(await js('!!document.querySelector("[data-session-id=run1]")'),false);
   // An eye is drawn, twice, in white.
   assert.deepEqual(await js('(()=>{const eyes=[...document.querySelector("[data-bot-row=b1] [data-bot-avatar]").children];return [eyes.length,getComputedStyle(eyes[0]).backgroundColor]})()'),[2,'rgb(255, 255, 255)']);
 
@@ -183,19 +181,15 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-qa=task-title] [data-task-bot]").dataset.taskBot'),'b1');
   assert.equal(await js('!!document.querySelector("[data-qa=title] [data-task-bot]")'),false);
 
-  // Its card: who it is and what it is for, the agent it runs on, each routine with when it runs and how it stands, its notes.
+  // Its card: who it is, what it is for, and its notes.
   assert.equal(await js('document.querySelector("[data-bot-card]").textContent'),'ReleaseReleases');
   assert.equal(await js('document.querySelector("[data-bot-duty] p").textContent'),'Aegis releases: bump, CI, tag and notes.\\nAsk before tagging.');
   // The agent it runs on is not repeated here: the composer names it.
   assert.equal(await js('!!document.querySelector("[data-bot-runs-on]")'),false);
   assert.doesNotMatch(await js('document.querySelector("[data-qa=card]").textContent'),/Runs on/);
-  const standing=await js('[...document.querySelectorAll("[data-bot-routine]")].map(e=>[e.querySelector(".truncate").textContent,e.querySelector(".tabular-nums").textContent,e.querySelector("[data-bot-routine-standing]").textContent,e.querySelector("[data-bot-routine-standing]").className.includes("warning")])');
-  assert.deepEqual(standing,[
-   ['Morning check','Daily 9:00 AM','Read only · found something 2h ago',false],
-   ['Release watch','Every 2 hours','Read only · nothing new 30m ago',false],
-   ['Docs links','Mondays 6:30 PM','Could not run: GitHub CLI is signed out.',true],
-   ['Old check','Daily 9:00 AM','Paused after 3 runs in a row could not be done.',true],
-  ]);
+  // What it runs on a schedule is not here: that is the Automations page.
+  assert.equal(await js('!!document.querySelector("[data-bot-routines]")'),false);
+  assert.doesNotMatch(await js('document.querySelector("[data-qa=card]").textContent'),/Routine/i);
   assert.match(await js('document.querySelector("[data-bot-notes]").textContent'),/^Notes· 2release.*How a release goes, what needs your yesperson/);
   // Its tasks are not listed here a second time: the sidebar hangs them under the bot.
   assert.equal(await js('!!document.querySelector("[data-qa=card] [data-bot-tasks]")'),false);
@@ -208,11 +202,6 @@ app.whenReady().then(async()=>{
   // What a new bot was told to make it greet draws nothing: its greeting opens the conversation.
   assert.equal(await js('document.querySelector("[data-qa=created]").childElementCount'),0);
   assert.equal(await js('document.querySelector("[data-qa=created]").textContent'),'');
-  // What a routine found: one line in the conversation, which opens that run.
-  assert.match(await js('document.querySelector("[data-bot-routine-line]").textContent'),/^Ran Morning check9:00 AM · read only$/);
-  await js('document.querySelector("[data-bot-routine-line] button").click()');await delay(150);
-  assert.equal(await js('window.qa.app.getState().activeSessionId'),'run1','the line opens the run');
-
   // Make this a bot: the face follows the name until one is picked; a name that is taken says so and the dialog stays.
   await js('window.qa.openMake()');await delay(200);
   assert.equal(await js('document.querySelector("[data-bot-dialog=make] h2").textContent'),'Make this a bot');
@@ -246,7 +235,10 @@ app.whenReady().then(async()=>{
   await js('document.querySelector("[data-new-bot]").click()');await delay(200);
   assert.equal(await js('document.querySelector("[data-bot-dialog=create] h2").textContent'),'New bot');
   assert.equal(await js('!!document.querySelector("[data-bot-facts]")'),false);
-  assert.match(await js('document.querySelector("[data-bot-agent]").textContent'),/^Runs onClaude Code.*for good/);
+  // Labels only: no sentence beside a field explains it.
+  assert.equal(await js('document.querySelector("[data-bot-agent]").textContent'),'Runs onClaude Code');
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-dialog] label > span")].map(e=>e.textContent)'),['Name','Role','What is it for?']);
+  assert.equal(await js('document.querySelector("[data-bot-dialog] h2").parentElement.childElementCount'),1,'no description under the title');
   assert.equal(await js('document.querySelector("[data-bot-dialog] button[type=submit]").disabled'),true,'no name yet');
   await type('[data-bot-dialog] input','Release');
   await js('document.querySelector("[data-bot-dialog] button[type=submit]").click()');await delay(250);
@@ -266,22 +258,9 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>e.dataset.sessionId)'),['release','watch','docs','plain','task1']);
   assert.equal(await js('document.querySelector("[data-bot-row=b5] [data-bot-role]").textContent'),'Developer');
 
-  // Add routine: a name, when, and what to do; it says it only reads.
-  await js('document.querySelector("[data-bot-add-routine]").click()');await delay(200);
-  assert.equal(await js('document.querySelector("[data-routine-dialog] h2").textContent'),'New routine for Release');
-  assert.match(await js('document.querySelector("[data-routine-access]").textContent'),/^Runs read-only, in a session of its own/);
-  assert.equal(await js('document.querySelector("[data-routine-dialog] button[type=submit]").disabled'),true);
-  await type('[data-routine-dialog] input:not([type=time])','Evening check');
-  await type('[data-routine-dialog] textarea','Look at CI on master.');
-  await type('[data-routine-dialog] select[aria-label="How often"]','weekly');await delay(100);
-  await type('[data-routine-dialog] select[aria-label=Day]','5');
-  await type('[data-routine-dialog] input[type=time]','18:30');await delay(100);
-  await screenshot('routine-dialog');
-  await js('document.querySelector("[data-routine-dialog] button[type=submit]").click()');await delay(400);
-  assert.deepEqual(saved[0].slice(0,2),['b1',{name:'Evening check',prompt:'Look at CI on master.',schedule:{kind:'weekly',day:5,time:'18:30'}}]);
-  assert.equal(saved[0][2]??null,null,'a new routine, not an edit');
-  assert.equal(await js('!!document.querySelector("[data-routine-dialog]")'),false);
-  assert.equal(await js('document.querySelectorAll("[data-bot-routine]").length'),5);
+  // The automation that gave a task opens the Automations page.
+  await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-given-by]")].find(e=>e.textContent==="Given byMorning check").click()');await delay(150);
+  assert.equal(await js('window.qa.app.getState().activeWorkspace'),'automations');
   await screenshot('after');
 
   assert.deepEqual(errors.filter(e=>!/No handler registered|Unable to load preload|ENOENT/.test(e)),[]);

@@ -52,7 +52,6 @@ export function BotDialogHost() {
 const close = () => useRequest.setState({ request: null });
 const INPUT = 'w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 const LABEL = 'text-[12px] font-medium text-[var(--text-secondary)]';
-const HINT = 'text-[12px] leading-4 text-[var(--text-muted)]';
 
 function BotDialog({ request }: { request: Request }) {
   const editing = request.kind === 'edit' ? request.bot : null;
@@ -115,11 +114,9 @@ function BotDialog({ request }: { request: Request }) {
           <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
             <div className="flex flex-col gap-1.5">
               <Dialog.Title className="text-[17px] font-semibold text-[var(--text-primary)]">{editing ? 'Edit bot' : request.kind === 'create' ? 'New bot' : 'Make this a bot'}</Dialog.Title>
-              {editing ? null : (
+              {request.kind !== 'make' ? null : (
                 <Dialog.Description className="text-[13px] leading-5 text-[var(--text-secondary)]">
-                  {request.kind === 'create'
-                    ? 'A bot is a job on your team, like a developer, a tester or a writer. It does that kind of work in all your projects.'
-                    : 'This conversation stays as it is and moves to Bots in the sidebar. You can undo this later.'}
+                  This conversation stays as it is and moves to Bots in the sidebar. You can undo this later.
                 </Dialog.Description>
               )}
             </div>
@@ -174,7 +171,7 @@ function BotDialog({ request }: { request: Request }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="flex items-baseline gap-2"><span className={LABEL}>Role</span><span className={HINT}>Its job in a word or two, shown beside its name</span></span>
+              <span className={LABEL}>Role</span>
               <input
                 value={role}
                 maxLength={BOT_LIMITS.role}
@@ -186,7 +183,7 @@ function BotDialog({ request }: { request: Request }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="flex items-baseline gap-2"><span className={LABEL}>What is it for?</span><span className={HINT}>Its standing instructions, in your words</span></span>
+              <span className={LABEL}>What is it for?</span>
               <textarea
                 value={instructions}
                 maxLength={BOT_LIMITS.instructions}
@@ -200,9 +197,8 @@ function BotDialog({ request }: { request: Request }) {
             {request.kind !== 'create' ? null : (
               <div className="flex flex-col gap-1.5" data-bot-agent>
                 <span className={LABEL}>Runs on</span>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center">
                   <ProviderPicker value={provider} onChange={setProvider} disabled={saving} />
-                  <span className={`${HINT} min-w-0 flex-1`}>The agent is the bot's for good. Its model can be changed later, in its conversation.</span>
                 </div>
               </div>
             )}
@@ -210,7 +206,7 @@ function BotDialog({ request }: { request: Request }) {
               <div className="flex flex-col gap-1.5 rounded-[10px] bg-[var(--sidebar-item-hover)] px-3 py-2.5 text-[12px] leading-[18px] text-[var(--text-secondary)]" data-bot-facts>
                 <div className="flex gap-2"><Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" /><span>Runs on {request.agent}, as this conversation does now, and works where it works now.</span></div>
                 <div className="flex gap-2"><Folder className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" /><span>Gets a folder of its own for its notes.</span></div>
-                <div className="flex gap-2"><Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" /><span>Its notes and routines are kept by Aegis. Your {request.agent} settings are not changed.</span></div>
+                <div className="flex gap-2"><Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" /><span>Its notes are kept by Aegis. Your {request.agent} settings are not changed.</span></div>
               </div>
             )}
             {error ? <div role="alert" className="text-[12px] leading-[18px] text-[var(--error)]">{error}</div> : null}

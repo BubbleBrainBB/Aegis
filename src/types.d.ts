@@ -174,15 +174,6 @@ declare global {
       update: (botId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
       remove: (botId: string) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
       notes: (botId: string) => Promise<import('./shared/bots').BotNoteInfo[]>;
-      routines: (botId: string) => Promise<import('./shared/bots').BotRoutineInfo[]>;
-      saveRoutine: (
-        botId: string,
-        draft: import('./shared/bots').BotRoutineDraft,
-        routineId?: string
-      ) => Promise<import('./shared/bots').BotResult<{ routine: import('./shared/bots').BotRoutineInfo }>>;
-      enableRoutine: (routineId: string, enabled: boolean) => Promise<import('./shared/bots').BotResult<{ routine: import('./shared/bots').BotRoutineInfo }>>;
-      removeRoutine: (routineId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
-      runRoutine: (routineId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
     };
     openMainBot: () => Promise<SessionInfo>;
     getMainBotSessionId: () => Promise<string | null>;

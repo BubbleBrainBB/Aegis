@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, w
 import { homedir } from 'os';
 import { join } from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { DEFAULT_WORKSPACE_CHANNEL_ID } from '../../shared/types';
+import { AUTOMATION_FAILURES_BEFORE_PAUSE, DEFAULT_WORKSPACE_CHANNEL_ID } from '../../shared/types';
 import { normalizeCodexReasoningEffort } from '../../shared/codex-reasoning';
 import { normalizeDeepseekAgentPreset } from '../../shared/deepseek-agent-preset';
 import { DEEPSEEK_COST_ACCOUNTING, estimateDeepseekUsageCost } from './deepseek-pricing';
@@ -123,6 +123,9 @@ interface AutomationRow {
   last_run_session_id: string | null;
   run_count: number | null;
   failure_count: number | null;
+  bot_id: string | null;
+  paused_reason: string | null;
+  consecutive_failures: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -338,15 +341,18 @@ function normalizeAutomationInput(input: UpsertAutomationInput): {
   prompt: string;
   schedule: AutomationSchedule;
   runtime: AutomationRuntimeConfig;
+  botId: string | null;
   enabled: boolean;
 } {
   const name = input.name?.trim();
-  const projectCwd = input.projectCwd?.trim();
+  const botId = input.botId?.trim() || null;
+  // A bot does its kind of work in every project: the prompt says where, so none is kept.
+  const projectCwd = botId ? '' : input.projectCwd?.trim() || '';
   const prompt = input.prompt?.trim();
   if (!name) {
     throw new Error('Automation name is required.');
   }
-  if (!projectCwd) {
+  if (!botId && !projectCwd) {
     throw new Error('Project folder is required.');
   }
   if (!prompt) {
@@ -359,6 +365,7 @@ function normalizeAutomationInput(input: UpsertAutomationInput): {
     prompt,
     schedule: normalizeAutomationSchedule(input.schedule),
     runtime: normalizeAutomationRuntime(input.runtime),
+    botId,
     enabled: input.enabled !== false,
   };
 }
@@ -565,6 +572,11 @@ export function initialize(): void {
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
     );
   `);
+
+  // Automations a bot runs, and ones paused after failing a few times in a row.
+  ensureColumn('automations', 'bot_id', 'TEXT');
+  ensureColumn('automations', 'paused_reason', 'TEXT');
+  ensureColumn('automations', 'consecutive_failures', 'INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn('session_organization', 'manual_status', 'TEXT');
   // Tasks closed before this column existed stay closed: only a run from now on opens one.
@@ -1670,7 +1682,9 @@ function automationRowToDefinition(row: AutomationRow): AutomationDefinition {
     prompt: row.prompt,
     schedule,
     runtime,
+    botId: row.bot_id || null,
     enabled: row.enabled === 1,
+    pausedReason: row.enabled === 1 ? null : row.paused_reason || null,
     nextRunAt: row.next_run_at ?? null,
     lastRunAt: row.last_run_at ?? null,
     lastRunStatus: row.last_run_status ?? null,
@@ -1764,12 +1778,16 @@ export function saveAutomation(input: UpsertAutomationInput): AutomationDefiniti
       last_run_session_id,
       run_count,
       failure_count,
+      bot_id,
       created_at,
       updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
+      bot_id = excluded.bot_id,
+      paused_reason = CASE WHEN excluded.enabled = 1 THEN NULL ELSE paused_reason END,
+      consecutive_failures = CASE WHEN excluded.enabled = 1 THEN 0 ELSE consecutive_failures END,
       project_cwd = excluded.project_cwd,
       prompt = excluded.prompt,
       provider = excluded.provider,
@@ -1806,6 +1824,7 @@ export function saveAutomation(input: UpsertAutomationInput): AutomationDefiniti
     existing?.lastRunSessionId ?? null,
     existing?.runCount ?? 0,
     existing?.failureCount ?? 0,
+    normalized.botId,
     existing?.createdAt ?? now,
     now
   );
@@ -1817,14 +1836,33 @@ export function deleteAutomation(automationId: string): boolean {
   return (result.changes || 0) > 0;
 }
 
+/** A bot is gone: what it ran on a schedule goes with it. Answers how many there were. */
+export function deleteAutomationsOfBot(botId: string): number {
+  return Number(getDb().prepare('DELETE FROM automations WHERE bot_id = ?').run(botId).changes || 0);
+}
+
+/**
+ * At startup: a run that was going when the app closed never finished. It is
+ * closed here, or its automation would read as running for good and never be
+ * due again; it is not counted against the automation.
+ */
+export function closeInterruptedAutomationRuns(): number {
+  return Number(
+    getDb()
+      .prepare("UPDATE automation_runs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running'")
+      .run('Aegis was closed while it ran.', Date.now()).changes || 0
+  );
+}
+
 export function setAutomationEnabled(automationId: string, enabled: boolean): AutomationDefinition | null {
   const automation = getAutomation(automationId);
   if (!automation) return null;
   const now = Date.now();
   const nextRunAt = enabled ? computeNextAutomationRunAt(automation.schedule, now - 1000) : null;
+  // Paused or enabled by the person: why Aegis paused it no longer stands, and its failures start counting again.
   getDb().prepare(`
     UPDATE automations
-    SET enabled = ?, next_run_at = ?, updated_at = ?
+    SET enabled = ?, next_run_at = ?, paused_reason = NULL, consecutive_failures = 0, updated_at = ?
     WHERE id = ?
   `).run(enabled ? 1 : 0, nextRunAt, now, automationId);
   return getAutomation(automationId);
@@ -1897,7 +1935,14 @@ export function finishAutomationRun(
 
   if (automation) {
     const isOneShot = automation.schedule.kind === 'once';
-    const nextEnabled = !isOneShot && automation.enabled;
+    const failed = normalizedStatus === 'failed';
+    const before = getDb().prepare('SELECT consecutive_failures FROM automations WHERE id = ?').get(row.automation_id) as
+      | { consecutive_failures: number | null }
+      | undefined;
+    const failuresInARow = failed ? (before?.consecutive_failures ?? 0) + 1 : 0;
+    // One that keeps failing is paused, with the reason on its row, until the person enables it again.
+    const paused = automation.enabled && !isOneShot && failuresInARow >= AUTOMATION_FAILURES_BEFORE_PAUSE;
+    const nextEnabled = !isOneShot && automation.enabled && !paused;
     const nextRunAt = nextEnabled ? computeNextAutomationRunAt(automation.schedule, finishedAt) : null;
     getDb().prepare(`
       UPDATE automations
@@ -1908,6 +1953,8 @@ export function finishAutomationRun(
           last_run_session_id = ?,
           run_count = COALESCE(run_count, 0) + 1,
           failure_count = COALESCE(failure_count, 0) + ?,
+          consecutive_failures = ?,
+          paused_reason = CASE WHEN ? = 1 THEN ? ELSE paused_reason END,
           updated_at = ?
       WHERE id = ?
     `).run(
@@ -1916,7 +1963,10 @@ export function finishAutomationRun(
       finishedAt,
       normalizedStatus,
       row.session_id,
-      normalizedStatus === 'failed' ? 1 : 0,
+      failed ? 1 : 0,
+      failuresInARow,
+      paused ? 1 : 0,
+      paused ? `Paused after ${failuresInARow} failed runs` : null,
       finishedAt,
       row.automation_id
     );

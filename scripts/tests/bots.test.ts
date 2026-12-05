@@ -1,11 +1,13 @@
 // Bots: making one from nothing or of a conversation, what its agent is told,
-// starting it on a fresh context, and its routines
-// (schedule, the four ways a run ends, delivery, pausing), against an
-// in-memory SQLite database and a fake host. Run: npx tsx scripts/tests/bots.test.ts
+// starting it on a fresh context, the tasks it does (given by Aegis, another
+// bot or an automation it runs), and the routines of before becoming
+// automations, against an in-memory SQLite database and a fake host.
+// Run: npx tsx scripts/tests/bots.test.ts
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { BOT_GREETING_PROMPT, botGreetingFromMainBot, BotService, type BotChatLine, type BotConversationStart, type BotHost, type BotRunStart, type BotRunTurn, type BotSession } from '../../src/electron/libs/bots/service';
-import { BotStore, type BotDb } from '../../src/electron/libs/bots/store';
+import { BOT_GREETING_PROMPT, botGreetingFromMainBot, BotService, type BotAutomation, type BotChatLine, type BotConversationStart, type BotHost, type BotSession } from '../../src/electron/libs/bots/service';
+import { BotStore, type BotDb, type LegacyBotRoutine } from '../../src/electron/libs/bots/store';
+import { describeAutomationSchedule } from '../../src/shared/automations';
 import {
   BOT_CREATED_LABEL,
   BOT_LIMITS,
@@ -13,21 +15,13 @@ import {
   botFolderName,
   botInstructionsOf,
   botRoleOf,
-  botRoutineNamesOfLabel,
-  botRoutineReportLabel,
   defaultBotAvatar,
-  describeBotRoutineSchedule,
-  isBotRoutineNothing,
-  nextBotRoutineRun,
-  normalizeBotRoutineSchedule,
 } from '../../src/shared/bots';
 
 type Note = { description: string; content: string; updatedAt: number };
 
-function setup() {
-  const db = new DatabaseSync(':memory:') as unknown as BotDb;
+function setup(db: BotDb = new DatabaseSync(':memory:') as unknown as BotDb) {
   const store = new BotStore(db);
-  // Eight in the morning, this computer's time: a daily nine o'clock routine is due in an hour.
   let clock = new Date(2026, 11, 2, 8, 0, 0).getTime();
   let ids = 0;
   const sessions = new Map<string, BotSession>([
@@ -37,8 +31,12 @@ function setup() {
   ]);
   const folders = new Set<string>();
   const notes = new Map<string, Map<string, Note>>();
-  const runs: Array<{ input: BotRunStart; sessionId: string }> = [];
-  const told: Array<{ sessionId: string; label: string; text: string }> = [];
+  /** The automations each bot runs. */
+  const automations = new Map<string, BotAutomation[]>();
+  /** Bots whose automations were removed with them. */
+  const unscheduled: string[] = [];
+  /** Routines of before that were made automations. */
+  const adopted: LegacyBotRoutine[] = [];
   const removed: string[] = [];
   const conversations: BotConversationStart[] = [];
   const freshened: string[] = [];
@@ -49,8 +47,6 @@ function setup() {
   /** How the next conversation of a new bot starts: its agent starts, fails to, or no conversation is made at all. */
   let nextConversation: 'started' | 'agent-failed' | 'none' | 'throws' = 'started';
   let changes = 0;
-  let nextTurn: BotRunTurn | { failed: string } | (() => Promise<BotRunTurn>) = { status: 'completed', text: 'NOTHING' };
-  let tellResult = true;
   const host: BotHost = {
     now: () => clock,
     newId: () => `id-${++ids}`,
@@ -73,7 +69,6 @@ function setup() {
       return true;
     },
     conversation: (sessionId) => chats.get(sessionId) ?? [],
-    routineRefusal: (provider) => (provider === 'antigravity' ? 'Antigravity only takes messages you type.' : null),
     botsRoot: () => '/bots',
     exists: (path) => folders.has(path),
     makeFolder: (path) => {
@@ -88,17 +83,12 @@ function setup() {
       },
     }),
     projects: () => [{ name: 'coworker', path: '/Users/me/coworker' }],
-    startRun: async (input, onCreated) => {
-      const sessionId = `run-${runs.length + 1}`;
-      runs.push({ input, sessionId });
-      if (typeof nextTurn !== 'function' && 'failed' in nextTurn) return nextTurn;
-      onCreated(sessionId);
-      return typeof nextTurn === 'function' ? nextTurn() : nextTurn;
+    automations: (botId) => automations.get(botId) ?? [],
+    removeAutomations: (botId) => {
+      unscheduled.push(botId);
+      automations.delete(botId);
     },
-    tell: async (sessionId, label, text) => {
-      if (tellResult) told.push({ sessionId, label, text });
-      return tellResult;
-    },
+    adoptRoutine: (routine) => void adopted.push(routine),
     removeSession: (id) => void removed.push(id),
     changed: () => void (changes += 1),
   };
@@ -109,8 +99,9 @@ function setup() {
     sessions,
     folders,
     notes,
-    runs,
-    told,
+    automations,
+    unscheduled,
+    adopted,
     removed,
     conversations,
     freshened,
@@ -120,8 +111,6 @@ function setup() {
     advance: (ms: number) => void (clock += ms),
     now: () => clock,
     changes: () => changes,
-    setTurn: (turn: typeof nextTurn) => void (nextTurn = turn),
-    setTell: (ok: boolean) => void (tellResult = ok),
   };
 }
 
@@ -129,14 +118,6 @@ function make(t: ReturnType<typeof setup>, sessionId = 's1', name = 'Release') {
   const made = t.service.make(sessionId, { name, role: 'Releases', instructions: 'Aegis releases: bump, CI, tag and notes.\nAsk before tagging.' });
   assert.ok(made.ok, made.ok ? '' : made.error);
   return made.bot;
-}
-
-const DAILY = { kind: 'daily', time: '09:00' } as const;
-
-function addRoutine(t: ReturnType<typeof setup>, botId: string, name = 'Morning check') {
-  const saved = t.service.saveRoutine(botId, { name, prompt: 'Look at open pull requests and CI on master.', schedule: DAILY });
-  assert.ok(saved.ok, saved.ok ? '' : saved.error);
-  return saved.routine;
 }
 
 const tests: Array<[string, () => void | Promise<void>]> = [
@@ -188,14 +169,14 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     // Its folder keeps its first name: the notes are there.
     assert.equal(changed.ok && changed.bot.folder, '/bots/release');
   }],
-  ['unmaking a bot leaves the conversation and the folder, and takes its routines', () => {
+  ['unmaking a bot leaves the conversation and the folder, and takes the automations it runs', () => {
     const t = setup();
     const bot = make(t);
-    addRoutine(t, bot.id);
+    t.automations.set(bot.id, [{ name: 'Morning check', schedule: 'Daily 9:00 AM', enabled: true }]);
     const removed = t.service.remove(bot.id);
     assert.deepEqual(removed, { ok: true, sessionId: 's1' });
     assert.equal(t.service.list().length, 0);
-    assert.equal(t.store.routines().length, 0);
+    assert.deepEqual(t.unscheduled, [bot.id]);
     assert.ok(t.folders.has('/bots/release'));
     assert.ok(t.sessions.has('s1'));
   }],
@@ -227,8 +208,15 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.match(again, /## release\.md/);
     assert.match(again, /Tag only after the person says so/);
     assert.equal(t.service.turnContext('s1'), '');
-    addRoutine(t, bot.id);
-    assert.match(t.service.turnContext('s1'), /- Morning check: Daily 9:00 AM/);
+    // An automation it runs is something it is told of, and told again when it is paused.
+    assert.match(first, /You run no automations/);
+    t.automations.set(bot.id, [{ name: 'Morning check', schedule: 'Daily 9:00 AM', enabled: true }]);
+    const scheduled = t.service.turnContext('s1');
+    assert.match(scheduled, /The automations you run\. At its time Aegis gives you each as a task of its own/);
+    assert.match(scheduled, /- Morning check: Daily 9:00 AM$/m);
+    assert.equal(t.service.turnContext('s1'), '');
+    t.automations.set(bot.id, [{ name: 'Morning check', schedule: 'Daily 9:00 AM', enabled: false }]);
+    assert.match(t.service.turnContext('s1'), /- Morning check: Daily 9:00 AM \(paused\)/);
     t.service.update(bot.id, { name: 'Shipper' });
     assert.match(t.service.turnContext('s1'), /You are "Shipper"/);
     assert.equal(t.service.turnContext('s1'), '');
@@ -411,14 +399,73 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.match(t.service.turnContext('s2'), /- Release \(Releases\): Aegis releases: bump, CI, tag and notes\. Ask before tagging\./);
     // A task one bot asked of the other is the other's, and says who asked.
     t.sessions.set('ask-1', { id: 'ask-1', title: 'Which commit was green', provider: 'claude', cwd: '/repo', busy: false, number: 150 });
-    const asked = t.service.assignTask(other.ok ? other.bot.id : '', 'ask-1', 'bot', bot.id);
+    const asked = t.service.assignTask(other.ok ? other.bot.id : '', 'ask-1', 'bot', { botId: bot.id });
     assert.ok(asked.ok);
     assert.deepEqual(t.service.tasks().map((task) => [task.sessionId, task.givenBy, task.askedByBotId]), [['ask-1', 'bot', bot.id]]);
     assert.equal(t.service.ofTask('ask-1')?.name, 'PR watch');
     // Who asked is kept only for a task a bot asked for.
     t.sessions.set('given-1', { id: 'given-1', title: 'From Aegis', provider: 'claude', cwd: '/repo', busy: false });
-    t.service.assignTask(bot.id, 'given-1', 'aegis', 'someone');
-    assert.equal(t.service.tasks().find((task) => task.sessionId === 'given-1')?.askedByBotId, null);
+    t.service.assignTask(bot.id, 'given-1', 'aegis', { botId: 'someone', automation: 'Some automation' });
+    const given = t.service.tasks().find((task) => task.sessionId === 'given-1');
+    assert.equal(given?.askedByBotId, null);
+    assert.equal(given?.automationName, null);
+  }],
+  ['a task an automation started is the bot\'s, says which automation, and is told nobody is there', () => {
+    const t = setup();
+    const bot = make(t);
+    // What the agent of a run reads: who the bot is, and how a run nobody watches goes.
+    const context = t.service.taskContext(bot.id, { automation: 'Morning\ncheck' });
+    assert.match(context, /You do this task as "Release"/);
+    assert.match(context, /for the automation "Morning check" that you run/);
+    assert.match(context, /Nobody is watching, and nobody can answer a question or approve anything/);
+    assert.match(context, /starts in your own folder, \/bots\/release, which belongs to no project/);
+    assert.match(context, /- coworker: \/Users\/me\/coworker/);
+    assert.match(context, /Aegis releases: bump, CI, tag and notes\./);
+    // A task somebody gave it is told none of that.
+    const given = t.service.taskContext(bot.id);
+    assert.doesNotMatch(given, /Nobody is watching/);
+    assert.doesNotMatch(given, /coworker/);
+    // The run is listed as the bot's, with the automation's name as it was then.
+    t.sessions.set('run-1', { id: 'run-1', title: 'Morning check', provider: 'codex', cwd: '/bots/release', busy: true, number: 457 });
+    const run = t.service.assignTask(bot.id, 'run-1', 'automation', { automation: 'Morning check' });
+    assert.ok(run.ok);
+    assert.deepEqual(t.service.tasks().map((task) => [task.sessionId, task.givenBy, task.automationName, task.askedByBotId]), [['run-1', 'automation', 'Morning check', null]]);
+    assert.equal(t.service.ofTask('run-1')?.id, bot.id);
+    // It is among the tasks the bot did before, the next time it is given one.
+    assert.match(t.service.taskContext(bot.id), /- #457 "Morning check" \(.*still working\)/);
+  }],
+  ['the routines of before become automations their bots run, once, and the sessions of their runs are put away', async () => {
+    const db = new DatabaseSync(':memory:') as unknown as BotDb;
+    db.exec(`CREATE TABLE bot_routines (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL,
+      access TEXT NOT NULL DEFAULT 'read', enabled INTEGER NOT NULL DEFAULT 1, paused_reason TEXT, next_run_at INTEGER, last_run_at INTEGER, last_outcome TEXT,
+      last_error TEXT, last_run_session_id TEXT, failure_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    db.exec(`CREATE TABLE bot_routine_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, bot_id TEXT NOT NULL, session_id TEXT, status TEXT NOT NULL,
+      summary TEXT, error TEXT, scheduled_for INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, delivered_at INTEGER)`);
+    const t = setup(db);
+    const bot = make(t);
+    const add = db.prepare('INSERT INTO bot_routines (id, bot_id, name, prompt, schedule, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    add.run('r1', bot.id, 'Morning check', 'Look at CI.', JSON.stringify({ kind: 'daily', time: '09:00' }), 1, 1, 1);
+    add.run('r2', bot.id, 'Weekly links', 'Check the docs links.', JSON.stringify({ kind: 'weekly', day: 1, time: '18:30' }), 0, 2, 2);
+    add.run('r3', bot.id, 'Unreadable', 'Do it.', 'not json', 1, 3, 3);
+    add.run('r4', 'a-bot-that-is-gone', 'Orphan', 'Do it.', JSON.stringify({ kind: 'interval', minutes: 30 }), 1, 4, 4);
+    db.prepare("INSERT INTO bot_routine_runs (id, routine_id, bot_id, session_id, status, scheduled_for, started_at) VALUES ('run1', 'r1', ?, 'hidden-1', 'nothing', 1, 1)").run(bot.id);
+    db.prepare("INSERT INTO bot_routine_runs (id, routine_id, bot_id, session_id, status, scheduled_for, started_at) VALUES ('run2', 'r1', ?, NULL, 'failed', 2, 2)").run(bot.id);
+    await t.service.recover();
+    assert.deepEqual(t.adopted, [
+      { botId: bot.id, name: 'Morning check', prompt: 'Look at CI.', schedule: { kind: 'daily', time: '09:00' }, enabled: true },
+      { botId: bot.id, name: 'Weekly links', prompt: 'Check the docs links.', schedule: { kind: 'weekly', day: 1, time: '18:30' }, enabled: false },
+      // One whose times cannot be read runs daily at nine.
+      { botId: bot.id, name: 'Unreadable', prompt: 'Do it.', schedule: { kind: 'daily', time: '09:00' }, enabled: true },
+    ]);
+    assert.deepEqual(t.removed, ['hidden-1']);
+    assert.equal(t.store.legacyRoutines(), null);
+    // The tables are gone: a second start takes nothing over again.
+    await t.service.recover();
+    assert.equal(t.adopted.length, 3);
+    // A profile that never had routines has nothing to take over.
+    const fresh = setup();
+    await fresh.service.recover();
+    assert.deepEqual(fresh.adopted, []);
   }],
   ['a fresh context puts the agent on an empty thread and tells it who it is again', () => {
     const t = setup();
@@ -583,258 +630,19 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.match(text, /- a\.md: First/);
     assert.doesNotMatch(text, /xxxxxxxxxx/);
   }],
-  ['a routine is saved with its next time, and checked', () => {
-    const t = setup();
-    const bot = make(t);
-    const routine = addRoutine(t, bot.id);
-    assert.equal(routine.enabled, true);
-    assert.equal(routine.access, 'read');
-    assert.equal(routine.nextRunAt, nextBotRoutineRun(DAILY, t.now()));
-    assert.equal(t.service.saveRoutine(bot.id, { name: 'Morning check', prompt: 'x', schedule: DAILY }).ok, false);
-    assert.equal(t.service.saveRoutine(bot.id, { name: '', prompt: 'x', schedule: DAILY }).ok, false);
-    assert.equal(t.service.saveRoutine(bot.id, { name: 'Empty', prompt: ' ', schedule: DAILY }).ok, false);
-    assert.equal(t.service.saveRoutine(bot.id, { name: 'Fast', prompt: 'x', schedule: { kind: 'interval', minutes: 1 } }).ok, false);
-    assert.equal(t.service.saveRoutine('nope', { name: 'X', prompt: 'x', schedule: DAILY }).ok, false);
-    const edited = t.service.saveRoutine(bot.id, { name: 'Evening check', prompt: 'Look again.', schedule: { kind: 'daily', time: '18:30' } }, routine.id);
-    assert.ok(edited.ok);
-    assert.equal(edited.ok && edited.routine.name, 'Evening check');
-    assert.equal(t.service.routines(bot.id).length, 1);
+  ['schedules read the same on the Automations page and in what a bot is told', () => {
+    assert.equal(describeAutomationSchedule({ kind: 'daily', timeOfDay: '09:00' }), 'Daily 9:00 AM');
+    assert.equal(describeAutomationSchedule({ kind: 'daily', timeOfDay: '00:05' }), 'Daily 12:05 AM');
+    assert.equal(describeAutomationSchedule({ kind: 'weekly', dayOfWeek: 1, timeOfDay: '18:30' }), 'Mondays 6:30 PM');
+    assert.equal(describeAutomationSchedule({ kind: 'interval', intervalMinutes: 60 }), 'Every hour');
+    assert.equal(describeAutomationSchedule({ kind: 'interval', intervalMinutes: 120 }), 'Every 2 hours');
+    assert.equal(describeAutomationSchedule({ kind: 'interval', intervalMinutes: 45 }), 'Every 45 minutes');
+    assert.match(describeAutomationSchedule({ kind: 'once', runAt: new Date(2026, 11, 5, 9, 0, 0).getTime() }), /^Once .*5.*9:00/);
   }],
-  ['an agent that only takes typed messages gets no routines', () => {
-    const t = setup();
-    const made = t.service.make('agy', { name: 'Gemini' });
-    assert.ok(made.ok);
-    const saved = t.service.saveRoutine(made.ok ? made.bot.id : '', { name: 'Check', prompt: 'x', schedule: DAILY });
-    assert.deepEqual(saved, { ok: false, error: 'Antigravity only takes messages you type.' });
-  }],
-  ['a run that finds nothing says nothing', async () => {
-    const t = setup();
-    const bot = make(t);
-    const routine = addRoutine(t, bot.id);
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.runs.length, 1);
-    assert.equal(t.runs[0].input.botSessionId, 's1');
-    assert.equal(t.runs[0].input.cwd, '/bots/release');
-    assert.equal(t.runs[0].input.title, 'Release · Morning check');
-    assert.match(t.runs[0].input.prompt, /This run can only look/);
-    assert.match(t.runs[0].input.prompt, /coworker: \/Users\/me\/coworker/);
-    assert.match(t.runs[0].input.prompt, /reply with exactly this word and nothing else: NOTHING/);
-    assert.equal(t.told.length, 0);
-    const after = t.service.routines(bot.id)[0];
-    assert.equal(after.lastOutcome, 'nothing');
-    assert.equal(after.lastRunSessionId, 'run-1');
-    assert.equal(after.running, false);
-    assert.ok(after.nextRunAt! > t.now());
-    assert.notEqual(after.nextRunAt, routine.nextRunAt);
-    // Not due again until tomorrow.
-    await t.service.tick();
-    assert.equal(t.runs.length, 1);
-  }],
-  ['a run that finds something tells the bot, once', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    t.setTurn({ status: 'completed', text: 'CI on master is red since 8:41. Start a fix?' });
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.told.length, 1);
-    assert.equal(t.told[0].sessionId, 's1');
-    assert.equal(t.told[0].label, 'Routine: Morning check');
-    assert.match(t.told[0].text, /CI on master is red since 8:41/);
-    assert.match(t.told[0].text, /not from the person/);
-    assert.match(t.told[0].text, /start no work session/);
-    assert.equal(t.service.routines(bot.id)[0].lastOutcome, 'reported');
-    await t.service.onTurnEnded('s1');
-    assert.equal(t.told.length, 1);
-  }],
-  ['what was found waits while the bot works, and goes when its turn ends', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    t.sessions.get('s1')!.busy = true;
-    t.setTurn({ status: 'completed', text: 'Two pull requests wait for review.' });
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.told.length, 0);
-    t.sessions.get('s1')!.busy = false;
-    await t.service.onTurnEnded('s2');
-    assert.equal(t.told.length, 0);
-    await t.service.onTurnEnded('s1');
-    assert.equal(t.told.length, 1);
-  }],
-  ['a message that could not be sent is kept for the next try', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    t.setTurn({ status: 'completed', text: 'Something.' });
-    t.setTell(false);
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.store.undelivered(bot.id).length, 1);
-    t.setTell(true);
-    await t.service.recover();
-    assert.equal(t.told.length, 1);
-    assert.equal(t.store.undelivered(bot.id).length, 0);
-  }],
-  ['several findings go as one message', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id, 'Morning check');
-    addRoutine(t, bot.id, 'Release watch');
-    t.sessions.get('s1')!.busy = true;
-    t.setTurn({ status: 'completed', text: 'Found.' });
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    t.sessions.get('s1')!.busy = false;
-    await t.service.onTurnEnded('s1');
-    assert.equal(t.told.length, 1);
-    assert.deepEqual(botRoutineNamesOfLabel(t.told[0].label), ['Morning check', 'Release watch']);
-  }],
-  ['a run that could not be done says why, and three in a row pause the routine', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    t.setTurn({ failed: 'Codex could not start.' });
-    for (let day = 1; day <= 2; day += 1) {
-      t.advance(24 * 3_600_000);
-      await t.service.tick();
-      const routine = t.service.routines(bot.id)[0];
-      assert.equal(routine.lastOutcome, 'failed');
-      assert.equal(routine.lastError, 'Codex could not start.');
-      assert.equal(routine.enabled, true);
-    }
-    t.advance(24 * 3_600_000);
-    await t.service.tick();
-    const paused = t.service.routines(bot.id)[0];
-    assert.equal(paused.enabled, false);
-    assert.equal(paused.nextRunAt, null);
-    assert.match(paused.pausedReason ?? '', /Paused after 3 runs/);
-    assert.equal(t.told.length, 0);
-    t.advance(24 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.runs.length, 3);
-    // Turned on again by the person: it starts with a clean count.
-    assert.ok(t.service.setRoutineEnabled(paused.id, true).ok);
-    assert.equal(t.service.routines(bot.id)[0].pausedReason, null);
-    t.advance(24 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.service.routines(bot.id)[0].enabled, true);
-  }],
-  ['an error, a stop and an empty reply are failures; a good run starts the count again', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    for (const turn of [
-      { status: 'error', text: '', error: 'Usage limit reached.' },
-      { status: 'stopped', text: 'half' },
-      { status: 'completed', text: '  ' },
-    ] as BotRunTurn[]) {
-      t.setTurn(turn);
-      t.advance(24 * 3_600_000);
-      await t.service.tick();
-      assert.equal(t.service.routines(bot.id)[0].lastOutcome, 'failed');
-      // A good run in between: it never reaches three in a row.
-      t.setTurn({ status: 'completed', text: 'nothing.' });
-      t.advance(24 * 3_600_000);
-      await t.service.tick();
-      assert.equal(t.service.routines(bot.id)[0].lastOutcome, 'nothing');
-    }
-    assert.equal(t.service.routines(bot.id)[0].enabled, true);
-  }],
-  ['a run that went quiet at a refusal says which', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    t.setTurn({ status: 'completed', text: '', deniedTools: ['Read', 'Bash'] });
-    t.advance(2 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.service.routines(bot.id)[0].lastError, 'It stopped without a reply after Bash was refused: a routine can only read.');
-    t.setTurn({ status: 'completed', text: '' });
-    t.advance(24 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.service.routines(bot.id)[0].lastError, 'It ended without a reply.');
-  }],
-  ['a routine does not run twice at once, and can be run by hand', async () => {
-    const t = setup();
-    const bot = make(t);
-    const routine = addRoutine(t, bot.id);
-    let finish!: (turn: BotRunTurn) => void;
-    t.setTurn(() => new Promise<BotRunTurn>((resolve) => (finish = resolve)));
-    assert.deepEqual(t.service.runNow(routine.id), { ok: true });
-    await Promise.resolve();
-    assert.equal(t.service.routines(bot.id)[0].running, true);
-    assert.equal(t.service.runNow(routine.id).ok, false);
-    t.advance(48 * 3_600_000);
-    await t.service.tick();
-    assert.equal(t.runs.length, 1);
-    finish({ status: 'completed', text: 'NOTHING' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(t.service.routines(bot.id)[0].running, false);
-    assert.equal(t.service.isRunSession('run-1'), true);
-    assert.equal(t.service.isRunSession('s1'), false);
-  }],
-  ['a routine removed while it runs leaves nothing behind', async () => {
-    const t = setup();
-    const bot = make(t);
-    const routine = addRoutine(t, bot.id);
-    let finish!: (turn: BotRunTurn) => void;
-    t.setTurn(() => new Promise<BotRunTurn>((resolve) => (finish = resolve)));
-    t.service.runNow(routine.id);
-    await Promise.resolve();
-    assert.ok(t.service.removeRoutine(routine.id).ok);
-    finish({ status: 'completed', text: 'Found something.' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(t.told.length, 0);
-    assert.deepEqual(t.removed, ['run-1']);
-    assert.equal(t.store.runningRuns().length, 0);
-  }],
-  ['old runs are put away with their sessions', async () => {
-    const t = setup();
-    const bot = make(t);
-    addRoutine(t, bot.id);
-    for (let day = 0; day < BOT_LIMITS.runsKept + 2; day += 1) {
-      t.advance(24 * 3_600_000);
-      await t.service.tick();
-    }
-    assert.deepEqual(t.removed, ['run-1', 'run-2']);
-  }],
-  ['a run cut short by the app closing is not held against its routine', async () => {
-    const t = setup();
-    const bot = make(t);
-    const routine = addRoutine(t, bot.id);
-    t.store.insertRun({ id: 'r', routineId: routine.id, botId: bot.id, sessionId: 'run-x', status: 'running', summary: null, error: null, scheduledFor: 1, startedAt: 1, finishedAt: null, deliveredAt: null });
-    await t.service.recover();
-    assert.equal(t.store.run('r')?.status, 'failed');
-    assert.equal(t.service.routines(bot.id)[0].lastOutcome, null);
-    assert.equal(t.service.routines(bot.id)[0].enabled, true);
-  }],
-  ['schedules: the next time, and how they read', () => {
-    const at = new Date(2026, 11, 2, 8, 0, 0).getTime(); // a Wednesday
-    assert.equal(nextBotRoutineRun({ kind: 'daily', time: '09:00' }, at), new Date(2026, 11, 2, 9, 0, 0).getTime());
-    assert.equal(nextBotRoutineRun({ kind: 'daily', time: '07:00' }, at), new Date(2026, 11, 3, 7, 0, 0).getTime());
-    assert.equal(nextBotRoutineRun({ kind: 'weekly', day: 1, time: '09:00' }, at), new Date(2026, 11, 7, 9, 0, 0).getTime());
-    assert.equal(nextBotRoutineRun({ kind: 'weekly', day: 3, time: '07:00' }, at), new Date(2026, 11, 9, 7, 0, 0).getTime());
-    assert.equal(nextBotRoutineRun({ kind: 'interval', minutes: 30 }, at), at + 30 * 60_000);
-    assert.equal(describeBotRoutineSchedule({ kind: 'daily', time: '09:00' }), 'Daily 9:00 AM');
-    assert.equal(describeBotRoutineSchedule({ kind: 'weekly', day: 1, time: '18:30' }), 'Mondays 6:30 PM');
-    assert.equal(describeBotRoutineSchedule({ kind: 'interval', minutes: 120 }), 'Every 2 hours');
-    assert.equal(describeBotRoutineSchedule({ kind: 'interval', minutes: 45 }), 'Every 45 minutes');
-    assert.deepEqual(normalizeBotRoutineSchedule({ kind: 'daily', time: '9:05' }), { schedule: { kind: 'daily', time: '09:05' } });
-    assert.ok('error' in normalizeBotRoutineSchedule({ kind: 'daily', time: '25:00' }));
-    assert.ok('error' in normalizeBotRoutineSchedule({ kind: 'weekly', day: 9, time: '09:00' }));
-    assert.ok('error' in normalizeBotRoutineSchedule(null));
-  }],
-  ['words: folder names, the label, and "nothing"', () => {
+  ['words: folder names', () => {
     assert.equal(botFolderName('PR watch'), 'pr-watch');
     assert.equal(botFolderName('  Café Münster!  '), 'cafe-munster');
     assert.equal(botFolderName('发版'), 'bot');
-    assert.equal(botRoutineReportLabel(['A']), 'Routine: A');
-    assert.equal(botRoutineReportLabel(['A', 'B', 'A']), 'Routines: A · B');
-    assert.deepEqual(botRoutineNamesOfLabel('Routines: A · B'), ['A', 'B']);
-    assert.equal(botRoutineNamesOfLabel('Task report: A'), null);
-    for (const reply of ['NOTHING', 'nothing', ' Nothing. ', '**NOTHING**', '`NOTHING`']) assert.equal(isBotRoutineNothing(reply), true, reply);
-    for (const reply of ['Nothing is red, but two PRs wait.', 'NOTHING to report except CI', '']) assert.equal(isBotRoutineNothing(reply), false, reply);
   }],
 ];
 

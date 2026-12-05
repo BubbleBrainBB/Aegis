@@ -281,10 +281,11 @@ import {
 import { normalizeAntigravityPermissionMode, normalizeAntigravityThoughtLevel } from './libs/provider/antigravity-acp-adapter';
 import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
 import { READ_ONLY_COMMAND_REFUSAL, readOnlyToolRefusal } from '../shared/read-only-commands';
-import { bots, botTurnContext, noteBotContextUsage, noteBotResume, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
-import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotRoutineDraft, BotRoutineInfo, BotTaskInfo } from '../shared/bots';
+import { bots, botTurnContext, noteBotContextUsage, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
+import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../shared/bots';
+import { describeAutomationSchedule } from '../shared/automations';
 import type { MainBotBot, MainBotBots } from './libs/main-bot/service';
-import { AutomationScheduler } from './libs/automation-scheduler';
+import { AutomationScheduler, type AutomationBotRun } from './libs/automation-scheduler';
 import { recycleSessionWorktree } from './libs/worktree-hygiene';
 import {
   applyIsolatedWorkspace,
@@ -379,6 +380,7 @@ import type {
   EnvironmentEditorId,
   EnvironmentEditorLauncher,
   UpsertAutomationInput,
+  AutomationDefinition,
   WechatClipboardHtmlWriteInput,
   WechatMarkdownHtmlGenerationInput,
   WechatMarkdownHtmlGeneratorConfig,
@@ -5278,7 +5280,7 @@ function settleWorkflowTurn(sessionId: string, status: 'completed' | 'error' | '
   settleWorkflowMemberTurn(sessionId, status, error);
   // The main bot hears of its own turn ending, and of a task's it waits on.
   noteMainBotTurnEnded(sessionId, status, error);
-  // A bot's own conversation can now take what its routines found meanwhile.
+  // A bot's own conversation whose context is full starts afresh before its next turn.
   noteBotTurnEnded(sessionId);
   const service = followUps;
   if (!service) return;
@@ -5333,6 +5335,33 @@ function mainBotBots(): MainBotBots {
     assign: (botId, taskId) => {
       const result = bots()?.assignTask(botId, taskId, 'aegis');
       if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
+    },
+  };
+}
+
+/**
+ * The bot of an automation a bot runs, for the run the scheduler is about to
+ * start: the agent and model of the bot's own conversation (never plan mode),
+ * its folder, what its agent reads besides the prompt, and the run becoming a
+ * task of the bot's. Read through `bots()` at each run.
+ */
+function automationBotRun(automation: AutomationDefinition): AutomationBotRun | { error: string } {
+  const service = bots();
+  const bot = automation.botId ? service?.list().find((entry) => entry.id === automation.botId) : null;
+  if (!service || !bot) return { error: 'The bot that ran this automation no longer exists.' };
+  if (!sessions.getSession(bot.sessionId)) return { error: `${bot.name}'s conversation no longer exists.` };
+  try {
+    mkdirSync(bot.folder, { recursive: true });
+  } catch (failure) {
+    return { error: `${bot.name}'s folder could not be made: ${failure instanceof Error ? failure.message : String(failure)}` };
+  }
+  return {
+    options: withoutPlanMode(inheritedStartOptions(bot.sessionId)),
+    folder: bot.folder,
+    context: service.taskContext(bot.id, { automation: automation.name }),
+    assign: (sessionId) => {
+      const result = service.assignTask(bot.id, sessionId, 'automation', { automation: automation.name });
+      if (!result.ok) console.error('[automations] a run could not be listed under its bot:', result.error);
     },
   };
 }
@@ -5427,9 +5456,9 @@ function agentThreadIdOf(session: NonNullable<ReturnType<typeof sessions.getSess
 
 /** Follow-up proposals (docs/collaboration/follow-up-sessions.md): Claude sessions propose, the user starts. */
 /**
- * Bots (libs/bots): conversations given a name, notes and routines. They run
- * on whatever agent their conversation runs on, through the same entry points
- * the composer uses.
+ * Bots (libs/bots): conversations given a name, a job and notes. They run on
+ * whatever agent their conversation runs on, through the same entry points
+ * the composer uses. What a bot does on a schedule is an automation it runs.
  */
 function setupBotsEntry(mainWindow: BrowserWindow): void {
   const service = setupBots({
@@ -5452,7 +5481,6 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
       }
       return null;
     },
-    inheritedOptions: (sessionId) => inheritedStartOptions(sessionId),
     agentRefusal: (provider) => {
       if (!AGENT_PROVIDERS.includes(provider as AgentProvider)) return `"${provider}" is not an agent Aegis knows.`;
       // Aegis adds nothing to what the person types to such an agent, so it could not be told it is a bot.
@@ -5474,8 +5502,31 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
         return text ? [{ who: 'bot', text }] : [];
       }),
     start: (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
-    continue: (payload) => handleSessionContinue(mainWindow, payload),
     projects: () => sessions.listProjects().filter((project) => existsSync(project)),
+    automations: (botId) =>
+      sessions
+        .listAutomations()
+        .filter((automation) => automation.botId === botId)
+        .map((automation) => ({ name: automation.name, schedule: describeAutomationSchedule(automation.schedule), enabled: automation.enabled })),
+    removeAutomations: (botId) => {
+      if (sessions.deleteAutomationsOfBot(botId) > 0) broadcastAutomationChanged(mainWindow);
+    },
+    // A routine from before automations took routines over: the same name, prompt and times, run by its bot.
+    adoptRoutine: (routine) => {
+      sessions.saveAutomation({
+        name: routine.name,
+        prompt: routine.prompt,
+        botId: routine.botId,
+        enabled: routine.enabled,
+        schedule:
+          routine.schedule.kind === 'interval'
+            ? { kind: 'interval', intervalMinutes: routine.schedule.minutes }
+            : routine.schedule.kind === 'weekly'
+              ? { kind: 'weekly', dayOfWeek: routine.schedule.day, timeOfDay: routine.schedule.time }
+              : { kind: 'daily', timeOfDay: routine.schedule.time },
+      });
+      broadcastAutomationChanged(mainWindow);
+    },
     removeSession: (sessionId) => handleSessionDelete(mainWindow, sessionId),
     changed: () => broadcast(mainWindow, { type: 'bots.changed', payload: { at: Date.now() } }),
   });
@@ -5490,8 +5541,6 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
   } catch (failure) {
     console.error('[bots] could not mark the bots\' own folders as no project:', failure);
   }
-  powerMonitor.removeListener('resume', noteBotResume);
-  powerMonitor.on('resume', noteBotResume);
   const gone = { ok: false as const, error: 'Bots are not available.' };
   const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
   ipcMainHandle('bots-list', async (): Promise<BotInfo[]> => service.list());
@@ -5507,17 +5556,6 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
   ipcMainHandle('bot-remove', async (_event, botId: string): Promise<BotResult<{ sessionId: string }>> =>
     text(botId) ? (bots()?.remove(botId) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-notes', async (_event, botId: string): Promise<BotNoteInfo[]> => (text(botId) ? (bots()?.notes(botId) ?? []) : []));
-  ipcMainHandle('bot-routines', async (_event, botId: string): Promise<BotRoutineInfo[]> => (text(botId) ? (bots()?.routines(botId) ?? []) : []));
-  ipcMainHandle('bot-routine-save', async (_event, botId: string, draft: BotRoutineDraft, routineId?: string): Promise<BotResult<{ routine: BotRoutineInfo }>> =>
-    text(botId) && draft && typeof draft === 'object'
-      ? (bots()?.saveRoutine(botId, draft, text(routineId) ? routineId : undefined) ?? gone)
-      : { ok: false, error: 'Bad request.' });
-  ipcMainHandle('bot-routine-enable', async (_event, routineId: string, enabled: boolean): Promise<BotResult<{ routine: BotRoutineInfo }>> =>
-    text(routineId) && typeof enabled === 'boolean' ? (bots()?.setRoutineEnabled(routineId, enabled) ?? gone) : { ok: false, error: 'Bad request.' });
-  ipcMainHandle('bot-routine-remove', async (_event, routineId: string): Promise<BotResult<Record<never, never>>> =>
-    text(routineId) ? (bots()?.removeRoutine(routineId) ?? gone) : { ok: false, error: 'Bad request.' });
-  ipcMainHandle('bot-routine-run', async (_event, routineId: string): Promise<BotResult<Record<never, never>>> =>
-    text(routineId) ? (bots()?.runNow(routineId) ?? gone) : { ok: false, error: 'Bad request.' });
 }
 
 /** The agent, model and permission settings of a session, for one started on its behalf. */
@@ -5614,7 +5652,7 @@ function setupFollowUps(mainWindow: BrowserWindow): void {
       names: () => (bots()?.list() ?? []).map((bot) => bot.name),
       taskContext: (botId) => bots()?.taskContext(botId) ?? '',
       assign: (botId, taskSessionId, askedByBotId) => {
-        const result = bots()?.assignTask(botId, taskSessionId, 'bot', askedByBotId);
+        const result = bots()?.assignTask(botId, taskSessionId, 'bot', { botId: askedByBotId });
         if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
       },
     },
@@ -5873,11 +5911,12 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   });
 
   automationScheduler?.stop();
+  // Started below, once the bots are set up: an automation a bot runs may be due at once.
   automationScheduler = new AutomationScheduler(
-    (payload) => handleSessionStart(mainWindow, payload),
-    () => broadcastAutomationChanged(mainWindow)
+    (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
+    () => broadcastAutomationChanged(mainWindow),
+    automationBotRun
   );
-  automationScheduler.start();
 
   // Cross-agent delegation (docs/delegate-mcp-plan.md): the delegate MCP
   // server runs hidden execution sessions through the normal session
@@ -6304,6 +6343,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   setupFollowUps(mainWindow);
   setupMainBotEntry(mainWindow);
   setupBotsEntry(mainWindow);
+  automationScheduler.start();
   setupSessionGoalIPC({
     changeClaudeGoal: async (sessionId, action, settings) => {
       const session = sessions.getSession(sessionId);
@@ -7060,6 +7100,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   });
 
   ipcMainHandle('save-automation', async (_event, input: UpsertAutomationInput) => {
+    if (input?.botId && !bots()?.list().some((bot) => bot.id === input.botId)) throw new Error('This bot no longer exists.');
     const automation = sessions.saveAutomation(input);
     broadcastAutomationChanged(mainWindow);
     return automation;
@@ -13235,9 +13276,9 @@ function startRunner(
       // commands or call MCP tools, and nobody may start work that outlives
       // the turn. These are answered here, never shown to the user.
       const workflowPolicy = getWorkflowSessionPolicy(session.id);
-      // The run of a bot's routine (libs/bots) may run commands that only
-      // read; its agent asked because it runs in a mode that asks, and
-      // nobody is there to answer. Anything else it asks for is refused.
+      // A read-only session that may run commands that only read: its agent
+      // asked because it runs in a mode that asks, and nobody is there to
+      // answer. Anything else it asks for is refused.
       if (workflowPolicy?.readOnly && workflowPolicy.readCommands && !requestsBackgroundExecution(input)) {
         const refusal = readOnlyToolRefusal(toolName, input);
         if (!refusal) {

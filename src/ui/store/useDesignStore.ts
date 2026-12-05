@@ -56,7 +56,7 @@ export const useDesignStore = create<{
   /** What the Design section shows; null shows the library's newest design. */
   section: DesignSectionTarget | null;
   setSection: (target: DesignSectionTarget | null) => void;
-  /** The user opened the sidebar in the Design section; closed again once they leave the section. */
+  /** The user opened the sidebar in a full-page section (Design, Automations); closed again once they leave that section. */
   sectionSidebarOpen: boolean;
   setSectionSidebarOpen: (open: boolean) => void;
   remember: (doc: Pick<DesignSummary, "id" | "title">) => void;
@@ -117,9 +117,10 @@ export const useDesignStore = create<{
     ),
 }));
 
-// Leaving the Design section ends the visit the sidebar was opened for.
+// Leaving a full-page section (Design, Automations) ends the visit the sidebar was opened for.
 useAppStore.subscribe((app, before) => {
-  if (before.activeWorkspace === "design" && app.activeWorkspace !== "design" && useDesignStore.getState().sectionSidebarOpen) {
+  const wasFullPage = before.activeWorkspace === "design" || before.activeWorkspace === "automations";
+  if (wasFullPage && app.activeWorkspace !== before.activeWorkspace && useDesignStore.getState().sectionSidebarOpen) {
     useDesignStore.getState().setSectionSidebarOpen(false);
   }
 });

@@ -64,6 +64,7 @@ import { MainBotWorkflowCards } from './main-bot/MainBotWorkflowCards';
 import { MainBotWaitsRefresh, foldMainBotWaitCards } from './main-bot/MainBotWaits';
 import { DayDivider } from './main-bot/DayDivider';
 import { useBotStore } from '../store/useBotStore';
+import { BotTaskGiverLine } from './bots/BotTaskGiverLine';
 import { timeStarts } from '../utils/conversation-days';
 import { mainBotToolKind } from '../../shared/main-bot';
 import { TaskCardsAfterAnswerProvider } from './AssistantWorkstream';
@@ -1441,6 +1442,11 @@ export function ChatPane({
     }));
   }, [isMainBotChat, isBotChat, timelineItems, quietWork]);
   const firstDayIndex = dayByTimelineIndex.keys().next().value;
+  // The first message of a task: when a bot does the task, the line above it says who gave it.
+  const firstPromptIndex = useMemo(() => {
+    const first = timelineItems.find((item) => item.type !== 'work' && item.message.type === 'user_prompt' && !item.message.workflowPrompt);
+    return first && first.type !== 'work' ? first.originalIndex : -1;
+  }, [timelineItems]);
 
   // Where each finished turn ends in the timeline: its result cards (files
   // changed, designs written) go there, after the final reply.
@@ -2434,6 +2440,7 @@ export function ChatPane({
                   return (
                     <div key={`message-${item.originalIndex}`} className={copyActionText ? 'group' : undefined}>
                       {dayDivider}
+                      {sessionId && item.originalIndex === firstPromptIndex ? <BotTaskGiverLine sessionId={sessionId} /> : null}
                       <div
                         data-message-index={item.originalIndex}
                         data-outline-created-at={

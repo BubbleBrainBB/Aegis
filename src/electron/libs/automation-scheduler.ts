@@ -1,12 +1,28 @@
 import * as sessions from './session-store';
 import {
   DEFAULT_WORKSPACE_CHANNEL_ID,
+  type AgentProvider,
   type AutomationDefinition,
   type SessionStartPayload,
 } from '../../shared/types';
 
-type AutomationSessionStarter = (payload: SessionStartPayload) => Promise<string | null>;
+type AutomationSessionStarter = (payload: SessionStartPayload, onCreated?: (sessionId: string) => void) => Promise<string | null>;
 type AutomationChangeEmitter = () => void;
+
+/**
+ * What a bot brings to an automation it runs: the agent and model of its own
+ * conversation, its folder, what its agent reads besides the prompt (who the
+ * bot is, its notes, its earlier tasks), and the run becoming a task of its.
+ */
+export interface AutomationBotRun {
+  options: Partial<SessionStartPayload>;
+  folder: string;
+  context: string;
+  assign(sessionId: string): void;
+}
+
+/** The bot of an automation a bot runs, or why it cannot run now. */
+type AutomationBotResolver = (automation: AutomationDefinition) => AutomationBotRun | { error: string };
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
 const MAX_DUE_PER_TICK = 4;
@@ -23,6 +39,24 @@ function formatRunTitle(automation: AutomationDefinition, now = Date.now()): str
   return `[Automation] ${automation.name} - ${timestamp}`;
 }
 
+/** Nobody is there to approve anything while a run goes: each agent runs in the mode that does not ask. */
+function unattendedModes(
+  provider: AgentProvider,
+  runtime?: AutomationDefinition['runtime']
+): Partial<SessionStartPayload> {
+  if (provider === 'claude') return { claudeAccessMode: 'bypassPermissions', claudeExecutionMode: 'execute' };
+  if (provider === 'codex') {
+    return {
+      codexExecutionMode: 'execute',
+      codexPermissionMode: 'fullAccess',
+      ...(runtime ? { codexReasoningEffort: runtime.codexReasoningEffort || undefined, codexFastMode: runtime.codexFastMode === true } : {}),
+    };
+  }
+  if (provider === 'kimi') return { kimiPermissionMode: 'yolo' };
+  if (provider === 'opencode') return { opencodePermissionMode: 'fullAccess' };
+  return {};
+}
+
 function buildAutomationSessionPayload(
   automation: AutomationDefinition,
   runId: string
@@ -35,19 +69,37 @@ function buildAutomationSessionPayload(
     projectCwd: automation.projectCwd,
     provider,
     model: automation.runtime.model || undefined,
-    claudeAccessMode: provider === 'claude' ? 'bypassPermissions' : undefined,
-    claudeExecutionMode: provider === 'claude' ? 'execute' : undefined,
-    codexExecutionMode: provider === 'codex' ? 'execute' : undefined,
-    codexPermissionMode: provider === 'codex' ? 'fullAccess' : undefined,
-    codexReasoningEffort:
-      provider === 'codex' ? automation.runtime.codexReasoningEffort || undefined : undefined,
-    codexFastMode: provider === 'codex' ? automation.runtime.codexFastMode === true : undefined,
-    kimiPermissionMode: provider === 'kimi' ? 'yolo' : undefined,
-    opencodePermissionMode: provider === 'opencode' ? 'fullAccess' : undefined,
+    ...unattendedModes(provider, automation.runtime),
     hiddenFromThreads: false,
     channelId: DEFAULT_WORKSPACE_CHANNEL_ID,
     automationRunId: runId,
     skipTitleGeneration: true,
+  };
+}
+
+/**
+ * A run a bot does: a task of its own, on the bot's agent, named after the
+ * automation. It starts in the bot's own folder and belongs to no project,
+ * since the prompt says where the work is.
+ */
+function buildBotRunPayload(automation: AutomationDefinition, runId: string, bot: AutomationBotRun): SessionStartPayload {
+  const provider = (bot.options.provider || 'claude') as AgentProvider;
+  return {
+    ...bot.options,
+    ...unattendedModes(provider),
+    provider,
+    title: automation.name,
+    prompt: automation.prompt,
+    effectivePrompt: automation.prompt + bot.context,
+    cwd: bot.folder,
+    projectCwd: null,
+    chat: true,
+    envMode: 'local',
+    hiddenFromThreads: false,
+    automationRunId: runId,
+    skipTitleGeneration: true,
+    // Listed for the person, who is doing something else: it does not take the window over.
+    background: true,
   };
 }
 
@@ -58,11 +110,14 @@ export class AutomationScheduler {
   constructor(
     private readonly startSession: AutomationSessionStarter,
     private readonly emitChanged: AutomationChangeEmitter,
+    private readonly botRun: AutomationBotResolver,
     private readonly pollIntervalMs = DEFAULT_POLL_INTERVAL_MS
   ) {}
 
   start(): void {
     if (this.timer) return;
+    // A run cut off when the app closed would read as running for good, and keep its automation from ever being due.
+    if (sessions.closeInterruptedAutomationRuns() > 0) this.emitChanged();
     this.timer = setInterval(() => {
       void this.tick();
     }, this.pollIntervalMs);
@@ -110,7 +165,16 @@ export class AutomationScheduler {
     this.emitChanged();
 
     try {
-      const sessionId = await this.startSession(buildAutomationSessionPayload(automation, run.id));
+      const bot = automation.botId ? this.botRun(automation) : null;
+      if (bot && 'error' in bot) {
+        sessions.finishAutomationRun(run.id, 'failed', bot.error);
+        this.emitChanged();
+        return { ok: false, message: bot.error };
+      }
+      const sessionId = bot
+        ? // The task is the bot's as soon as it exists, before its agent has said a word.
+          await this.startSession(buildBotRunPayload(automation, run.id, bot), (created) => bot.assign(created))
+        : await this.startSession(buildAutomationSessionPayload(automation, run.id));
       if (!sessionId) {
         sessions.finishAutomationRun(run.id, 'failed', 'Automation session did not start.');
         this.emitChanged();

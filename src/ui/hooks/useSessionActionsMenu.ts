@@ -190,7 +190,7 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
       : []),
     { id: 'rename', label: 'Rename…', icon: 'rename', enabled: session.source !== 'claude_remote' },
     { id: 'pin', label: session.pinned ? 'Unpin' : 'Pin', icon: 'pin' },
-    // A conversation the person keeps coming back to can be given a name, notes and routines (shared/bots.ts).
+    // A conversation the person keeps coming back to can be given a name, a job and notes (shared/bots.ts).
     ...(useBotStore.getState().bots.some((bot) => bot.sessionId === session.id)
       ? [
           { id: 'edit-bot' as const, label: 'Edit bot…', icon: 'bot' as const },
@@ -342,7 +342,7 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
         if (!bot) break;
         const confirmed = await confirmDialog({
           title: `Stop ${bot.name} being a bot?`,
-          description: 'It becomes an ordinary conversation again and its routines are removed. Its folder and notes stay where they are.',
+          description: 'It becomes an ordinary conversation again and the automations it runs are removed. Its folder and notes stay where they are.',
           confirmLabel: 'Stop being a bot',
         });
         if (!confirmed) break;

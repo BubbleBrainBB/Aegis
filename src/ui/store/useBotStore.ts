@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotRoutineDraft, BotRoutineInfo, BotTaskInfo } from '../../shared/bots';
+import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../../shared/bots';
 
 type BotState = {
   bots: BotInfo[];
@@ -7,7 +7,6 @@ type BotState = {
   tasks: BotTaskInfo[];
   loaded: boolean;
   /** Per bot, once its card was opened. */
-  routines: Record<string, BotRoutineInfo[]>;
   notes: Record<string, BotNoteInfo[]>;
   load: () => Promise<void>;
   /** Read again what is shown: the list, and the details of bots whose card was opened. */
@@ -18,7 +17,6 @@ type BotState = {
   create: (draft: BotCreateDraft) => Promise<BotResult<{ bot: BotInfo; started: boolean }>>;
   update: (botId: string, draft: BotDraft) => Promise<BotResult<{ bot: BotInfo }>>;
   remove: (botId: string) => Promise<BotResult<{ sessionId: string }>>;
-  saveRoutine: (botId: string, draft: BotRoutineDraft, routineId?: string) => Promise<BotResult<{ routine: BotRoutineInfo }>>;
 };
 
 let loading: Promise<void> | null = null;
@@ -37,7 +35,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   bots: [],
   tasks: [],
   loaded: false,
-  routines: {},
   notes: {},
 
   load: () => {
@@ -56,8 +53,8 @@ export const useBotStore = create<BotState>((set, get) => ({
       const [bots, tasks] = await Promise.all([window.electron.bots.list(), readTasks()]);
       const alive = new Set(bots.map((bot) => bot.id));
       const keep = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => alive.has(id)));
-      set((state) => ({ bots, tasks, loaded: true, routines: keep(state.routines), notes: keep(state.notes) }));
-      await Promise.all(Object.keys(get().routines).map((id) => get().loadDetails(id)));
+      set((state) => ({ bots, tasks, loaded: true, notes: keep(state.notes) }));
+      await Promise.all(Object.keys(get().notes).map((id) => get().loadDetails(id)));
     } catch {
       // The list shown stays; the next change reads it again.
     }
@@ -65,8 +62,8 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   loadDetails: async (botId) => {
     try {
-      const [routines, notes] = await Promise.all([window.electron.bots.routines(botId), window.electron.bots.notes(botId)]);
-      set((state) => ({ routines: { ...state.routines, [botId]: routines }, notes: { ...state.notes, [botId]: notes } }));
+      const notes = await window.electron.bots.notes(botId);
+      set((state) => ({ notes: { ...state.notes, [botId]: notes } }));
     } catch {
       // Shown as it was.
     }
@@ -94,12 +91,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   remove: async (botId) => {
     const result = await window.electron.bots.remove(botId);
     if (result.ok) await get().refresh();
-    return result;
-  },
-
-  saveRoutine: async (botId, draft, routineId) => {
-    const result = await window.electron.bots.saveRoutine(botId, draft, routineId);
-    if (result.ok) await get().loadDetails(botId);
     return result;
   },
 }));

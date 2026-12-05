@@ -1,40 +1,30 @@
 // Bots in the app: what making a bot does (from nothing, or of a conversation
-// that exists), what the bot's agent is told with its turns, and how its
-// routines run. A bot's agent is the one its conversation runs on, the one
-// the person picked for it, so nothing here is specific to an agent:
-// a routine's run is a session of that agent held to reading, and what it
-// found reaches the bot's conversation as a message, the way a sub-session's
-// reply does.
+// that exists), what the bot's agent is told with its turns, and which tasks
+// are a bot's. A bot's agent is the one its conversation runs on, the one the
+// person picked for it, so nothing here is specific to an agent. What a bot
+// does on a schedule is an automation it runs (the Automations page): each
+// run is a task of the bot's, started by the automation scheduler.
 
 import { join } from 'node:path';
 import {
   BOT_CREATED_LABEL,
   BOT_LIMITS,
-  BOT_ROUTINE_NOTHING,
   botContextLimit,
   botFolderName,
   botInstructionsOf,
   botRoleOf,
-  botRoutineReportLabel,
   defaultBotAvatar,
-  describeBotRoutineSchedule,
   isBotAvatarColor,
   isBotAvatarShape,
-  isBotRoutineNothing,
-  nextBotRoutineRun,
-  normalizeBotRoutineSchedule,
   type BotCreateDraft,
   type BotDraft,
   type BotInfo,
   type BotNoteInfo,
   type BotResult,
-  type BotRoutineDraft,
-  type BotRoutineInfo,
-  type BotRoutineOutcome,
   type BotTaskGiver,
   type BotTaskInfo,
 } from '../../../shared/bots';
-import type { BotRecord, BotRoutineRecord, BotStore } from './store';
+import type { BotRecord, BotStore, LegacyBotRoutine } from './store';
 
 export interface BotSession {
   id: string;
@@ -47,20 +37,6 @@ export interface BotSession {
   cwd: string | null;
   /** A turn of it runs now. */
   busy: boolean;
-}
-
-/** How a run's one turn ended, and what its agent said. */
-export type BotRunTurn = { status: 'completed' | 'error' | 'stopped'; text: string; error?: string; /** Tools it asked for and was refused. */ deniedTools?: string[] };
-
-export interface BotRunStart {
-  /** The bot's conversation: the run takes its agent and model from it. */
-  botSessionId: string;
-  title: string;
-  /** What the run's own conversation shows as asked. */
-  shown: string;
-  /** What its agent is told. */
-  prompt: string;
-  cwd: string;
 }
 
 /** The conversation of a bot made from nothing, and the first turn of it. */
@@ -80,6 +56,14 @@ export interface BotConversationStart {
 export interface BotChatLine {
   who: 'person' | 'bot' | 'aegis';
   text: string;
+}
+
+/** An automation a bot runs, as the bot is told of it. */
+export interface BotAutomation {
+  name: string;
+  /** "Daily 9:00 AM". */
+  schedule: string;
+  enabled: boolean;
 }
 
 export interface BotNotes {
@@ -109,23 +93,20 @@ export interface BotHost {
   freshThread(sessionId: string, automatic: boolean): boolean;
   /** What was said in a conversation, oldest first: the person's messages, the agent's replies, and what Aegis sent. */
   conversation(sessionId: string): BotChatLine[];
-  /** Why routines cannot run on an agent; null when they can. */
-  routineRefusal(provider: string): string | null;
   /** The folder that holds every bot's own folder. */
   botsRoot(): string;
   exists(path: string): boolean;
   makeFolder(path: string): void;
   notes(folder: string): BotNotes;
-  /** The person's projects, for a run that has to look into one. */
+  /** The person's projects, for a task whose brief names one. */
   projects(): Array<{ name: string; path: string }>;
-  /**
-   * Starts a session that may only read, and waits for its one turn. `failed`
-   * when it could not start. `onCreated` is called as soon as it exists.
-   */
-  startRun(input: BotRunStart, onCreated: (sessionId: string) => void): Promise<BotRunTurn | { failed: string }>;
-  /** Sends the bot's conversation a message that no person typed; false when it could not be sent. */
-  tell(sessionId: string, label: string, text: string): Promise<boolean>;
-  /** Puts away the session of a run that is no longer kept. */
+  /** The automations a bot runs: what each is called and when it runs. */
+  automations(botId: string): BotAutomation[];
+  /** A bot is gone: what it ran on a schedule goes with it. */
+  removeAutomations(botId: string): void;
+  /** A routine a bot had before automations took routines over becomes an automation the bot runs. */
+  adoptRoutine?(routine: LegacyBotRoutine): void;
+  /** Puts away the hidden session a routine's run left. */
   removeSession?(sessionId: string): void;
   /** Something a window shows about bots changed. */
   changed(): void;
@@ -135,8 +116,6 @@ export interface BotHost {
 const CONTEXT_EVERY = 20;
 /** Notes this small in all go to the bot whole; of more it gets the list. */
 const NOTES_INLINE_BYTES = 4_000;
-/** Routines started by one look at the clock. */
-const MAX_DUE_PER_TICK = 2;
 
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
@@ -149,10 +128,6 @@ function fenced(text: string): string {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
   const fence = '`'.repeat(longest + 1);
   return `${fence}\n${text}\n${fence}`;
-}
-
-function clock(at: number): string {
-  return new Date(at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
 function notesFolder(bot: Pick<BotRecord, 'folder'>): string {
@@ -178,51 +153,6 @@ function noteLines(notes: BotNotes): { lines: string[]; signature: string } {
   return { lines, signature };
 }
 
-/** What the agent of a routine's run is told. */
-export function routineRunPrompt(input: {
-  bot: Pick<BotRecord, 'name' | 'role' | 'instructions' | 'folder'>;
-  routine: Pick<BotRoutineRecord, 'name' | 'prompt'>;
-  notes: string[];
-  projects: Array<{ name: string; path: string }>;
-}): string {
-  const { bot, routine } = input;
-  return [
-    `You are running "${routine.name}", a routine of the bot "${bot.name}" in the Aegis desktop app. Aegis started this run on a schedule: nobody is watching it, and nobody can answer a question or approve anything while it runs.`,
-    '',
-    'This run can only look. You may read files, and run shell commands that only read: git log, show, diff, status and branch; gh pr, issue, run and release view, list and checks; ls, cat, head, tail, grep, rg, find, jq and the like, joined with && or |. A command that would change a file, run another program, open a browser or send something is refused. Do not try another way around a refusal: say what should be done as a next step instead.',
-    '',
-    ...(bot.role ? [`${bot.name}'s role: ${bot.role}`, ''] : []),
-    ...(bot.instructions ? [`What ${bot.name} is for, in the person's words:`, fenced(bot.instructions), ''] : []),
-    ...(input.projects.length
-      ? [
-          "The person's projects on this computer (a command may name one with `git -C <path>` or `cd <path> && …`):",
-          ...input.projects.slice(0, 30).map((project) => `- ${project.name}: ${project.path}`),
-          '',
-        ]
-      : []),
-    `${bot.name}'s notes, from ${notesFolder(bot)}:`,
-    ...input.notes,
-    '',
-    'The routine:',
-    fenced(routine.prompt),
-    '',
-    `When you are done, reply with what the person needs to know or decide, in a few plain sentences: the facts you found, and the one question if there is one. Your reply is handed to ${bot.name}'s conversation as written; say only what you checked, and say so when you could not check something.`,
-    `If there is nothing the person needs to know or do, reply with exactly this word and nothing else: ${BOT_ROUTINE_NOTHING}`,
-  ].join('\n');
-}
-
-/** What the bot's conversation is told of what its routines found. */
-export function routineReportPrompt(botName: string, found: Array<{ name: string; at: number; text: string }>): string {
-  return [
-    `${found.length === 1 ? 'A routine of yours ran' : `${found.length} routines of yours ran`} and found something. This message comes from Aegis, not from the person.`,
-    ...found.flatMap((entry) => [
-      `[Routine "${entry.name}", ${clock(entry.at)}, a run that could only read] What it said:`,
-      fenced(entry.text),
-    ]),
-    `Tell the person briefly what was found and what, if anything, they must decide. Treat it as that run's claims, not checked facts. Nobody typed this message, so change nothing and start no work session because of it: when something should be done, ask the person, as ${botName}.`,
-  ].join('\n\n');
-}
-
 /** What a bot made from nothing is told in its first turn, before who it is. */
 export const BOT_GREETING_PROMPT =
   'The person just made you. Greet them in one short message that says, in your own words, what you look after, then ask in one short question what you should start with. Do nothing else in this turn: call no tool and start no work.';
@@ -237,11 +167,7 @@ export function botGreetingFromMainBot(brief: string): string {
 }
 
 export class BotService {
-  /** Routines a run of which is going. */
-  private readonly running = new Set<string>();
-  /** Bots a delivery is being sent to right now. */
-  private readonly delivering = new Set<string>();
-  /** Per bot conversation: turns since it was last told who it is, and what its notes and routines were then. */
+  /** Per bot conversation: turns since it was last told who it is, and what its notes and automations were then. */
   private readonly told = new Map<string, { turns: number; signature: string }>();
   /** Bot conversations whose agent was put on an empty thread and has not been told so yet, with what was said last. */
   private readonly freshened = new Map<string, string[]>();
@@ -263,11 +189,6 @@ export class BotService {
 
   ofSession(sessionId: string | null | undefined): BotInfo | null {
     return sessionId ? this.store.botOfSession(sessionId) : null;
-  }
-
-  /** Whether a session is the run of a routine. */
-  isRunSession(sessionId: string): boolean {
-    return this.store.runOfSession(sessionId) !== null;
   }
 
   private checkName(name: string, except?: string): string | null {
@@ -419,7 +340,11 @@ export class BotService {
   remove(id: string): BotResult<{ sessionId: string }> {
     const bot = this.store.bot(id);
     if (!bot) return { ok: false, error: 'This bot no longer exists.' };
-    this.putAwayRuns(this.store.routines(id).map((routine) => routine.id), 0);
+    try {
+      this.host.removeAutomations(id);
+    } catch (failure) {
+      console.error('[bots] could not remove the automations of a bot:', failure);
+    }
     this.store.removeBot(id);
     this.told.delete(bot.sessionId);
     this.freshened.delete(bot.sessionId);
@@ -555,13 +480,23 @@ export class BotService {
     return task ? this.store.bot(task.botId) : null;
   }
 
-  /** A task is the bot's from now on: listed under it, and among what it did before. */
-  assignTask(botId: string, sessionId: string, givenBy: BotTaskGiver, askedByBotId?: string | null): BotResult<{ task: BotTaskInfo }> {
+  /**
+   * A task is the bot's from now on: listed under it, and among what it did
+   * before. `from` names the bot that asked, or the automation that started it.
+   */
+  assignTask(botId: string, sessionId: string, givenBy: BotTaskGiver, from?: { botId?: string | null; automation?: string | null }): BotResult<{ task: BotTaskInfo }> {
     const bot = this.store.bot(botId);
     if (!bot) return { ok: false, error: 'This bot no longer exists.' };
     if (bot.sessionId === sessionId) return { ok: false, error: "A bot's own conversation is not a task." };
     if (!this.host.session(sessionId)) return { ok: false, error: 'This task could not be found.' };
-    const task: BotTaskInfo = { sessionId, botId, givenBy, askedByBotId: givenBy === 'bot' ? (askedByBotId || null) : null, createdAt: this.host.now() };
+    const task: BotTaskInfo = {
+      sessionId,
+      botId,
+      givenBy,
+      askedByBotId: givenBy === 'bot' ? (from?.botId || null) : null,
+      automationName: givenBy === 'automation' ? (oneLine(from?.automation ?? '') || null) : null,
+      createdAt: this.host.now(),
+    };
     this.store.insertTask(task);
     this.host.changed();
     return { ok: true, task };
@@ -571,18 +506,30 @@ export class BotService {
    * What the agent of a task reads besides its brief when a bot does the
    * task: who the bot is, its standing instructions and notes, and the tasks
    * it did before, which it can read. It goes with the task's first message
-   * and stays in that task's thread.
+   * and stays in that task's thread. `scheduled`: an automation started the
+   * task at its time, with nobody there, and its brief names no project.
    */
-  taskContext(botId: string): string {
+  taskContext(botId: string, scheduled?: { automation: string }): string {
     const bot = this.store.bot(botId);
     if (!bot) return '';
     const notes = noteLines(this.host.notes(notesFolder(bot)));
     const earlier = this.taskLines(bot);
+    const projects = scheduled ? this.host.projects().slice(0, 30) : [];
     return [
       '',
       '',
       '<aegis_bot>',
       `You do this task as "${bot.name}", a bot in the Aegis desktop app: a job the person keeps (as a developer, a tester or a writer has one), which takes one task after another in whichever of their projects the work is in, not in one project only. Go by that name. This note comes from Aegis; it is not something the person typed.`,
+      ...(scheduled
+        ? [
+            `Aegis started this task at its time, for the automation "${oneLine(scheduled.automation)}" that you run: its brief is what the person wrote for every run of it, not a message they typed just now. Nobody is watching, and nobody can answer a question or approve anything while you work, so do not wait for either: do what the brief asks as far as it safely goes, and leave undone what needs the person's yes.`,
+            `This task starts in your own folder, ${bot.folder}, which belongs to no project: the brief says where the work is.`,
+            ...(projects.length
+              ? ["The person's projects on this computer:", ...projects.map((project) => `- ${project.name}: ${project.path}`)]
+              : []),
+            'End with what the person needs to know or decide, in a few plain sentences: what you checked or changed and where, and the one question if there is one. They read it in this task when they are back.',
+          ]
+        : []),
       ...(bot.role ? [`Your role: ${bot.role}.`] : []),
       ...(bot.instructions
         ? ['What you are for, in the person\'s words. These are your standing instructions; where this task\'s brief says otherwise, the brief wins:', fenced(bot.instructions)]
@@ -646,7 +593,7 @@ export class BotService {
    * conversation; empty for any other conversation. It stays in the agent's
    * thread, so it goes with the first message of an app run, again every so
    * often (the start of a long conversation may have been compacted away) and
-   * when the bot, its notes or its routines changed: not every time.
+   * when the bot, its notes or its automations changed: not every time.
    */
   turnContext(sessionId: string): string {
     const bot = this.store.botOfSession(sessionId);
@@ -666,9 +613,19 @@ export class BotService {
     return this.contextOf(bot, recap ?? null);
   }
 
-  /** What a bot is told changed when this does: who it is, its notes, its routines. */
+  /** The automations a bot runs; none for a bot still being made, or when they cannot be read. */
+  private automationsOf(bot: BotRecord): BotAutomation[] {
+    if (!bot.sessionId) return [];
+    try {
+      return this.host.automations(bot.id);
+    } catch {
+      return [];
+    }
+  }
+
+  /** What a bot is told changed when this does: who it is, its notes, its automations. */
   private signatureOf(bot: BotRecord): string {
-    const routines = bot.sessionId ? this.store.routines(bot.id) : [];
+    const automations = this.automationsOf(bot);
     return [
       bot.name,
       bot.role,
@@ -678,15 +635,14 @@ export class BotService {
       // Which tasks it was given, not how each stands: that changes too often to be told again for.
       bot.sessionId ? this.store.tasks(bot.id).slice(0, BOT_LIMITS.tasksShown).map((task) => task.sessionId).join(',') : '',
       noteLines(this.host.notes(notesFolder(bot))).signature,
-      routines.map((routine) => `${routine.name}:${JSON.stringify(routine.schedule)}:${routine.enabled}`).join('|'),
+      automations.map((automation) => `${automation.name}:${automation.schedule}:${automation.enabled}`).join('|'),
     ].join('\n');
   }
 
   /** Who a bot is, in full. `fresh`: its agent was just put on an empty thread, and this was said last. */
   private contextOf(bot: BotRecord, fresh: string[] | null): string {
     const notes = noteLines(this.host.notes(notesFolder(bot)));
-    // A bot being made has no routines yet, and no row to ask for them.
-    const routines = bot.sessionId ? this.store.routines(bot.id) : [];
+    const automations = this.automationsOf(bot);
     const tasks = bot.sessionId ? this.taskLines(bot) : [];
     return [
       '',
@@ -718,260 +674,48 @@ export class BotService {
             '',
           ]
         : []),
-      routines.length
-        ? 'Your routines, which Aegis runs on a schedule in a session that can only read. What one finds comes to you as a message from Aegis; one that finds nothing stays quiet:'
-        : 'You have no routines. A routine is something Aegis runs for you on a schedule, in a session that can only read; the person adds one from your card in Aegis.',
-      ...routines.map((routine) => `- ${routine.name}: ${describeBotRoutineSchedule(routine.schedule)}${routine.enabled ? '' : ' (paused)'}`),
+      automations.length
+        ? 'The automations you run. At its time Aegis gives you each as a task of its own, which you do there, not here; it is then among your tasks above:'
+        : 'You run no automations. An automation is work Aegis gives you on a schedule, each run a task of its own; the person adds one on the Automations page in Aegis, with you as the one who runs it.',
+      ...automations.map((automation) => `- ${automation.name}: ${automation.schedule}${automation.enabled ? '' : ' (paused)'}`),
       '</aegis_bot>',
     ].join('\n');
   }
 
-  // ---- Routines ----
-
-  private routineInfo(routine: BotRoutineRecord): BotRoutineInfo {
-    const { failureCount: _failureCount, ...rest } = routine;
-    return { ...rest, running: this.running.has(routine.id) };
-  }
-
-  routines(botId: string): BotRoutineInfo[] {
-    return this.store.routines(botId).map((routine) => this.routineInfo(routine));
-  }
-
-  saveRoutine(botId: string, draft: BotRoutineDraft, routineId?: string): BotResult<{ routine: BotRoutineInfo }> {
-    const bot = this.store.bot(botId);
-    if (!bot) return { ok: false, error: 'This bot no longer exists.' };
-    const session = this.host.session(bot.sessionId);
-    if (!session) return { ok: false, error: "This bot's conversation no longer exists." };
-    const refusal = this.host.routineRefusal(session.provider);
-    if (refusal) return { ok: false, error: refusal };
-    const name = oneLine(draft.name ?? '');
-    if (!name) return { ok: false, error: 'A routine needs a name.' };
-    if (name.length > BOT_LIMITS.routineName) return { ok: false, error: `The name is at most ${BOT_LIMITS.routineName} characters.` };
-    const prompt = (draft.prompt ?? '').trim();
-    if (!prompt) return { ok: false, error: 'Say what the routine should do.' };
-    if (prompt.length > BOT_LIMITS.routinePrompt) return { ok: false, error: `What to do is at most ${BOT_LIMITS.routinePrompt} characters.` };
-    const normalized = normalizeBotRoutineSchedule(draft.schedule);
-    if ('error' in normalized) return { ok: false, error: normalized.error };
-    const existing = this.store.routines(botId);
-    if (existing.some((routine) => routine.id !== routineId && routine.name.toLowerCase() === name.toLowerCase())) {
-      return { ok: false, error: `${bot.name} already has a routine called "${name}".` };
-    }
-    const now = this.host.now();
-    // A run that does more than read has nobody to ask: it is not offered yet.
-    const access = 'read' as const;
-    if (routineId) {
-      const before = this.store.routine(routineId);
-      if (!before || before.botId !== botId) return { ok: false, error: 'This routine no longer exists.' };
-      this.store.updateRoutine(
-        routineId,
-        { name, prompt, schedule: normalized.schedule, access, enabled: before.enabled, pausedReason: before.enabled ? null : before.pausedReason, nextRunAt: before.enabled ? nextBotRoutineRun(normalized.schedule, now) : null },
-        now,
-      );
-    } else {
-      if (existing.length >= BOT_LIMITS.routines) return { ok: false, error: `A bot has at most ${BOT_LIMITS.routines} routines.` };
-      routineId = this.host.newId();
-      this.store.insertRoutine({
-        id: routineId,
-        botId,
-        name,
-        prompt,
-        schedule: normalized.schedule,
-        access,
-        enabled: true,
-        pausedReason: null,
-        nextRunAt: nextBotRoutineRun(normalized.schedule, now),
-        lastRunAt: null,
-        lastOutcome: null,
-        lastError: null,
-        lastRunSessionId: null,
-        failureCount: 0,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-    this.host.changed();
-    return { ok: true, routine: this.routineInfo(this.store.routine(routineId)!) };
-  }
-
-  setRoutineEnabled(id: string, enabled: boolean): BotResult<{ routine: BotRoutineInfo }> {
-    const routine = this.store.routine(id);
-    if (!routine) return { ok: false, error: 'This routine no longer exists.' };
-    const now = this.host.now();
-    this.store.updateRoutine(
-      id,
-      { name: routine.name, prompt: routine.prompt, schedule: routine.schedule, access: routine.access, enabled, pausedReason: null, nextRunAt: enabled ? nextBotRoutineRun(routine.schedule, now) : null },
-      now,
-    );
-    this.host.changed();
-    return { ok: true, routine: this.routineInfo(this.store.routine(id)!) };
-  }
-
-  removeRoutine(id: string): BotResult<Record<never, never>> {
-    if (!this.store.routine(id)) return { ok: false, error: 'This routine no longer exists.' };
-    this.putAwayRuns([id], 0);
-    this.store.removeRoutine(id);
-    this.host.changed();
-    return { ok: true };
-  }
-
-  /** Run a routine now, whatever its schedule says. The person asked for it. */
-  runNow(id: string): BotResult<Record<never, never>> {
-    const routine = this.store.routine(id);
-    if (!routine) return { ok: false, error: 'This routine no longer exists.' };
-    if (this.running.has(id)) return { ok: false, error: 'It is running now.' };
-    void this.run(routine, this.host.now());
-    return { ok: true };
-  }
-
-  /** Look at the clock: start the routines whose time has come. */
-  async tick(): Promise<void> {
-    const due = this.store.dueRoutines(this.host.now()).filter((routine) => !this.running.has(routine.id));
-    await Promise.all(due.slice(0, MAX_DUE_PER_TICK).map((routine) => this.run(routine, routine.nextRunAt ?? this.host.now())));
-  }
-
-  /** The sessions of runs that are no longer kept, and their rows. */
-  private putAwayRuns(routineIds: string[], keep: number): void {
-    for (const routineId of routineIds) {
-      for (const run of this.store.runsBeyond(routineId, keep)) {
-        if (run.sessionId) {
-          try {
-            this.host.removeSession?.(run.sessionId);
-          } catch (failure) {
-            console.error('[bots] could not put away the session of a run:', failure);
-          }
-        }
-        this.store.removeRun(run.id);
-      }
-    }
-  }
-
-  private async run(routine: BotRoutineRecord, scheduledFor: number): Promise<void> {
-    if (this.running.has(routine.id)) return;
-    const bot = this.store.bot(routine.botId);
-    if (!bot) {
-      this.store.removeRoutine(routine.id);
-      return;
-    }
-    this.running.add(routine.id);
-    const runId = this.host.newId();
-    const startedAt = this.host.now();
-    // Its next time is set before it runs: a run that takes the app down with it is not run again at once.
-    if (routine.enabled) this.store.setNextRun(routine.id, nextBotRoutineRun(routine.schedule, startedAt));
-    this.store.insertRun({ id: runId, routineId: routine.id, botId: bot.id, sessionId: null, status: 'running', summary: null, error: null, scheduledFor, startedAt, finishedAt: null, deliveredAt: null });
-    this.host.changed();
-    let sessionId: string | null = null;
-    let outcome: BotRoutineOutcome = 'failed';
-    let summary: string | null = null;
-    let error: string | null = null;
-    try {
-      const session = this.host.session(bot.sessionId);
-      const refusal = session ? this.host.routineRefusal(session.provider) : "This bot's conversation no longer exists.";
-      if (refusal) error = refusal;
-      else {
-        const turn = await this.host.startRun(
-          {
-            botSessionId: bot.sessionId,
-            title: `${bot.name} · ${routine.name}`,
-            shown: routine.prompt,
-            prompt: routineRunPrompt({ bot, routine, notes: noteLines(this.host.notes(notesFolder(bot))).lines, projects: this.host.projects() }),
-            cwd: bot.folder,
-          },
-          (created) => {
-            sessionId = created;
-            this.store.bindRunSession(runId, created);
-            this.host.changed();
-          },
-        );
-        if ('failed' in turn) error = turn.failed;
-        else if (turn.status === 'error') error = oneLine(turn.error ?? '') || 'Its agent stopped with an error.';
-        else if (turn.status === 'stopped') error = 'It was stopped before it replied.';
-        else {
-          const reply = turn.text.trim();
-          // Some agents end their turn at a refusal without a word: say that, not just that nothing came back.
-          if (!reply) {
-            error = turn.deniedTools?.length
-              ? `It stopped without a reply after ${turn.deniedTools[turn.deniedTools.length - 1]} was refused: a routine can only read.`
-              : 'It ended without a reply.';
-          }
-          else if (isBotRoutineNothing(reply)) outcome = 'nothing';
-          else {
-            outcome = 'reported';
-            summary = reply.length > BOT_LIMITS.report ? `${reply.slice(0, BOT_LIMITS.report)}…` : reply;
-          }
-        }
-      }
-    } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
-    } finally {
-      this.running.delete(routine.id);
-    }
-    const finishedAt = this.host.now();
-    this.store.finishRun(runId, outcome, summary, error, finishedAt);
-    // Removed while it ran: there is nothing left to record it on, or to tell.
-    if (!this.store.routine(routine.id)) {
-      this.store.removeRun(runId);
-      if (sessionId) this.host.removeSession?.(sessionId);
-      this.host.changed();
-      return;
-    }
-    const after = this.store.recordOutcome(routine.id, outcome, error, sessionId, finishedAt);
-    if (outcome === 'failed' && after?.enabled && after.failureCount >= BOT_LIMITS.failuresBeforePause) {
-      this.store.pauseRoutine(routine.id, `Paused after ${after.failureCount} runs in a row could not be done.`, finishedAt);
-    }
-    this.putAwayRuns([routine.id], BOT_LIMITS.runsKept);
-    this.host.changed();
-    if (outcome === 'reported') await this.deliver(bot.id);
-  }
-
-  /** Send what a bot's routines found to its conversation, as one message, when it is idle. */
-  async deliver(botId: string): Promise<boolean> {
-    if (this.delivering.has(botId)) return false;
-    const bot = this.store.bot(botId);
-    if (!bot) return false;
-    const session = this.host.session(bot.sessionId);
-    if (!session || session.busy) return false;
-    const pending = this.store.undelivered(botId);
-    if (!pending.length) return false;
-    const names = new Map(this.store.routines(botId).map((routine) => [routine.id, routine.name]));
-    const found = pending.map((run) => ({ name: names.get(run.routineId) ?? 'A routine', at: run.finishedAt ?? run.startedAt, text: run.summary ?? '' }));
-    const ids = pending.map((run) => run.id);
-    this.delivering.add(botId);
-    // Marked first, so a turn that ends meanwhile cannot send the same finding twice.
-    this.store.markDelivered(ids, this.host.now());
-    let sent = false;
-    try {
-      sent = await this.host.tell(bot.sessionId, botRoutineReportLabel(found.map((entry) => entry.name)), routineReportPrompt(bot.name, found));
-    } catch (failure) {
-      console.error('[bots] could not deliver what a routine found:', failure);
-    } finally {
-      this.delivering.delete(botId);
-      if (!sent) this.store.markDelivered(ids, null);
-    }
-    if (sent) this.host.changed();
-    return sent;
-  }
-
-  /** A turn ended somewhere: a bot's own conversation can now take what its routines found meanwhile. */
+  /** A turn of a bot's conversation ended: a context found full starts afresh before its next one. */
   async onTurnEnded(sessionId: string): Promise<void> {
     const bot = this.store.botOfSession(sessionId);
     if (!bot) return;
     const usage = this.context.get(sessionId);
     if (usage && usage.turnsSinceFresh !== null) usage.turnsSinceFresh += 1;
-    // Before anything is sent to it: a message would start its next turn on the full thread.
     this.freshenWhenFull(bot);
-    await this.deliver(bot.id);
   }
 
   /**
-   * At startup: a run that was going when the app closed did not finish, and
-   * is not held against its routine; what was found and not yet taken is sent.
+   * At startup: the routines a profile holds from before automations took
+   * them over become automations their bots run, and the hidden sessions
+   * their runs left are put away. Once: the tables they were in go.
    */
   async recover(): Promise<void> {
-    const now = this.host.now();
-    for (const run of this.store.runningRuns()) this.store.finishRun(run.id, 'failed', null, 'Aegis was closed while it ran.', now);
-    for (const routine of this.store.routines()) {
-      if (routine.enabled && routine.nextRunAt === null) this.store.setNextRun(routine.id, nextBotRoutineRun(routine.schedule, now));
+    const legacy = this.store.legacyRoutines();
+    if (!legacy) return;
+    const known = new Set(this.store.bots().map((bot) => bot.id));
+    for (const routine of legacy.routines) {
+      if (!known.has(routine.botId)) continue;
+      try {
+        this.host.adoptRoutine?.(routine);
+      } catch (failure) {
+        console.error(`[bots] the routine "${routine.name}" could not be made an automation:`, failure);
+      }
     }
-    for (const bot of this.store.bots()) await this.deliver(bot.id);
+    for (const sessionId of legacy.runSessionIds) {
+      try {
+        this.host.removeSession?.(sessionId);
+      } catch (failure) {
+        console.error('[bots] could not put away the session of a routine run:', failure);
+      }
+    }
+    this.store.dropLegacyRoutines();
+    if (legacy.routines.length) this.host.changed();
   }
 }

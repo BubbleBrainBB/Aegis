@@ -111,6 +111,18 @@ app.whenReady().then(async()=>{
   await toggleSidebar();await until(sidebarWidth+'>200','open on the canvas');
   await goHome();await delay(400);assert.ok(await js(sidebarWidth)>200,'it stays open across the section');
   await click('nav[aria-label="Sections"] button[aria-label="Home"]');await delay(400);assert.ok(await js(sidebarWidth)>200,'Home has the sidebar');
+  // Automations is a full page too: the sidebar folds away for it, the window controls move onto the page, and Home has the sidebar back.
+  await click('nav[aria-label="Sections"] button[aria-label="Automations"]');
+  await until('[...document.querySelectorAll("h1")].some(h=>h.textContent.trim()==="Automations")','the Automations page');
+  await until(sidebarWidth+'===0','the sidebar folds away on the Automations page');
+  assert.equal(await js('qa.app.getState().sidebarCollapsed'),false,'the saved sidebar state is left alone');
+  assert.equal(await js('!!document.querySelector("nav[aria-label=\'Sections\'] button[aria-label=\'Automations\']")'),true,'the rail stays');
+  await delay(350);await shot('automations-page');
+  await toggleSidebar();await until(sidebarWidth+'>200','the toggle opens it for this visit');
+  await click('nav[aria-label="Sections"] button[aria-label="Home"]');await delay(400);assert.ok(await js(sidebarWidth)>200,'Home has the sidebar');
+  await click('nav[aria-label="Sections"] button[aria-label="Automations"]');
+  await until(sidebarWidth+'===0','the next visit to Automations starts folded');
+  await click('nav[aria-label="Sections"] button[aria-label="Home"]');await delay(400);assert.ok(await js(sidebarWidth)>200,'Home has the sidebar again');
   await click('nav[aria-label="Sections"] button[aria-label="Design"]');
   await until('!!document.querySelector("[data-design-home]")','the designs home again');
   await until(sidebarWidth+'===0','the next visit starts folded');

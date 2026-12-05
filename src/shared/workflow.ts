@@ -11,8 +11,8 @@ export type WorkflowSessionPolicy = {
   readOnly: boolean;
   /**
    * A read-only session that may still run shell commands that only read
-   * (shared/read-only-commands.ts): the run of a bot's routine, which has to
-   * look at pull requests and checks. Every other command stays refused.
+   * (shared/read-only-commands.ts), for one that has to look at pull requests
+   * and checks. Every other command stays refused.
    */
   readCommands?: boolean;
 };

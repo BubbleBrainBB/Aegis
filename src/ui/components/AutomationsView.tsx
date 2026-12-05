@@ -3,7 +3,9 @@ import * as Dialog from '@/ui/components/ui/dialog';
 import { toast } from 'sonner';
 import {
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   FolderOpen,
   Loader2,
@@ -14,7 +16,12 @@ import {
   Workflow,
   X,
 } from './icons';
+import * as DropdownMenu from './ui/dropdown-menu';
+import { BotAvatar } from './bots/BotAvatar';
+import { describeAutomationSchedule } from '../../shared/automations';
+import type { BotInfo } from '../../shared/bots';
 import { useAppStore } from '../store/useAppStore';
+import { ensureBotsLoaded, useBotStore } from '../store/useBotStore';
 import { useClaudeModelConfig } from '../hooks/useClaudeModelConfig';
 import { useCodexModelConfig } from '../hooks/useCodexModelConfig';
 import { useOpencodeModelConfig } from '../hooks/useOpencodeModelConfig';
@@ -32,6 +39,8 @@ type AutomationFormState = {
   name: string;
   projectCwd: string;
   prompt: string;
+  /** The bot that runs it; null when an agent does, the one `provider` names. */
+  botId: string | null;
   provider: AgentProvider;
   model: string;
   scheduleKind: AutomationSchedule['kind'];
@@ -110,6 +119,7 @@ function createEmptyForm(projectCwd: string | null, model = ''): AutomationFormS
     name: '',
     projectCwd: projectCwd || '',
     prompt: '',
+    botId: null,
     provider: 'claude',
     model,
     scheduleKind: 'daily',
@@ -127,6 +137,7 @@ function formFromAutomation(automation: AutomationDefinition): AutomationFormSta
     name: automation.name,
     projectCwd: automation.projectCwd,
     prompt: automation.prompt,
+    botId: automation.botId,
     provider: automation.runtime.provider,
     model: automation.runtime.model || '',
     scheduleKind: automation.schedule.kind,
@@ -152,13 +163,19 @@ function scheduleFromForm(form: AutomationFormState): AutomationSchedule {
 }
 
 function inputFromForm(form: AutomationFormState): UpsertAutomationInput {
-  return {
+  const common = {
     id: form.id,
     name: form.name,
-    projectCwd: form.projectCwd,
     prompt: form.prompt,
     enabled: form.enabled,
     schedule: scheduleFromForm(form),
+  };
+  // A bot runs it on its own agent, in whichever project the prompt names.
+  if (form.botId) return { ...common, botId: form.botId };
+  return {
+    ...common,
+    botId: null,
+    projectCwd: form.projectCwd,
     runtime: {
       provider: form.provider,
       model: form.model.trim() || null,
@@ -171,22 +188,9 @@ function formatDateTime(timestamp: number | null): string {
   return new Intl.DateTimeFormat(undefined, {
     month: 'short',
     day: 'numeric',
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
   }).format(new Date(timestamp));
-}
-
-function formatSchedule(schedule: AutomationSchedule): string {
-  if (schedule.kind === 'once') {
-    return `Once at ${formatDateTime(schedule.runAt || null)}`;
-  }
-  if (schedule.kind === 'weekly') {
-    return `Every ${DAY_LABELS[schedule.dayOfWeek ?? 1]} at ${schedule.timeOfDay || '09:00'}`;
-  }
-  if (schedule.kind === 'interval') {
-    return `Every ${schedule.intervalMinutes || 60} min`;
-  }
-  return `Daily at ${schedule.timeOfDay || '09:00'}`;
 }
 
 function projectName(cwd: string): string {
@@ -216,6 +220,13 @@ export function AutomationsView() {
   const [form, setForm] = useState<AutomationFormState>(() => createEmptyForm(projectCwd));
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const bots = useBotStore((state) => state.bots);
+  useEffect(() => ensureBotsLoaded(), []);
+  // The session of the run that is going now, per automation.
+  const running = useMemo(
+    () => new Map(snapshot.recentRuns.filter((run) => run.status === 'running').map((run) => [run.automationId, run.sessionId])),
+    [snapshot.recentRuns]
+  );
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -298,7 +309,10 @@ export function AutomationsView() {
     const options = modelOptions[provider] || [];
     setForm((current) => ({
       ...current,
+      botId: null,
       provider,
+      // An agent runs it in a project: the one in front, when none was picked yet.
+      projectCwd: current.projectCwd || projectCwd || projectOptions[0] || '',
       model: options.includes(current.model) ? current.model : options[0] || '',
     }));
   };
@@ -373,7 +387,7 @@ export function AutomationsView() {
                 Automations
               </h1>
               <p className="mt-1 max-w-2xl text-[13px] leading-5 text-[var(--text-secondary)]">
-                Schedule prompts to run in a selected project with a specific agent runtime. Each run creates a normal project session.
+                Schedule work for a bot or an agent. Each run is a task you can open.
               </p>
             </div>
             <button
@@ -436,14 +450,19 @@ export function AutomationsView() {
                 <div className="flex min-h-[180px] flex-col items-center justify-center px-6 text-center">
                   <Workflow className="h-8 w-8 text-[var(--text-muted)]" />
                   <div className="mt-3 text-[14px] font-semibold text-[var(--text-primary)]">No automations yet</div>
-                  <div className="mt-1 max-w-md text-[13px] leading-5 text-[var(--text-secondary)]">
-                    Add a scheduled task to run a prompt in one of your project workspaces.
-                  </div>
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border)]">
-                  {snapshot.automations.map((automation) => (
-                    <div key={automation.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(180px,0.7fr)_minmax(160px,0.55fr)_auto] lg:items-center">
+                  {snapshot.automations.map((automation) => {
+                    const bot = automation.botId ? (bots.find((entry) => entry.id === automation.botId) ?? null) : null;
+                    const isRunning = running.has(automation.id);
+                    const runSessionId = isRunning ? (running.get(automation.id) ?? null) : automation.lastRunSessionId;
+                    return (
+                    <div
+                      key={automation.id}
+                      data-automation-row={automation.id}
+                      className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(180px,0.7fr)_minmax(160px,0.55fr)_auto] lg:items-center"
+                    >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span
@@ -459,43 +478,63 @@ export function AutomationsView() {
                             {automation.name}
                           </button>
                         </div>
-                        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--text-secondary)]">
-                          <span className="inline-flex min-w-0 items-center gap-1">
-                            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">{projectName(automation.projectCwd)}</span>
-                          </span>
-                          <span>{providerLabel(automation.runtime.provider)}</span>
-                          {automation.runtime.model ? <span className="truncate">{automation.runtime.model}</span> : null}
+                        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--text-secondary)]" data-automation-run-by>
+                          {automation.botId ? (
+                            // A bot runs it: no project, its prompt says where the work is.
+                            <span className="inline-flex min-w-0 items-center gap-[5px]">
+                              {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={14} /> : null}
+                              <span className="truncate text-[var(--text-primary)]">{bot?.name ?? 'A bot that is gone'}</span>
+                              {bot?.role ? <span className="truncate text-[var(--text-muted)]">{bot.role}</span> : null}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="inline-flex min-w-0 items-center gap-[5px]">
+                                <span className="text-[var(--text-primary)]">{providerLabel(automation.runtime.provider)}</span>
+                                <span className="truncate text-[var(--text-muted)]">{automation.runtime.model || 'Default model'}</span>
+                              </span>
+                              <span className="inline-flex min-w-0 items-center gap-[5px]">
+                                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{projectName(automation.projectCwd)}</span>
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
                       <div className="text-[12px] text-[var(--text-secondary)]">
                         <div className="inline-flex items-center gap-1.5">
                           <Clock className="h-3.5 w-3.5" />
-                          {formatSchedule(automation.schedule)}
+                          {describeAutomationSchedule(automation.schedule)}
                         </div>
                         <div className="mt-1 text-[var(--text-muted)]">Next: {formatDateTime(automation.nextRunAt)}</div>
                       </div>
 
                       <button
                         type="button"
-                        onClick={() => openRunSession(automation.lastRunSessionId)}
-                        disabled={!automation.lastRunSessionId}
-                        className="text-left text-[12px] text-[var(--text-secondary)] disabled:cursor-default disabled:opacity-60"
+                        onClick={() => openRunSession(runSessionId)}
+                        disabled={!runSessionId}
+                        className="text-left text-[12px] text-[var(--text-secondary)] disabled:cursor-default"
+                        data-automation-standing
                       >
                         <div className="inline-flex items-center gap-1.5">
-                          {automation.lastRunStatus === 'completed' ? (
+                          {isRunning ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
+                          ) : automation.lastRunStatus === 'completed' ? (
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                           ) : automation.lastRunStatus === 'failed' ? (
                             <X className="h-3.5 w-3.5 text-red-500" />
                           ) : (
                             <Clock className="h-3.5 w-3.5" />
                           )}
-                          {automation.lastRunStatus || 'Never run'}
+                          {isRunning ? 'Running now' : automation.lastRunStatus === 'completed' ? 'Completed' : automation.lastRunStatus === 'failed' ? 'Failed' : 'Never run'}
                         </div>
-                        <div className="mt-1 text-[var(--text-muted)]">
-                          Runs {automation.runCount} · Failures {automation.failureCount}
-                        </div>
+                        {automation.pausedReason ? (
+                          <div className="mt-1 text-[var(--warning)]">{automation.pausedReason}</div>
+                        ) : (
+                          <div className="mt-1 text-[var(--text-muted)]">
+                            Runs {automation.runCount} · Failures {automation.failureCount}
+                          </div>
+                        )}
                       </button>
 
                       <div className="flex items-center justify-end gap-1">
@@ -536,7 +575,8 @@ export function AutomationsView() {
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -549,6 +589,7 @@ export function AutomationsView() {
         form={form}
         modelOptions={modelOptions[form.provider] || []}
         projectOptions={projectOptions}
+        bots={bots}
         saving={saving}
         onOpenChange={setDialogOpen}
         onFormChange={setForm}
@@ -564,6 +605,7 @@ function AutomationDialog({
   form,
   modelOptions,
   projectOptions,
+  bots,
   saving,
   onOpenChange,
   onFormChange,
@@ -574,6 +616,7 @@ function AutomationDialog({
   form: AutomationFormState;
   modelOptions: string[];
   projectOptions: string[];
+  bots: BotInfo[];
   saving: boolean;
   onOpenChange: (open: boolean) => void;
   onFormChange: (form: AutomationFormState | ((current: AutomationFormState) => AutomationFormState)) => void;
@@ -588,22 +631,21 @@ function AutomationDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[86vh] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-primary)] shadow-2xl">
-          <div className="flex items-start justify-between border-b border-[var(--border)] px-6 py-5">
-            <div>
-              <Dialog.Title className="text-[18px] font-semibold text-[var(--text-primary)]">
-                {form.id ? 'Edit automation' : 'Add automation'}
-              </Dialog.Title>
-              <Dialog.Description className="mt-1 text-[13px] text-[var(--text-secondary)]">
-                Runs create normal sessions in the selected project and automatically approve runtime prompts.
-              </Dialog.Description>
-            </div>
+        <Dialog.Content
+          aria-describedby={undefined}
+          data-automation-dialog
+          className="fixed left-1/2 top-1/2 z-50 flex max-h-[86vh] w-[min(720px,calc(100vw-40px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-primary)] shadow-2xl"
+        >
+          <div className="flex items-center justify-between px-6 pt-5">
+            <Dialog.Title className="text-[18px] font-semibold leading-6 text-[var(--text-primary)]">
+              {form.id ? 'Edit automation' : 'Add automation'}
+            </Dialog.Title>
             <Dialog.Close className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]">
               <X className="h-4 w-4" />
             </Dialog.Close>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 pb-5 pt-4">
             <Field label="Name">
               <input
                 value={form.name}
@@ -613,84 +655,78 @@ function AutomationDialog({
               />
             </Field>
 
-            <Field label="Project">
-              <div className="flex gap-2">
-                <select
-                  value={form.projectCwd}
-                  onChange={(event) => setField('projectCwd', event.target.value)}
-                  className="h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
-                >
-                  {form.projectCwd && !projectOptions.includes(form.projectCwd) ? (
-                    <option value={form.projectCwd}>{form.projectCwd}</option>
-                  ) : null}
-                  {projectOptions.map((cwd) => (
-                    <option key={cwd} value={cwd}>
-                      {projectName(cwd)} · {cwd}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const selected = await window.electron.selectDirectory();
-                    if (selected) setField('projectCwd', selected);
-                  }}
-                  className="inline-flex h-9 items-center gap-2 rounded-md border border-[var(--border)] px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  Browse
-                </button>
-              </div>
-            </Field>
+            <div className={form.botId ? '' : 'grid gap-4 md:grid-cols-2'}>
+              <Field label="Run by">
+                <RunByPicker bots={bots} botId={form.botId} provider={form.provider} onBot={(botId) => setField('botId', botId)} onProvider={onProviderChange} />
+              </Field>
+
+              {form.botId ? null : (
+                <Field label="Model">
+                  {modelOptions.length > 0 ? (
+                    <select
+                      value={form.model}
+                      onChange={(event) => setField('model', event.target.value)}
+                      className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
+                    >
+                      {!form.model ? <option value="">Default</option> : null}
+                      {modelOptions.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={form.model}
+                      onChange={(event) => setField('model', event.target.value)}
+                      className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
+                      placeholder="Default"
+                    />
+                  )}
+                </Field>
+              )}
+            </div>
+
+            {form.botId ? null : (
+              <Field label="Project">
+                <div className="flex gap-2">
+                  <select
+                    value={form.projectCwd}
+                    onChange={(event) => setField('projectCwd', event.target.value)}
+                    className="h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
+                  >
+                    {form.projectCwd && !projectOptions.includes(form.projectCwd) ? (
+                      <option value={form.projectCwd}>{form.projectCwd}</option>
+                    ) : null}
+                    {projectOptions.map((cwd) => (
+                      <option key={cwd} value={cwd}>
+                        {projectName(cwd)} · {cwd}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const selected = await window.electron.selectDirectory();
+                      if (selected) setField('projectCwd', selected);
+                    }}
+                    className="inline-flex h-9 items-center gap-2 rounded-md border border-[var(--border)] px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    Browse
+                  </button>
+                </div>
+              </Field>
+            )}
 
             <Field label="Prompt">
               <textarea
                 value={form.prompt}
                 onChange={(event) => setField('prompt', event.target.value)}
                 className="min-h-[168px] w-full resize-y rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 py-2 text-[13px] leading-5 text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
-                placeholder="Describe the recurring work this agent should perform..."
+                placeholder="Describe the recurring work..."
               />
             </Field>
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Agent Runtime">
-                <select
-                  value={form.provider}
-                  onChange={(event) => onProviderChange(event.target.value as AgentProvider)}
-                  className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
-                >
-                  {PROVIDERS.map((provider) => (
-                    <option key={provider.id} value={provider.id}>
-                      {provider.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Model">
-                {modelOptions.length > 0 ? (
-                  <select
-                    value={form.model}
-                    onChange={(event) => setField('model', event.target.value)}
-                    className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
-                  >
-                    {!form.model ? <option value="">Default</option> : null}
-                    {modelOptions.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    value={form.model}
-                    onChange={(event) => setField('model', event.target.value)}
-                    className="h-9 w-full rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--text-muted)]"
-                    placeholder="Default"
-                  />
-                )}
-              </Field>
-            </div>
 
             <Field label="Schedule">
               <div className="flex flex-wrap gap-2">
@@ -789,9 +825,84 @@ function AutomationDialog({
   );
 }
 
+const RUN_BY_ITEM = 'h-8 gap-2 px-2.5 py-0 text-[13px] text-[var(--text-primary)]';
+const RUN_BY_LABEL = 'px-2.5 pb-1 pt-1.5 text-[12px] font-medium normal-case tracking-normal';
+
+/**
+ * Who runs the automation, in one control: a bot (its face, name and role),
+ * or an agent as before. Bots come first.
+ */
+function RunByPicker({
+  bots,
+  botId,
+  provider,
+  onBot,
+  onProvider,
+}: {
+  bots: BotInfo[];
+  botId: string | null;
+  provider: AgentProvider;
+  onBot: (botId: string) => void;
+  onProvider: (provider: AgentProvider) => void;
+}) {
+  const bot = botId ? (bots.find((entry) => entry.id === botId) ?? null) : null;
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          data-automation-run-by-trigger
+          className="flex h-9 w-full items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-left text-[13px] text-[var(--text-primary)] outline-none focus-visible:border-[var(--text-muted)] data-[popup-open]:border-[var(--text-primary)]"
+        >
+          {botId ? (
+            <>
+              {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={16} /> : null}
+              <span className="truncate">{bot?.name ?? 'A bot that is gone'}</span>
+              {bot?.role ? <span className="truncate text-[var(--text-muted)]">{bot.role}</span> : null}
+            </>
+          ) : (
+            <span className="truncate">{providerLabel(provider)}</span>
+          )}
+          <span className="flex-1" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="start" sideOffset={4} className="w-[300px]" data-automation-run-by-menu>
+          {bots.length ? (
+            <>
+              <DropdownMenu.Group>
+              <DropdownMenu.Label className={RUN_BY_LABEL}>Bots</DropdownMenu.Label>
+              {bots.map((entry) => (
+                <DropdownMenu.Item key={entry.id} className={RUN_BY_ITEM} data-automation-run-by-option={`bot:${entry.id}`} onSelect={() => onBot(entry.id)}>
+                  <BotAvatar shape={entry.avatarShape} color={entry.avatarColor} size={16} />
+                  <span className="truncate">{entry.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-muted)]">{entry.role}</span>
+                  {entry.id === botId ? <Check className="h-3.5 w-3.5 shrink-0" /> : null}
+                </DropdownMenu.Item>
+              ))}
+              </DropdownMenu.Group>
+              <DropdownMenu.Separator />
+            </>
+          ) : null}
+          <DropdownMenu.Group>
+          <DropdownMenu.Label className={RUN_BY_LABEL}>Agents</DropdownMenu.Label>
+          {PROVIDERS.map((entry) => (
+            <DropdownMenu.Item key={entry.id} className={RUN_BY_ITEM} data-automation-run-by-option={`agent:${entry.id}`} onSelect={() => onProvider(entry.id)}>
+              <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+              {!botId && entry.id === provider ? <Check className="h-3.5 w-3.5 shrink-0" /> : null}
+            </DropdownMenu.Item>
+          ))}
+          </DropdownMenu.Group>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="block">
+    <div className="block" data-automation-field={label}>
       <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">{label}</span>
       {children}
     </div>

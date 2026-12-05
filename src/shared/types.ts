@@ -943,11 +943,17 @@ export type AutomationRunStatus = 'running' | 'completed' | 'failed';
 export interface AutomationDefinition {
   id: string;
   name: string;
+  /** The project an agent runs it in; empty when a bot runs it, since its prompt says where the work is. */
   projectCwd: string;
   prompt: string;
   schedule: AutomationSchedule;
+  /** The agent that runs it. For one a bot runs this is only a fallback: the run takes the bot's own agent. */
   runtime: AutomationRuntimeConfig;
+  /** The bot that runs it, each run a task of its own; null when an agent does. */
+  botId: string | null;
   enabled: boolean;
+  /** Set when Aegis paused it after it kept failing. */
+  pausedReason: string | null;
   nextRunAt: number | null;
   lastRunAt: number | null;
   lastRunStatus: AutomationRunStatus | null;
@@ -972,12 +978,19 @@ export interface AutomationRunRecord {
 export interface UpsertAutomationInput {
   id?: string;
   name: string;
-  projectCwd: string;
+  /** Needed when an agent runs it; left out when a bot does. */
+  projectCwd?: string;
   prompt: string;
   schedule: AutomationSchedule;
-  runtime: AutomationRuntimeConfig;
+  /** Needed when an agent runs it. */
+  runtime?: AutomationRuntimeConfig;
+  /** The bot that runs it, in place of an agent. */
+  botId?: string | null;
   enabled?: boolean;
 }
+
+/** Failed runs in a row after which an automation is paused. */
+export const AUTOMATION_FAILURES_BEFORE_PAUSE = 3;
 
 export interface AutomationSnapshot {
   automations: AutomationDefinition[];
