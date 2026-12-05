@@ -153,6 +153,10 @@ app.whenReady().then(async()=>{
 
   await js('qa.setCollapsed(true)');await delay(300);
   assert.equal(win.contentView.children.length,0,'collapsing takes the page off the window');
+  browserManager.open({sessionId:'bg-session',initialUrl:base+'/bg'});
+  await delay(150);
+  assert.equal(win.contentView.children.length,0,'opening a background session while collapsed never paints a ghost view');
+  browserManager.close({sessionId:'bg-session'});
   await js('qa.setCollapsed(false)');
   await until('document.querySelector("input")',''); await delay(600);
   assert.equal(win.contentView.children.length,1,'expanding shows it again');

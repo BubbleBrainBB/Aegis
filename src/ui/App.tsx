@@ -981,6 +981,15 @@ export function App() {
         pendingAutoPreviewSessionsRef.current.delete(session.id);
 
         const sessionId = session.id;
+        // Only auto-preview HTML artifacts for the active chat view; background
+        // completions must not spin up browser pages or steal focus.
+        if (
+          workspace.activeSessionId !== sessionId ||
+          workspace.activeWorkspace !== 'chat' ||
+          workspace.showSettings
+        ) {
+          continue;
+        }
         void openHtmlFileInBrowserTab({
           cwd: session.worktreePath || session.cwd,
           filePath: artifact.filePath,

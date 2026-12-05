@@ -85,6 +85,11 @@ async function main() {
     assert.deepEqual(current.revealed, ['A:browser']);
     const resumed = harness(); resumed.run(); resumed.state.sessions.A.status = 'running'; resumed.run();
     resumed.requests[0].resolve(); await flush(); assert.deepEqual(resumed.revealed, [], 'old completion cannot interrupt a newer turn');
+    const background = harness(); background.state.activeSessionId = 'B'; background.run();
+    assert.equal(background.requests.length, 0, 'background session completion must not open a browser page');
+    assert.deepEqual(background.revealed, []);
+    const inSettings = harness(); inSettings.state.showSettings = true; inSettings.run();
+    assert.equal(inSettings.requests.length, 0, 'completion while Settings is open must not open a browser page');
     console.log('PASS HTML preview: external/relative/worktree/file URL paths, encoding, symlinks, invalid targets, async session switching, once-only completion, visible errors');
   } finally {
     await fs.rm(temp, { recursive: true, force: true });

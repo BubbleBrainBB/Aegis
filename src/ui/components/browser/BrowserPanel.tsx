@@ -343,6 +343,7 @@ function BrowserSessionPanel({
   }, [browserSessionId]);
 
   // ===== 订阅主进程状态 =====
+  const [openRevision, setOpenRevision] = useState(0);
   useEffect(() => {
     if (collapsed) return;
 
@@ -360,7 +361,12 @@ function BrowserSessionPanel({
     api
       .open({ sessionId: browserSessionId, initialUrl: remembered?.url || BLANK_PAGE })
       .then((state) => {
-        if (!cancelled) accept(state);
+        if (!cancelled) {
+          accept(state);
+          // Re-push live panel bounds once main marks the session open, in case
+          // the mount-time setPanelBounds raced ahead of open().
+          setOpenRevision((revision) => revision + 1);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) setLocalError(String(error));
@@ -441,7 +447,7 @@ function BrowserSessionPanel({
 
   useLayoutEffect(() => {
     pushBounds();
-  }, [pushBounds, width, nativeViewHidden]);
+  }, [pushBounds, width, nativeViewHidden, openRevision]);
 
   useEffect(() => {
     if (nativeViewHidden) return;

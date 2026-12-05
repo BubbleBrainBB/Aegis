@@ -275,7 +275,10 @@ export class BrowserManager {
     const session = this.session(input.sessionId);
     this.ensurePage(session, input.initialUrl);
     session.open = true;
-    if (this.viewport && (!this.foreground || this.foreground === input.sessionId)) {
+    // Only a mounted BrowserPanel reporting live bounds via setPanelBounds()
+    // may attach a native WebContentsView to the app window. Re-opening an
+    // already-foreground session refreshes it; background opens stay off-screen.
+    if (this.viewport && this.foreground === input.sessionId) {
       this.bringForward(input.sessionId, this.viewport);
     }
     return this.publish(input.sessionId);
@@ -285,7 +288,10 @@ export class BrowserManager {
     const chat = chatForTab(input.sessionId);
     if (this.selectedByChat.get(chat)?.sessionId === input.sessionId) this.selectedByChat.delete(chat);
     if (this.lastSelected === input.sessionId) this.lastSelected = null;
-    if (this.foreground === input.sessionId) this.foreground = null;
+    if (this.foreground === input.sessionId) {
+      this.foreground = null;
+      this.viewport = null;
+    }
     this.dropView(input.sessionId);
     const session = this.session(input.sessionId);
     session.open = false;
@@ -348,10 +354,10 @@ export class BrowserManager {
   }
 
   hide(input: BrowserSessionInput): void {
-    if (!this.sessions.get(input.sessionId)?.open) return;
     if (this.foreground === input.sessionId) {
       this.detachForeground();
     }
+    if (!this.sessions.get(input.sessionId)?.open) return;
     this.trimLivePages();
   }
 
@@ -371,7 +377,6 @@ export class BrowserManager {
     if (!session.open || !viewport) {
       if (this.foreground === input.sessionId) {
         this.detachForeground();
-        this.viewport = viewport;
         this.trimLivePages();
       }
       return copySession(session);
@@ -713,6 +718,7 @@ export class BrowserManager {
     const previous = this.foreground;
     this.placement.hide();
     this.foreground = null;
+    this.viewport = null;
     if (previous) this.backgroundTab(previous);
   }
 

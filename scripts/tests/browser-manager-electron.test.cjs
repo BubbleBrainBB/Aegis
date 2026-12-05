@@ -154,9 +154,14 @@ app.whenReady().then(async () => {
     stopShortcuts();
 
     // A navigation sent while the panel is hidden (view still alive) loads at
-    // once and survives showing the panel again.
+    // once and survives showing the panel again. Opening another session while
+    // hidden must NOT attach a ghost view at the stale panel viewport.
     browserManager.hide({ sessionId: 'A' });
     assert.equal(shownChildren(), 0, 'hiding takes the view off the window');
+    browserManager.open({ sessionId: 'BG-hidden', initialUrl: `${base}/bg-hidden` });
+    assert.equal(shownChildren(), 0, 'background open while panel is hidden never attaches a view');
+    assert.equal(live('BG-hidden'), null, 'background open without bounds does not spin up a view');
+    browserManager.close({ sessionId: 'BG-hidden' });
     browserManager.navigate({ sessionId: 'A', url: `${base}/while-hidden` });
     await until(() => live('A') && live('A').getURL() === `${base}/while-hidden` && !live('A').isLoading(), 'hidden navigation loads');
     browserManager.setPanelBounds({ sessionId: 'A', viewport });
@@ -245,11 +250,15 @@ app.whenReady().then(async () => {
       timers.reset();
     }
 
-    // Close tears the page down.
+    // Close tears the page down and clears the panel viewport so a later open
+    // without setPanelBounds cannot attach a ghost view to the window.
     browserManager.close({ sessionId: 'C' });
     assert.equal(state('C').page, null);
     assert.equal(state('C').open, false);
     assert.equal(shownChildren(), 0);
+    browserManager.open({ sessionId: 'BG-closed', initialUrl: `${base}/bg-closed` });
+    assert.equal(shownChildren(), 0, 'open after close never attaches a view without setPanelBounds');
+    browserManager.close({ sessionId: 'BG-closed' });
     async function showChat(i) {
       const id = `P${i}`;
       browserManager.open({ sessionId: id, initialUrl: `${base}/p${i}` });
