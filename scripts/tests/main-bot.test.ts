@@ -96,6 +96,9 @@ function setup(prepare?: (db: MainBotDb) => void) {
     botCreateFails: null as string | null,
     /** Which task was listed under which bot. */
     assigned: [] as Array<[string, string]>,
+    /** Which task was set to which status by hand. */
+    statuses: [] as Array<[string, string]>,
+    statusFails: null as string | null,
   };
   const host: MainBotHost = {
     now: () => clock,
@@ -133,6 +136,13 @@ function setup(prepare?: (db: MainBotDb) => void) {
     },
     stop: async (taskId) => {
       world.stops.push(taskId);
+      return { ok: true };
+    },
+    setStatus: async (taskId, status) => {
+      if (world.statusFails) return { error: world.statusFails };
+      world.statuses.push([taskId, status]);
+      const task = world.tasks.find((entry) => entry.id === taskId);
+      if (task) task.markedAs = status;
       return { ok: true };
     },
     decideWorkflow: async (taskId, start, run) => {
@@ -516,6 +526,48 @@ async function main() {
     assert.equal(world.told.length, 0);
     assert.match(ok(await bot.stopTask({ task: 'Long job' })).note, /nothing to stop/);
     assert.equal(world.stops.length, 1);
+  }
+
+  // --- set_task_status: done, or back for review, when the person says so ---
+  {
+    const { bot, world } = setup();
+    const id = ok(await bot.startTask({ title: 'Export fix', prompt: 'fix it', project: 'notes' })).sessionId as string;
+    const task = world.tasks.find((entry) => entry.id === id)!;
+    // While it works it keeps the state it reports.
+    assert.match(error(await bot.setTaskStatus({ task: 'Export fix', status: 'completed' })), /is still working\. It can be marked completed once it has finished/);
+    finish(task);
+    // A report is not the person's word: nothing is marked in a turn they did not write.
+    world.main.turn = { startedAt: 2, typed: false };
+    assert.match(error(await bot.setTaskStatus({ task: 'Export fix', status: 'completed' })), /Only the person says how "Export fix" stands/);
+    assert.deepEqual(world.statuses, []);
+    // In a turn they wrote, it is: by title or by number.
+    world.main.turn = { startedAt: 3, typed: true };
+    const marked = ok(await bot.setTaskStatus({ task: 'Export fix', status: 'Completed' }));
+    assert.deepEqual([marked.sessionId, marked.status], [id, 'completed']);
+    assert.match(marked.note, /^Marked completed\./);
+    assert.deepEqual(world.statuses, [[id, 'completed']]);
+    // The list says how it was marked, and a second call changes nothing.
+    assert.equal((ok(bot.listTasks({})).tasks as Array<{ title: string; markedAs?: string }>).find((entry) => entry.title === 'Export fix')?.markedAs, 'completed');
+    assert.match(ok(await bot.setTaskStatus({ task: `#${task.number}`, status: 'completed' })).note, /already marked completed/);
+    assert.equal(world.statuses.length, 1);
+    // Back to waiting for their review.
+    assert.match(ok(await bot.setTaskStatus({ task: 'Export fix', status: 'review' })).note, /^Marked ready for review\./);
+    assert.deepEqual(world.statuses.at(-1), [id, 'review']);
+    // Only the two statuses a person sets by hand.
+    assert.match(error(await bot.setTaskStatus({ task: 'Export fix', status: 'running' })), /"status" is one of: review, completed/);
+    // One that waits for them is not marked over their head, and what cannot be set says why.
+    task.state = 'needs approval';
+    task.waitingOn = 'npm publish';
+    assert.match(error(await bot.setTaskStatus({ task: 'Export fix', status: 'completed' })), /waits for the person \(npm publish\)/);
+    task.state = 'idle';
+    world.statusFails = 'That task no longer exists.';
+    assert.match(error(await bot.setTaskStatus({ task: 'Export fix', status: 'completed' })), /no longer exists/);
+    world.statusFails = null;
+    // A task on another Mac has its status set there.
+    const remote = ok(await bot.startTask({ title: 'Remote job', prompt: 'run', project: 'server', device: 'Mac mini' }));
+    finish(world.tasks.find((entry) => entry.id === remote.sessionId));
+    assert.match(error(await bot.setTaskStatus({ task: 'Remote job', status: 'completed' })), /is on Mac mini: its status is set there/);
+    assert.match(error(await bot.setTaskStatus({ task: 'Nothing like it', status: 'completed' })), /no task "Nothing like it"/);
   }
 
   // --- Tasks on another Mac: seen working, then not ---

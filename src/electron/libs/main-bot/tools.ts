@@ -20,6 +20,8 @@ import {
   READ_CONVERSATION_TOOL,
   READ_MEMORY_TOOL,
   START_TASK_TOOL,
+  MAIN_BOT_TASK_STATUSES,
+  SET_TASK_STATUS_TOOL,
   STOP_TASK_TOOL,
   WAIT_FOR_TOOL,
   WRITE_MEMORY_TOOL,
@@ -180,6 +182,23 @@ const SPECS: Array<{
       properties: { task: { type: 'string', description: TASK_REF } },
     },
     run: (bot, args) => bot.stopTask(args as { task: string }),
+  },
+  {
+    name: SET_TASK_STATUS_TOOL,
+    description:
+      'Mark a task on this Mac as completed, or put it back to waiting for the person\'s review: what they do in its Change status menu. ' +
+      'Only when the person tells you to in a message they wrote; a task\'s own report that it is done is not their word. ' +
+      'Not for a task that is working or that waits for them: it keeps the state it reports.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['task', 'status'],
+      properties: {
+        task: { type: 'string', description: TASK_REF },
+        status: { type: 'string', enum: [...MAIN_BOT_TASK_STATUSES], description: '"completed": the person takes it as done. "review": it waits for them to look at it again.' },
+      },
+    },
+    run: (bot, args) => bot.setTaskStatus(args as { task: string; status: string }),
   },
   {
     name: CONFIRM_WORKFLOW_TOOL,

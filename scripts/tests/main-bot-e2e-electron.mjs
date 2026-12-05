@@ -1,5 +1,6 @@
 // End-to-end: the main bot's conversation hands two pieces of work to tasks in
-// two projects, hears back from both, then sends one of them a follow-up.
+// two projects, hears back from both, then sends one of them a follow-up, and
+// marks the other as completed when the person says so (never by itself).
 // Real main process, real Bubble and a real worker agent, throwaway
 // repositories. Uses agent usage, so it is not part of `npm test`.
 //
@@ -103,7 +104,9 @@ app.whenReady().then(async () => {
     }
     return false;
   };
-  const taskRows = () => sessions.listSessions().filter((row) => row.id !== main.id && row.title !== 'Earlier');
+  // A bot the main bot made for the work has a conversation of its own, which is no task.
+  const botSessions = () => new Set(sessions.getDatabase().prepare('SELECT session_id FROM bots').all().map((row) => row.session_id));
+  const taskRows = () => sessions.listSessions().filter((row) => row.id !== main.id && row.title !== 'Earlier' && !botSessions().has(row.id));
   const fileIn = (row, name) => row && row.cwd && fs.existsSync(path.join(row.cwd, name)) ? fs.readFileSync(path.join(row.cwd, name), 'utf8').trim() : null;
 
   await say(${JSON.stringify(first)});
@@ -125,6 +128,19 @@ app.whenReady().then(async () => {
     console.log('[main-bot] message_task calls:', JSON.stringify(calls('message_task').map((b) => b.input)));
     console.log('[main-bot] alpha NOTE.txt:', JSON.stringify(fileIn(alpha, 'NOTE.txt')));
   }
+  // Whether work is done is the person's to say: the reports marked nothing, and their word does.
+  const statusOf = (row) => (row && sessions.getSessionOrganization().sessions[row.id] || {}).manualStatus || null;
+  const markedByItself = calls('set_task_status').length;
+  let markedDone = false;
+  if (firstDone && notes) {
+    await say('The notes task is fine. Mark it as completed.');
+    const deadline = Date.now() + 3 * 60_000;
+    while (Date.now() < deadline) {
+      await delay(2000);
+      if (idle() && calls('set_task_status').length > markedByItself) { markedDone = true; break; }
+    }
+    console.log('[main-bot] set_task_status calls:', JSON.stringify(calls('set_task_status').map((b) => b.input)), 'notes is now:', statusOf(notes));
+  }
   const asks = await js('window.__asks');
   const errors = await js('window.__errors');
   console.log('[main-bot] approvals asked:', JSON.stringify(asks));
@@ -139,6 +155,8 @@ app.whenReady().then(async () => {
     'no task stopped for approval': !asks.some((ask) => tasks.some((row) => row.id === ask.sessionId)),
     'the bot was not asked to approve its own tools': !asks.some((ask) => ask.sessionId === main.id),
     'the follow-up reached the alpha task and came back': secondDone && calls('message_task').length >= 1 && fileIn(alpha, 'NOTE.txt') === 'ok',
+    'no task was marked on a report alone': markedByItself === 0,
+    'the notes task was marked completed when the person said so, and the other was left as it was': markedDone && statusOf(notes) === 'completed' && statusOf(alpha) === null,
     "the bot's folder is not offered as a project": !sessions.listProjects().some((folder) => folder === main.cwd),
   };
   for (const [name, passed] of Object.entries(checks)) console.log('[main-bot] ' + (passed ? 'ok  ' : 'FAIL') + ' ' + name);

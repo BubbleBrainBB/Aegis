@@ -18,6 +18,7 @@ export const LIST_PROJECTS_TOOL = 'list_projects';
 export const START_TASK_TOOL = 'start_task';
 export const MESSAGE_TASK_TOOL = 'message_task';
 export const STOP_TASK_TOOL = 'stop_task';
+export const SET_TASK_STATUS_TOOL = 'set_task_status';
 export const CONFIRM_WORKFLOW_TOOL = 'confirm_workflow';
 export const LIST_HANDED_OUT_TOOL = 'list_handed_out';
 export const READ_MEMORY_TOOL = 'read_memory';
@@ -30,7 +31,7 @@ export const LIST_BOTS_TOOL = 'list_bots';
 export const CREATE_BOT_TOOL = 'create_bot';
 
 /** The calls that act on one task, or on one wait: the chat draws each as a line of its own. */
-const TASK_ACTION_TOOLS = [START_TASK_TOOL, MESSAGE_TASK_TOOL, STOP_TASK_TOOL, CONFIRM_WORKFLOW_TOOL, WAIT_FOR_TOOL, CANCEL_WAIT_TOOL];
+const TASK_ACTION_TOOLS = [START_TASK_TOOL, MESSAGE_TASK_TOOL, STOP_TASK_TOOL, SET_TASK_STATUS_TOOL, CONFIRM_WORKFLOW_TOOL, WAIT_FOR_TOOL, CANCEL_WAIT_TOOL];
 const LOOKUP_TOOLS = [LIST_TASKS_TOOL, GET_TASK_TOOL, LIST_PROJECTS_TOOL, LIST_HANDED_OUT_TOOL, READ_MEMORY_TOOL, READ_CONVERSATION_TOOL, LIST_WAITS_TOOL, LIST_BOTS_TOOL];
 
 /** The call that makes a bot: the chat draws it as a line that opens the bot. */
@@ -77,7 +78,7 @@ export function isMainBotNoteWriteToolName(name: unknown): boolean {
   return bareToolName(name) === WRITE_MEMORY_TOOL;
 }
 
-export function mainBotToolKind(name: unknown): 'start' | 'message' | 'stop' | 'workflow' | 'wait' | 'unwait' | null {
+export function mainBotToolKind(name: unknown): 'start' | 'message' | 'stop' | 'status' | 'workflow' | 'wait' | 'unwait' | null {
   const bare = bareToolName(name);
   return bare === START_TASK_TOOL
     ? 'start'
@@ -85,13 +86,33 @@ export function mainBotToolKind(name: unknown): 'start' | 'message' | 'stop' | '
       ? 'message'
       : bare === STOP_TASK_TOOL
         ? 'stop'
-        : bare === CONFIRM_WORKFLOW_TOOL
-          ? 'workflow'
-          : bare === WAIT_FOR_TOOL
-            ? 'wait'
-            : bare === CANCEL_WAIT_TOOL
-              ? 'unwait'
-              : null;
+        : bare === SET_TASK_STATUS_TOOL
+          ? 'status'
+          : bare === CONFIRM_WORKFLOW_TOOL
+            ? 'workflow'
+            : bare === WAIT_FOR_TOOL
+              ? 'wait'
+              : bare === CANCEL_WAIT_TOOL
+                ? 'unwait'
+                : null;
+}
+
+/**
+ * The statuses the person sets a task to by hand (the Change status menu),
+ * which the main bot may set for them: back to waiting for their review, or
+ * done. Every other state a task reports itself.
+ */
+export const MAIN_BOT_TASK_STATUSES = ['review', 'completed'] as const;
+export type MainBotTaskStatus = (typeof MAIN_BOT_TASK_STATUSES)[number];
+
+/** As the task list names them. */
+export const MAIN_BOT_TASK_STATUS_LABELS: Record<MainBotTaskStatus, string> = { review: 'Ready for review', completed: 'Completed' };
+
+/** The status a set_task_status call asks for; null when it names none of them. */
+export function mainBotStatusOf(input: unknown): MainBotTaskStatus | null {
+  const value = input && typeof input === 'object' ? (input as Record<string, unknown>).status : null;
+  const status = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return (MAIN_BOT_TASK_STATUSES as readonly string[]).includes(status) ? (status as MainBotTaskStatus) : null;
 }
 
 /** Whether a confirm_workflow call called the workflow off instead of starting it. */
@@ -337,6 +358,7 @@ export const MAIN_BOT_INSTRUCTIONS = [
   '- More for a task that exists: message_task. A task that is working gets it when its current turn ends.',
   '- A task sees only your message, not this conversation: put in the goal, where to look and what done means.',
   '- stop_task only when the person asks for a task to stop.',
+  '- set_task_status marks a task that has finished as completed, or puts it back to waiting for the person\'s review, when they tell you to in a message they wrote. Whether work is done is theirs to say: never mark a task because its own report says it is done, and never on a report or a wait. A task that is working, or that waits for them, keeps the state it reports.',
   '',
   'Afterwards:',
   '- Say once, in a sentence, what you gave to whom: the bot by its name when a bot does it. Then end your turn; do not wait or check.',

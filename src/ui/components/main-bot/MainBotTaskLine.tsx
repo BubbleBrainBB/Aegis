@@ -3,13 +3,14 @@
 // here a start draws only when it failed. A message to a task reads as one
 // speaker writing to another, centered between the turns: the main bot's
 // face and name, "sent to", then the bot that does the task with its face,
-// or the task's title when no bot does it. Stopping a task, or answering for
-// a workflow, is a single line of the trace. Each opens that task beside the
+// or the task's title when no bot does it. Stopping a task, marking it as
+// done or back for review, or answering for a workflow, is a single line of
+// the trace. Each opens that task beside the
 // conversation and shows its state as it is now, so nothing more is drawn
 // when its result comes back. What it did to a wait (set one, called one off) is a
 // line of the same kind, drawn by MainBotWaitLine.
 
-import { MAIN_BOT_NAME, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../../shared/main-bot';
+import { MAIN_BOT_NAME, MAIN_BOT_TASK_STATUS_LABELS, mainBotStatusOf, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../../shared/main-bot';
 import { turnReportNeedsUser } from '../../../shared/turn-report';
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -19,7 +20,7 @@ import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
 import { openTaskBeside } from '../../utils/task-state';
 import type { ReactNode } from 'react';
-import { AlertTriangle, LoaderCircle, Play, Square } from '../icons';
+import { AlertTriangle, CheckCircle2, Eye, LoaderCircle, Play, Square } from '../icons';
 import { TraceLine } from '../TraceLine';
 import { MainBotWaitLine } from './MainBotWaits';
 
@@ -88,6 +89,30 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
 
   if (kind === 'message') {
     return <MessageLine title={title} sessionId={sessionId} canOpen={!failed && Boolean(session)} pending={pending} failed={failed} reason={failed ? resultText : null} mark={mark} standing={session ? state.label : null} />;
+  }
+
+  // The status the person had it set to: done, or back for their review.
+  if (kind === 'status') {
+    const status = mainBotStatusOf(input);
+    const label = status ? MAIN_BOT_TASK_STATUS_LABELS[status] : '';
+    const canOpenTask = !failed && Boolean(session);
+    return (
+      <div className="my-1" data-main-bot-task-line="status">
+        <TraceLine
+          as={canOpenTask ? 'button' : 'div'}
+          icon={pending ? <LoaderCircle className="animate-spin" /> : status === 'review' ? <Eye /> : <CheckCircle2 />}
+          title={
+            <>
+              {pending ? 'Marking' : failed ? 'Could not mark' : 'Marked'} <span className="text-[var(--text-secondary)]">{title}</span>
+            </>
+          }
+          meta={failed ? undefined : <span data-main-bot-task-status={status ?? undefined}>{label}</span>}
+          tone={failed ? 'error' : 'default'}
+          hint={failed && resultText ? resultText : undefined}
+          onClick={canOpenTask ? (event: { metaKey: boolean; ctrlKey: boolean }) => openTaskBeside(sessionId, event) : undefined}
+        />
+      </div>
+    );
   }
 
   // The person's answer to a workflow the task prepared: started, or called off.

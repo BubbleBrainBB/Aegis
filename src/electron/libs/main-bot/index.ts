@@ -42,6 +42,8 @@ export interface MainBotDeps {
   start(payload: SessionStartPayload): Promise<string | null>;
   continue(payload: SessionContinuePayload): Promise<boolean>;
   stop(sessionId: string): void;
+  /** Sets a task's status as the person's Change status menu does, and tells the windows. */
+  setTaskStatus(sessionId: string, status: 'review' | 'completed'): void;
   /** Whether a session waits for the user to approve something. */
   waitsForApproval(sessionId: string): boolean;
   /** The session a sub-session or follow-up task still reports to; null for any other. */
@@ -302,6 +304,7 @@ function localTasks(needs: MainBotDeps): MainBotTask[] {
         model: row.model ?? null,
         ...stateOf(row, waitsForApproval(row.id), workflows.has(row.id), waiting.get(row.id), awaits(row.id)),
         ...(awaits(row.id) ? { awaitsAnswers: true as const } : {}),
+        ...(organization[row.id]?.manualStatus ? { markedAs: organization[row.id].manualStatus! } : {}),
         ...(workflows.has(row.id) ? { runsWorkflow: true as const } : {}),
         ...(waiting.has(row.id) ? { workflowWaits: waiting.get(row.id) } : {}),
         branch: row.env_mode === 'worktree' ? (row.associated_worktree_branch ?? null) : null,
@@ -517,6 +520,12 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
     stop: async (taskId) => {
       if (isRemoteSessionId(taskId)) return stopRemoteTask(taskId);
       needs.stop(taskId);
+      return { ok: true };
+    },
+    setStatus: async (taskId, status) => {
+      if (isRemoteSessionId(taskId)) return { error: 'The status of a task on another Mac is set on that Mac.' };
+      if (!sessions.getSession(taskId)) return { error: 'That task no longer exists.' };
+      needs.setTaskStatus(taskId, status);
       return { ok: true };
     },
     decideWorkflow: async (taskId, start, run) => {

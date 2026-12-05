@@ -112,6 +112,7 @@ export function getToolSummary(name: string, input: unknown): string {
     if (kind === 'workflow') return `${mainBotWorkflowCalledOff(input) ? 'Called off' : 'Started'} the workflow of ${mainBotTaskOf(input)}`;
     if (kind === 'wait') return `Waiting for ${mainBotWaitOf(input)}`;
     if (kind === 'unwait') return `Called off the wait for ${mainBotWaitOf(input)}`;
+    if (kind === 'status') return `Marked ${mainBotTaskOf(input)}`;
     return `${kind === 'start' ? 'Started' : kind === 'stop' ? 'Stopped' : 'Sent to'} ${mainBotTaskOf(input)}`;
   }
   if (isMainBotCreateBotToolName(name)) return `Made bot ${mainBotBotOf(input)}`;
@@ -443,6 +444,7 @@ export function deriveReadableToolDisplay(
     }
     if (kind === 'wait') return { verb: status === 'pending' ? 'Setting a wait for' : 'Waiting for', target: mainBotWaitOf(input) };
     if (kind === 'unwait') return { verb: status === 'pending' ? 'Calling off the wait for' : 'Called off the wait for', target: mainBotWaitOf(input) };
+    if (kind === 'status') return { verb: status === 'pending' ? 'Marking' : status === 'error' ? 'Could not mark' : 'Marked', target: mainBotTaskOf(input) };
     const verb = kind === 'start'
       ? (status === 'pending' ? 'Starting' : 'Started')
       : kind === 'stop'

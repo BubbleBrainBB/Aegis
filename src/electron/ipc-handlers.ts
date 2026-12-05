@@ -5382,6 +5382,8 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
       ),
     continue: (payload) => handleSessionContinue(mainWindow, payload),
     stop: (sessionId) => handleSessionStop(mainWindow, sessionId),
+    // The same change the Change status menu makes, told to every window.
+    setTaskStatus: (sessionId, status) => broadcastSessionOrganization(sessions.changeSessionOrganization({ kind: 'status', sessionId, status })),
     waitsForApproval: (sessionId) => (sessionStates.get(sessionId)?.pendingPermissions.size ?? 0) > 0,
     reportsTo: (sessionId) => followUps?.reportsTo(sessionId) ?? null,
     awaitsResults: (sessionId) => followUps?.awaitsResults(sessionId) ?? false,

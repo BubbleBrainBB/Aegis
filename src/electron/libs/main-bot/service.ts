@@ -5,11 +5,15 @@
 
 import {
   MAIN_BOT_LIMITS,
+  MAIN_BOT_TASK_STATUS_LABELS,
+  MAIN_BOT_TASK_STATUSES,
   mainBotReportLabel,
   mainBotReportTitles,
+  mainBotStatusOf,
   mainBotWaitLabel,
   type MainBotTaskResult,
   type MainBotTaskState,
+  type MainBotTaskStatus,
   type MainBotWaitKind,
   type MainBotWaitResult,
   type MainBotWaitView,
@@ -82,6 +86,8 @@ export interface MainBotTask {
   runsWorkflow?: true;
   /** It asked another bot for something and has not heard back: its turn ended, its last word has not been said. */
   awaitsAnswers?: true;
+  /** The status the person, or the bot for them, set it to by hand; unset when it has none. */
+  markedAs?: MainBotTaskStatus;
   /**
    * A workflow of its stands still until the person acts: one it prepared
    * that waits to be started (`start`), or one that asks them something
@@ -191,6 +197,8 @@ export interface MainBotHost {
   start(input: MainBotStart): Promise<{ id: string } | { error: string }>;
   send(taskId: string, prompt: string): Promise<Done>;
   stop(taskId: string): Promise<Done>;
+  /** Sets a task on this Mac to a status the person sets by hand, as their Change status menu does. */
+  setStatus(taskId: string, status: MainBotTaskStatus): Promise<Done>;
   /** Start, or call off, the workflow a task prepared that waits to be started: what the person does on its card. */
   /** Starts or calls off that run of the task; with a revision, only if the run still stands at it. */
   decideWorkflow(taskId: string, start: boolean, run: { id: string; revision?: number }): Promise<{ ok: true; title: string } | { error: string }>;
@@ -1416,6 +1424,39 @@ export class MainBotService {
     });
   }
 
+  /**
+   * Marks a task as done, or puts it back to waiting for the person's review:
+   * what they do in its Change status menu. Whether work is done is theirs to
+   * say, so only in a turn they wrote, and only for a task that has stopped
+   * working and waits for nothing.
+   */
+  async setTaskStatus(args: { task: string; status: string }): Promise<ToolOutcome> {
+    const found = this.findTask(args.task);
+    if ('error' in found) return fail(found.error);
+    const status = mainBotStatusOf(args);
+    if (!status) return fail(`"status" is one of: ${MAIN_BOT_TASK_STATUSES.join(', ')}.`);
+    const label = MAIN_BOT_TASK_STATUS_LABELS[status].toLowerCase();
+    if (this.turn()?.typed !== true) {
+      return fail(`Only the person says how "${found.title}" stands. Tell them what you would mark it as and why; call this once they said so in a message of their own.`);
+    }
+    if (found.deviceId !== null) return fail(`"${found.title}" is on ${found.device}: its status is set there.`);
+    if (found.state === 'working') return fail(`"${found.title}" is still working. It can be marked ${label} once it has finished.`);
+    if (found.state === 'needs approval') return fail(`"${found.title}" waits for the person${found.waitingOn ? ` (${found.waitingOn})` : ''}. It can be marked ${label} once that is answered.`);
+    if (found.markedAs === status) {
+      return json({ sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
+    }
+    const done = await this.host.setStatus(found.id, status).catch((failure): Done => ({ error: failure instanceof Error ? failure.message : String(failure) }));
+    if ('error' in done) return fail(done.error);
+    return json({
+      sessionId: found.id,
+      title: found.title,
+      device: found.device,
+      status,
+      ...(isSessionId(found.id) ? { link: `aegis://sessions/${found.id}` } : {}),
+      note: `Marked ${label}. It stays so until the task works again.`,
+    });
+  }
+
   // ---- Reports ----
 
   /** A task's turn ended. If the bot is waiting on it, pass on what waits or report back. */
@@ -2461,6 +2502,8 @@ export class MainBotService {
       agent: task.agent,
       state: task.state,
       ...(task.waitingOn ? { waitingOn: task.waitingOn } : {}),
+      // Set by hand: it says how the person sees a task that has stopped working.
+      ...(task.markedAs && task.state !== 'working' && task.state !== 'needs approval' ? { markedAs: MAIN_BOT_TASK_STATUS_LABELS[task.markedAs].toLowerCase() } : {}),
       ...(task.closedToMessages ? { closedToMessages: task.closedToMessages } : {}),
       lastActive: ago(now, task.updatedAt),
       ...(isSessionId(task.id) ? { link: `aegis://sessions/${task.id}` } : {}),

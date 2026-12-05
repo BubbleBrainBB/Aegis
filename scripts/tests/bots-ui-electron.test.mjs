@@ -76,6 +76,7 @@ function Harness(){
   <div data-qa="givers" style={{maxWidth:560}}><BotTaskGiverLine sessionId="auto1"/><BotTaskGiverLine sessionId="given1"/><BotTaskGiverLine sessionId="ask1"/><BotTaskGiverLine sessionId="task1"/></div>
   <div data-qa="created" style={{maxWidth:560}}><MessageCard message={{type:'user_prompt',prompt:'Bot created',workflowPrompt:'event',createdAt:now}} sessionId="release"/></div>
   <div data-qa="sent" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'#131',message:'One more pass, please.'}} resultText={JSON.stringify({sessionId:'given1',title:'Draft the 0.1.0 notes'})} failed={false} pending={false}/></div>
+  <div data-qa="marked" style={{maxWidth:560}}><MainBotTaskLine toolName="set_task_status" input={{task:'#120',status:'completed'}} resultText={JSON.stringify({sessionId:'given2',title:'Check the changelog',status:'completed'})} failed={false} pending={false}/><MainBotTaskLine toolName="set_task_status" input={{task:'#131',status:'review'}} resultText={'"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'} failed pending={false}/></div>
   <div data-qa="ask" style={{maxWidth:560}}><SubSessionCard toolUseId="toolu_ask" input={{title:'Last green commit',bot:'PR watch'}} resultText={JSON.stringify({proposalId:'f3'})} failed={false}/></div>
   <div data-qa="task-card" className="overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)]" style={{width:300,marginTop:12,padding:'10px 0'}}><EnvironmentBotTaskSection sessionId="given1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="ask1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="auto1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="task1" onNavigate={()=>{}}/></div>
  </main>
@@ -148,6 +149,11 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-message-to]").dataset.mainBotMessageTo'),'b1');
   assert.match(await js('document.querySelector("[data-qa=sent] button").title'),/^Draft the 0\\.1\\.0 notes/);
   assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-task-mark]").dataset.mainBotTaskMark'),'working','how the task stands shows beside it');
+  // The main bot marked a task for the person: one line that names the task and how it now stands, and opens it. One it could not mark says why.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=marked] [data-main-bot-task-line=status]")].map(e=>[e.textContent,(e.querySelector("[data-main-bot-task-status]")||{dataset:{}}).dataset.mainBotTaskStatus||null,e.firstElementChild.tagName,e.firstElementChild.title])'),[
+   ['Marked Check the changelogCompleted','completed','BUTTON',''],
+   ['Could not mark #131',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
+  ]);
   // A task a bot does says in its card who does it and who gave it; any other task says nothing.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-card]")].map(e=>[e.dataset.botTaskCard,e.querySelector("[data-bot-task-done-by]").textContent,e.querySelector("[data-bot-task-given-by]").textContent])'),[
    ['b1','Done byReleaseReleases','Given byAegis'],
