@@ -14,6 +14,9 @@ type PageState = {
   activePageId: string | null;
   /** Pages whose subpages are folded away in the list of all pages. */
   collapsed: string[];
+  /** Whether the sidebar is open in Pages. Kept from one visit to the next: it is how pages are moved between. */
+  sidebarOpen: boolean;
+  setSidebarOpen: (open: boolean) => void;
   /** How all pages are shown: rows with their subpages under them, or cards. */
   allView: PagesAllView;
   setAllView: (view: PagesAllView) => void;
@@ -47,6 +50,8 @@ export const usePageStore = create<PageState>()(
       loaded: false,
       activePageId: null,
       collapsed: [],
+      sidebarOpen: false,
+      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
       allView: 'list',
       setAllView: (allView) => set({ allView }),
       changed: null,
@@ -135,14 +140,15 @@ export const usePageStore = create<PageState>()(
       name: 'aegis-pages',
       storage: createJSONStorage(() => rendererStateStorage),
       version: 1,
-      partialize: ({ activePageId, collapsed, allView, dockSessions, dockOpen }) => ({ activePageId, collapsed, allView, dockSessions, dockOpen }),
+      partialize: ({ activePageId, collapsed, sidebarOpen, allView, dockSessions, dockOpen }) => ({ activePageId, collapsed, sidebarOpen, allView, dockSessions, dockOpen }),
       merge: (persisted, current) => {
-        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; allView?: unknown; dockSessions?: unknown; dockOpen?: unknown } | undefined;
+        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; sidebarOpen?: unknown; allView?: unknown; dockSessions?: unknown; dockOpen?: unknown } | undefined;
         const docks = saved?.dockSessions && typeof saved.dockSessions === 'object' && !Array.isArray(saved.dockSessions) ? (saved.dockSessions as Record<string, unknown>) : {};
         return {
           ...current,
           activePageId: typeof saved?.activePageId === 'string' ? saved.activePageId : null,
           collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter((id): id is string => typeof id === 'string') : [],
+          sidebarOpen: saved?.sidebarOpen === true,
           allView: saved?.allView === 'grid' ? 'grid' : 'list',
           dockSessions: Object.fromEntries(Object.entries(docks).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
           dockOpen: saved?.dockOpen !== false,
