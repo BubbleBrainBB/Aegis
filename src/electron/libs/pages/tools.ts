@@ -15,6 +15,8 @@ import {
   createPageLink,
   isPageCommentId,
   isPageId,
+  isPageWriteTool,
+  pageToolNameOf,
   type PageComment,
   type PageDocument,
   type PageInfo,
@@ -64,6 +66,19 @@ const LINK = 'When your reply names a page, write it as a link the user can clic
 const fail = (message: string): never => {
   throw new Error(message);
 };
+
+/** The page a write is for, by title: the page it changes, or the one it would make. */
+export function pageWriteTarget(store: PageStore, toolName: string, input: Record<string, unknown>): string | null {
+  if (!isPageWriteTool(toolName)) return null;
+  if (pageToolNameOf(toolName) === PAGE_CREATE_TOOL) {
+    return typeof input.title === 'string' && input.title.trim() ? input.title.trim() : null;
+  }
+  try {
+    return isPageId(input.pageId) ? store.read(input.pageId as string)?.title ?? null : null;
+  } catch {
+    return null;
+  }
+}
 
 function pageOf(store: PageStore, pageId: unknown): PageDocument {
   if (!isPageId(pageId)) fail('pageId must be a page ID such as pg_0123456789ab. Find it with page_list.');

@@ -11,7 +11,7 @@ import { describePageEdited, pageAncestors, pageTreeRows } from '../../src/ui/ut
 import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
 import { pageToolDisplay, setPageTitleSource } from '../../src/ui/utils/page-tool-display';
 import { getProjectFileMentionState, insertProjectFileMention } from '../../src/ui/utils/project-file-mentions';
-import { PAGE_TOOL_NAMES, isPageCommentId, isPageReadTool, locatePageQuote, pageToolNameOf } from '../../src/shared/pages';
+import { PAGE_TOOL_NAMES, isPageCommentId, isPageReadTool, isPageWriteTool, locatePageQuote, pageToolNameOf, pageWriteAction, pageWriteScope } from '../../src/shared/pages';
 import { PAGE_LIMITS, UNTITLED_PAGE, applyPageEdits, countPageWords, createPageLink, isPageId, pageTitleOf, parsePageLink, type PageDocument } from '../../src/shared/pages';
 
 function setup(db: PageDb = new DatabaseSync(':memory:') as unknown as PageDb) {
@@ -592,6 +592,10 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(pageToolNameOf('homepage_read'), null);
     assert.equal(pageToolNameOf(undefined), null);
     assert.deepEqual(['page_list', 'mcp__aegis-sessions__page_read', 'page_create', 'mcp__aegis-sessions__page_update', 'page_comments', 'page_reply', 'Bash'].map(isPageReadTool), [true, true, false, false, true, false, false]);
+    // The rest are writes, asked about before they run; a tool that is no page tool is neither.
+    assert.deepEqual(['page_list', 'mcp__aegis-sessions__page_read', 'page_create', 'mcp__aegis-sessions__page_update', 'page_comments', 'page_reply', 'Bash'].map(isPageWriteTool), [false, false, true, true, false, true, false]);
+    assert.deepEqual(['mcp__aegis-sessions__page_update', 'page_create', 'page_reply', 'page_read', 'Bash'].map(pageWriteAction), ['wants to change a page', 'wants to create a page', 'wants to reply to a comment', null, null]);
+    assert.deepEqual(['mcp__aegis-sessions__page_update', 'page_create', 'page_reply', 'page_read'].map(pageWriteScope), ['Every change to a page, in this task', 'Every new page, in this task', 'Every reply to a comment, in this task', null]);
   }],
   ['dock: the agent of a conversation that floats over a page is told which page, with every message', () => {
     const { store, make } = setup();

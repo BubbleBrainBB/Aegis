@@ -236,3 +236,26 @@ export function isPageReadTool(name: unknown): boolean {
   const tool = pageToolNameOf(name);
   return tool === PAGE_LIST_TOOL || tool === PAGE_READ_TOOL || tool === PAGE_COMMENTS_TOOL;
 }
+
+/** Tools that make or change a page, or answer on one: a write, approved like any other. */
+export function isPageWriteTool(name: unknown): boolean {
+  return pageToolNameOf(name) !== null && !isPageReadTool(name);
+}
+
+/** How an approval card words an agent's page write ("Claude Code wants to change a page"). */
+export function pageWriteAction(name: unknown): string | null {
+  if (!isPageWriteTool(name)) return null;
+  const tool = pageToolNameOf(name);
+  if (tool === PAGE_CREATE_TOOL) return 'wants to create a page';
+  if (tool === PAGE_REPLY_TOOL) return 'wants to reply to a comment';
+  return 'wants to change a page';
+}
+
+/** What "don't ask again" covers for a page write: the tool, on any page. */
+export function pageWriteScope(name: unknown): string | null {
+  if (!isPageWriteTool(name)) return null;
+  const tool = pageToolNameOf(name);
+  if (tool === PAGE_CREATE_TOOL) return 'Every new page, in this task';
+  if (tool === PAGE_REPLY_TOOL) return 'Every reply to a comment, in this task';
+  return 'Every change to a page, in this task';
+}
