@@ -91,6 +91,7 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
   const aliveRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const focusTitleRef = useRef(false);
 
   /** The review as it stands: the editor's while it is there, else the stored one. */
   const reviewBase = useCallback((): string | null => {
@@ -183,9 +184,9 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
         }
         adopt(doc);
         setFiles(kept);
-        setLoaded(true);
         // A page just made starts with its title.
-        if (doc.title === UNTITLED_PAGE && !doc.content) window.requestAnimationFrame(() => titleInputRef.current?.focus());
+        focusTitleRef.current = doc.title === UNTITLED_PAGE && !doc.content;
+        setLoaded(true);
       })
       .catch(() => {});
     const flush = () => void save();
@@ -199,6 +200,14 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
       aliveRef.current = false;
     };
   }, [adopt, pageId, save]);
+
+  // Once the title is on screen: a frame after asking for it may still be too
+  // early, as the render that shows it is not tied to the next frame.
+  useEffect(() => {
+    if (!loaded || !focusTitleRef.current) return;
+    focusTitleRef.current = false;
+    titleInputRef.current?.focus();
+  }, [loaded]);
 
   useEffect(() => {
     if (!changed || changed.pageId !== pageId || !storedRef.current) return;
