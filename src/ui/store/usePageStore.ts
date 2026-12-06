@@ -12,6 +12,12 @@ type PageState = {
   activePageId: string | null;
   /** Pages whose subpages are folded away in the tree. */
   collapsed: string[];
+  /** The conversation that floats over each page in the Pages view, by page. */
+  dockSessions: Record<string, string>;
+  /** Whether that conversation shows, or is tucked away as a button. */
+  dockOpen: boolean;
+  setDockSession: (pageId: string, sessionId: string) => void;
+  setDockOpen: (open: boolean) => void;
   /** The latest change the main process told of: an open page reads itself again on it. */
   changed: { pageId: string; at: number } | null;
   load: () => Promise<void>;
@@ -37,6 +43,11 @@ export const usePageStore = create<PageState>()(
       activePageId: null,
       collapsed: [],
       changed: null,
+      dockSessions: {},
+      dockOpen: true,
+
+      setDockSession: (pageId, sessionId) => set((state) => ({ dockSessions: { ...state.dockSessions, [pageId]: sessionId } })),
+      setDockOpen: (dockOpen) => set({ dockOpen }),
 
       load: () => {
         // A window without the bridge (a test page) has no pages.
@@ -61,6 +72,7 @@ export const usePageStore = create<PageState>()(
             loaded: true,
             activePageId: state.activePageId && alive.has(state.activePageId) ? state.activePageId : null,
             collapsed: state.collapsed.filter((id) => alive.has(id)),
+            dockSessions: Object.fromEntries(Object.entries(state.dockSessions).filter(([id]) => alive.has(id))),
           }));
         } catch {
           // The list shown stays; the next change reads it again.
@@ -116,13 +128,16 @@ export const usePageStore = create<PageState>()(
       name: 'aegis-pages',
       storage: createJSONStorage(() => rendererStateStorage),
       version: 1,
-      partialize: ({ activePageId, collapsed }) => ({ activePageId, collapsed }),
+      partialize: ({ activePageId, collapsed, dockSessions, dockOpen }) => ({ activePageId, collapsed, dockSessions, dockOpen }),
       merge: (persisted, current) => {
-        const saved = persisted as { activePageId?: unknown; collapsed?: unknown } | undefined;
+        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; dockSessions?: unknown; dockOpen?: unknown } | undefined;
+        const docks = saved?.dockSessions && typeof saved.dockSessions === 'object' && !Array.isArray(saved.dockSessions) ? (saved.dockSessions as Record<string, unknown>) : {};
         return {
           ...current,
           activePageId: typeof saved?.activePageId === 'string' ? saved.activePageId : null,
           collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter((id): id is string => typeof id === 'string') : [],
+          dockSessions: Object.fromEntries(Object.entries(docks).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+          dockOpen: saved?.dockOpen !== false,
         };
       },
     },

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
+import { forgetPageFocus, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
 import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
 import { describePageEdited, pageAncestors, pageTreeRows } from '../../src/ui/utils/page-tree';
 import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
@@ -591,6 +592,33 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(pageToolNameOf('homepage_read'), null);
     assert.equal(pageToolNameOf(undefined), null);
     assert.deepEqual(['page_list', 'mcp__aegis-sessions__page_read', 'page_create', 'mcp__aegis-sessions__page_update', 'page_comments', 'page_reply', 'Bash'].map(isPageReadTool), [true, true, false, false, true, false, false]);
+  }],
+  ['dock: the agent of a conversation that floats over a page is told which page, with every message', () => {
+    const { store, make } = setup();
+    const page = make('Aegis "Pages" spec', 'text');
+    assert.equal(pageContextText('draft-1', store), '', 'a conversation on no page is told nothing');
+    setPageFocus('draft-1', page.id);
+    const told = pageContextText('draft-1', store);
+    assert.match(told, /^\n\n<page_context>\nOpen: page "Aegis \\"Pages\\" spec" \(pageId pg_000000000001, revision 1, aegis:\/\/pages\/pg_000000000001\)/);
+    assert.match(told, /"this page", "the page", "the document" and "here" mean it\./);
+    assert.match(told, /page_read before you answer about it or change it with page_update\.\n<\/page_context>$/);
+    // The revision is the page's as it stands when the message is sent.
+    store.update(page.id, { content: 'more' });
+    assert.match(pageContextText('draft-1', store), /revision 2,/);
+    // The draft is sent and lives on under another id.
+    movePageFocus('draft-1', 'session-1');
+    assert.equal(pageContextText('draft-1', store), '');
+    assert.match(pageContextText('session-1', store), /pageId pg_000000000001/);
+    movePageFocus('nobody', 'session-2');
+    assert.equal(pageContextText('session-2', store), '');
+    // Not a page id, a page that is gone, and a conversation that left its page.
+    setPageFocus('session-3', '../etc');
+    assert.equal(pageContextText('session-3', store), '');
+    store.remove(page.id);
+    assert.equal(pageContextText('session-1', store), '');
+    setPageFocus('session-1', null);
+    forgetPageFocus('session-1');
+    assert.equal(pageContextText(null, store), '');
   }],
   ['chat: a turn\'s row names each page it made or changed, once, and none it only read or failed on', () => {
     const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id, name, input });

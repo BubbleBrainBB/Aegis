@@ -1,5 +1,8 @@
+import { BrowserWindow, dialog } from 'electron';
+import { promises as fs } from 'node:fs';
 import { ipcMainHandle } from '../util';
 import { ensurePageFile, getPageStore, removePageFiles } from '../libs/pages';
+import { setPageFocus } from '../libs/pages/focus';
 import type { PageComment, PageCommentDraft, PageDocument, PageDraft, PageEarlierState, PageHistoryEntry, PageInfo, PagePatch, PageResult, PageSearchHit } from '../../shared/pages';
 
 const BAD_REQUEST = { ok: false as const, error: 'Bad request.' };
@@ -36,5 +39,25 @@ export function setupPagesIPC(): void {
     text(commentId) ? getPageStore().resolveComment(commentId, resolved === true) : BAD_REQUEST);
   ipcMainHandle('page-comment-remove', (_event, commentId: string): PageResult<Record<never, never>> =>
     text(commentId) ? getPageStore().removeComment(commentId) : BAD_REQUEST);
+  // The page a conversation floats over in the Pages view: its agent is told which.
+  ipcMainHandle('page-focus', (_event, sessionId: string, pageId: string | null): void => {
+    if (text(sessionId)) setPageFocus(sessionId, typeof pageId === 'string' ? pageId : null);
+  });
+  // Saves a page as a Markdown file where the person says.
+  ipcMainHandle('page-export', async (event, pageId: string): Promise<{ ok: boolean; path?: string; error?: string }> => {
+    const page = text(pageId) ? getPageStore().read(pageId) : null;
+    if (!page) return { ok: false, error: 'There is no such page.' };
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const name = page.title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Untitled';
+    const options = { defaultPath: `${name}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] };
+    const picked = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    if (picked.canceled || !picked.filePath) return { ok: false };
+    try {
+      await fs.writeFile(picked.filePath, page.content, 'utf8');
+      return { ok: true, path: picked.filePath };
+    } catch (failure) {
+      return { ok: false, error: failure instanceof Error ? failure.message : String(failure) };
+    }
+  });
   ipcMainHandle('pages-search', (_event, query: string): PageSearchHit[] => (text(query) ? getPageStore().search(query) : []));
 }

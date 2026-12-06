@@ -4,9 +4,12 @@ import { useDesignStore } from './useDesignStore';
 type AppView = Pick<ReturnType<typeof useAppStore.getState>, 'sidebarCollapsed' | 'reviewSidebarCollapsed' | 'showSettings' | 'activeWorkspace'>;
 type DesignView = Pick<ReturnType<typeof useDesignStore.getState>, 'sectionSidebarOpen'>;
 
-/** Design and Automations are full pages of their own: the task sidebar steps aside for them. */
+/**
+ * Design, Automations and Pages are full pages of their own: the sidebar steps
+ * aside for them. In Pages it holds the page tree, one click away.
+ */
 export function isFullPageSection(workspace: AppView['activeWorkspace']): boolean {
-  return workspace === 'design' || workspace === 'automations';
+  return workspace === 'design' || workspace === 'automations' || workspace === 'pages';
 }
 
 function inFullPageSection(app: AppView): boolean {

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import type { Extension } from '@codemirror/state';
 import { toast } from 'sonner';
@@ -19,24 +20,38 @@ import {
 } from '../../../shared/pages';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
 import { usePageStore } from '../../store/usePageStore';
-import { askAgentAboutPage } from '../../utils/page-actions';
+import { askAgentAboutPage, copyPageLink, removePageWithConfirm } from '../../utils/page-actions';
 import { describePageEdited } from '../../utils/page-tree';
 import { PROVIDERS } from '../../utils/provider-catalog';
-import { History, MessageCircle } from '../icons';
+import { Download, History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
 import { ProjectMarkdownEditor, type MarkdownEditorNoteLink } from '../ProjectMarkdownEditor';
 import { ProjectMarkdownPreview } from '../ProjectMarkdownPreview';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
 import { PageComments } from './PageComments';
 import { pageCommentRange, pageComments, setPageComments } from './page-comments-extension';
 import { usePageEditorMenus, type PagePassage } from './page-editor-menus';
+import { pagePlaceholder } from './page-placeholder-extension';
 import { acceptAllPageReview, pageReview, pageReviewCount, pageReviewOf, rejectAllPageReview, setPageReview } from './page-review-extension';
 import './pages.css';
 
 /** How long after the last keystroke a page is saved. */
 const SAVE_DELAY_MS = 350;
 
+/** A run of buttons in the title row, held together as one rounded shape. */
+const TOOL_GROUP = 'aegis-page-tools no-drag flex h-7 flex-shrink-0 items-center gap-px rounded-full px-0.5';
 const TOOL_BUTTON =
-  'no-drag inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] data-[popup-open]:bg-[var(--sidebar-item-hover)] data-[popup-open]:text-[var(--text-primary)]';
+  'no-drag inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-35 data-[popup-open]:bg-[var(--sidebar-item-hover)] data-[popup-open]:text-[var(--text-primary)]';
+const MENU_ITEM = 'gap-2 py-1.5 pl-2 pr-3 text-[13px] text-[var(--text-primary)]';
+const MENU_ICON = { className: 'h-4 w-4 flex-shrink-0 text-[var(--text-muted)]', strokeWidth: 1.6 };
 const SMALL_BUTTON =
   'no-drag inline-flex h-[26px] flex-shrink-0 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-tertiary)]';
 const SMALL_BUTTON_PRIMARY =
@@ -57,10 +72,28 @@ const versionTime = (at: number) => new Date(at).toLocaleString('en-US', { month
  * page in between, its text is shown instead of being overwritten. An
  * agent's changes show in the text until the person accepts or rejects them.
  *
- * `toolbarHost` is where the page's own controls go (the title row in Pages,
- * the panel's bar beside a conversation).
+ * The page's name and its controls are drawn where the host says: the title
+ * row in Pages, the panel's bar beside a conversation. A host without a place
+ * for the name shows it itself, and the page is renamed in Pages.
  */
-export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages: PageInfo[]; toolbarHost?: HTMLElement | null }) {
+export function PageEditor({
+  page,
+  pages,
+  titleHost,
+  toolbarHost,
+  onAsk,
+  children,
+}: {
+  page: PageInfo;
+  pages: PageInfo[];
+  /** Where the page's name goes, as a field to rename it in. */
+  titleHost?: HTMLElement | null;
+  toolbarHost?: HTMLElement | null;
+  /** Hands the page, a passage of it or a comment on it to an agent; by default a new task with the page beside it. */
+  onAsk?: (about: { passage?: string; comment?: PageComment }) => void;
+  /** Drawn over the text, inside its column: the conversation that floats there in Pages. */
+  children?: ReactNode;
+}) {
   const pageId = page.id;
   const changed = usePageStore((state) => state.changed);
   const now = useMinuteClock();
@@ -72,6 +105,8 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
   /** Counts up whenever the stored page, and with it its review, was taken over. */
   const [adopted, setAdopted] = useState(0);
   const [changes, setChanges] = useState(0);
+  /** Whether there is anything to undo and to redo in the editor. */
+  const [steps, setSteps] = useState({ undo: false, redo: false });
   const [versions, setVersions] = useState<PageHistoryEntry[] | null>(null);
   const [comments, setComments] = useState<PageComment[]>([]);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -90,7 +125,7 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
   const timerRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
   const focusTitleRef = useRef(false);
 
   /** The review as it stands: the editor's while it is there, else the stored one. */
@@ -204,10 +239,11 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
   // Once the title is on screen: a frame after asking for it may still be too
   // early, as the render that shows it is not tied to the next frame.
   useEffect(() => {
-    if (!loaded || !focusTitleRef.current) return;
+    if (!loaded || !focusTitleRef.current || !titleInputRef.current) return;
     focusTitleRef.current = false;
     titleInputRef.current?.focus();
-  }, [loaded]);
+    // Depends on the host too: the field is drawn into it, a render after the page is loaded.
+  }, [loaded, titleHost]);
 
   useEffect(() => {
     if (!changed || changed.pageId !== pageId || !storedRef.current) return;
@@ -245,12 +281,15 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
   const scheduleSaveRef = useRef(scheduleSave);
   scheduleSaveRef.current = scheduleSave;
 
+  /** What is typed is saved first: the agent reads the page as it stands. */
+  const ask = (about: { passage?: string; comment?: PageComment }) => {
+    void save().then(() => (onAsk ? onAsk(about) : askAgentAboutPage(page, about)));
+  };
+
   const menus = usePageEditorMenus(() => viewRef.current, {
     pages,
     pageId,
-    onAsk: (passage) => {
-      void save().then(() => askAgentAboutPage(page, { passage: passage?.text }));
-    },
+    onAsk: (passage) => ask({ passage: passage?.text }),
     onComment: (passage) => {
       setCommentDraft({ ...passage, prefix: textRef.current.slice(Math.max(0, passage.from - PAGE_LIMITS.commentPrefix), passage.from) });
       setCommentsOpen(true);
@@ -264,7 +303,12 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
         setActiveComment(commentId);
         setCommentsOpen(true);
       }),
-      EditorView.updateListener.of((update) => setChanges(pageReviewCount(update.state))),
+      pagePlaceholder("Write or type '/' for commands…"),
+      EditorView.updateListener.of((update) => {
+        setChanges(pageReviewCount(update.state));
+        const next = { undo: undoDepth(update.state) > 0, redo: redoDepth(update.state) > 0 };
+        setSteps((previous) => (previous.undo === next.undo && previous.redo === next.redo ? previous : next));
+      }),
       ...menus.extensions,
     ],
     [menus.extensions],
@@ -275,7 +319,10 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
     const review = storedRef.current?.review;
     if (view && review) view.dispatch({ effects: setPageReview.of({ base: review.content, by: review.by }) });
     if (view && anchorsRef.current.length) view.dispatch({ effects: setPageComments.of(anchorsRef.current) });
-    if (!view) setChanges(0);
+    if (!view) {
+      setChanges(0);
+      setSteps({ undo: false, redo: false });
+    }
   }, []);
 
   const handleText = useCallback(
@@ -286,6 +333,14 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
     },
     [scheduleSave],
   );
+
+  const exportMarkdown = async () => {
+    await save();
+    const result = await window.electron.pages.exportMarkdown(pageId).catch(() => null);
+    if (!aliveRef.current || !result) return;
+    if (result.ok) toast.success('Saved as Markdown');
+    else if (result.error) toast.error(result.error);
+  };
 
   const handleTitle = (next: string) => {
     const oneLine = next.replace(/\s*\n\s*/g, ' ').slice(0, PAGE_LIMITS.title);
@@ -367,6 +422,34 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
 
   if (!loaded) return null;
 
+  const titleField = (
+    <input
+      ref={titleInputRef}
+      value={title}
+      placeholder={UNTITLED_PAGE}
+      aria-label="Page title"
+      spellCheck={false}
+      data-page-title
+      className="aegis-page-title no-drag"
+      onChange={(event) => handleTitle(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          focusText();
+        }
+      }}
+    />
+  );
+
+  const loadVersions = () => {
+    setVersions(null);
+    void window.electron.pages
+      .history(pageId)
+      .then((list) => aliveRef.current && setVersions(list))
+      .catch(() => aliveRef.current && setVersions([]));
+  };
+
   const toolbar = (
     <div className="flex flex-shrink-0 items-center gap-1.5" data-page-toolbar>
       {changes > 0 && !earlier ? (
@@ -382,64 +465,99 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
           </button>
         </div>
       ) : null}
-      <button
-        type="button"
-        aria-label="Comments"
-        title="Comments"
-        aria-pressed={commentsOpen}
-        data-page-comments-toggle
-        onClick={() => setCommentsOpen((open) => !open)}
-        className={`${TOOL_BUTTON} ${openComments.length ? 'w-auto gap-1 px-1.5' : ''} ${commentsOpen ? 'bg-[var(--sidebar-item-hover)] text-[var(--text-primary)]' : ''}`}
-      >
-        <MessageCircle className="h-4 w-4" strokeWidth={1.6} />
-        {openComments.length ? <span className="text-[12px] tabular-nums" data-page-comments-count>{openComments.length}</span> : null}
-      </button>
-      <DropdownMenu
-        onOpenChange={(open) => {
-          if (!open) return;
-          setVersions(null);
-          void window.electron.pages
-            .history(pageId)
-            .then((list) => aliveRef.current && setVersions(list))
-            .catch(() => aliveRef.current && setVersions([]));
-        }}
-      >
-        <DropdownMenuTrigger asChild>
-          <button type="button" aria-label="History" title="History" data-page-history className={TOOL_BUTTON}>
-            <History className="h-4 w-4" strokeWidth={1.6} />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" sideOffset={6} className="max-h-[320px] min-w-[220px] overflow-y-auto">
-          {versions?.map((version) => (
-            <DropdownMenuItem
-              key={version.revision}
-              data-page-version={version.revision}
-              className="gap-3 py-1.5 pl-2.5 pr-3 text-[13px] text-[var(--text-primary)]"
-              onSelect={() => void showEarlier(version.revision)}
-            >
-              <span className="min-w-0 flex-1 truncate">{versionTime(version.at)}</span>
-              <span className="flex-shrink-0 text-[12px] text-[var(--text-muted)]">{pageEditorLabel(version.editedBy)}</span>
-            </DropdownMenuItem>
-          ))}
-          {versions && !versions.length ? (
-            <div className="px-2.5 py-1.5 text-[13px] text-[var(--text-muted)]" data-page-no-versions>
-              No earlier versions
+      <div className={TOOL_GROUP}>
+        <button type="button" aria-label="Undo" title="Undo" data-page-undo disabled={!steps.undo || Boolean(earlier)} className={TOOL_BUTTON} onClick={() => viewRef.current && (undo(viewRef.current), viewRef.current.focus())}>
+          <Undo2 className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+        <button type="button" aria-label="Redo" title="Redo" data-page-redo disabled={!steps.redo || Boolean(earlier)} className={TOOL_BUTTON} onClick={() => viewRef.current && (redo(viewRef.current), viewRef.current.focus())}>
+          <Redo2 className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+      </div>
+      <div className={TOOL_GROUP}>
+        <button type="button" aria-label="Download" title="Download" data-page-download className={TOOL_BUTTON} onClick={() => void exportMarkdown()}>
+          <Download className="h-[15px] w-[15px]" strokeWidth={1.6} />
+        </button>
+        <button
+          type="button"
+          aria-label="Comments"
+          title="Comments"
+          aria-pressed={commentsOpen}
+          data-page-comments-toggle
+          onClick={() => setCommentsOpen((open) => !open)}
+          className={`${TOOL_BUTTON} ${commentsOpen ? 'bg-[var(--sidebar-item-hover)] text-[var(--text-primary)]' : ''}`}
+        >
+          <MessageCircle className="h-[15px] w-[15px]" strokeWidth={1.6} />
+          {openComments.length ? <span className="text-[12px] tabular-nums" data-page-comments-count>{openComments.length}</span> : null}
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" aria-label="Page actions" title="Page actions" data-page-menu className={TOOL_BUTTON}>
+              <MoreHorizontal className="h-[15px] w-[15px]" strokeWidth={1.6} />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={8} className="min-w-[228px]">
+            <div className="px-2.5 pb-1.5 pt-1" data-page-info>
+              <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">{page.title}</div>
+              <div className="mt-0.5 text-[12px] text-[var(--text-muted)]" data-page-meta>
+                {`${describePageEdited(page.updatedAt, now)}${page.editedBy ? ` by ${pageEditorLabel(page.editedBy)}` : ''} · ${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'}`}
+              </div>
             </div>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className={MENU_ITEM} data-page-action="pin" onSelect={() => void usePageStore.getState().setPinned(pageId, !page.pinned)}>
+              <Pin {...MENU_ICON} />
+              {page.pinned ? 'Unpin' : 'Pin'}
+            </DropdownMenuItem>
+            <DropdownMenuSub onOpenChange={(open) => open && loadVersions()}>
+              <DropdownMenuSubTrigger className={MENU_ITEM} data-page-history>
+                <History {...MENU_ICON} />
+                Version history
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-[320px] min-w-[220px] overflow-y-auto">
+                {versions?.map((version) => (
+                  <DropdownMenuItem
+                    key={version.revision}
+                    data-page-version={version.revision}
+                    className="gap-3 py-1.5 pl-2.5 pr-3 text-[13px] text-[var(--text-primary)]"
+                    onSelect={() => void showEarlier(version.revision)}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{versionTime(version.at)}</span>
+                    <span className="flex-shrink-0 text-[12px] text-[var(--text-muted)]">{pageEditorLabel(version.editedBy)}</span>
+                  </DropdownMenuItem>
+                ))}
+                {versions && !versions.length ? (
+                  <div className="px-2.5 py-1.5 text-[13px] text-[var(--text-muted)]" data-page-no-versions>
+                    No earlier versions
+                  </div>
+                ) : null}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuItem className={MENU_ITEM} data-page-action="copy-link" onSelect={() => void copyPageLink(page)}>
+              <Link {...MENU_ICON} />
+              Copy link
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className={`${MENU_ITEM} text-[var(--error)]`} data-page-action="delete" onSelect={() => void removePageWithConfirm(page)}>
+              <Trash2 className="h-4 w-4 flex-shrink-0" strokeWidth={1.6} />
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 
   return (
     <div ref={rootRef} className="aegis-page-editor relative flex min-h-0 flex-1" data-page-editor={pageId}>
+      {titleHost ? createPortal(titleField, titleHost) : null}
       {toolbarHost ? createPortal(toolbar, toolbarHost) : null}
       {earlier ? null : menus.overlays}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="aegis-page-column relative flex min-h-0 min-w-0 flex-1 flex-col">
       {earlier ? (
         <div className="flex min-h-0 flex-1 flex-col" data-page-earlier={earlier.revision}>
           <div className="flex h-10 flex-shrink-0 items-center gap-2 border-b border-[var(--border)] px-4 text-[13px]">
             <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
+              <span className="font-medium text-[var(--text-primary)]">{earlier.title}</span>
+              <span className="mx-1.5 text-[var(--text-muted)]" aria-hidden="true">·</span>
               {versionTime(earlier.at)}
               <span className="mx-1.5 text-[var(--text-muted)]" aria-hidden="true">·</span>
               {pageEditorLabel(earlier.editedBy)}
@@ -452,9 +570,6 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="aegis-page-head">
-              <div className="aegis-page-title">{earlier.title}</div>
-            </div>
             <div className="aegis-page-earlier-text">
               <ProjectMarkdownPreview content={earlier.content} />
             </div>
@@ -473,35 +588,9 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
           onChange={handleText}
           onSave={() => void save()}
           onOpenNoteLink={openNoteLink}
-          header={
-            <div className="aegis-page-head">
-              <textarea
-                ref={titleInputRef}
-                value={title}
-                rows={1}
-                placeholder={UNTITLED_PAGE}
-                aria-label="Page title"
-                spellCheck={false}
-                data-page-title
-                className="aegis-page-title"
-                onChange={(event) => handleTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === 'Enter' || event.key === 'ArrowDown') {
-                    event.preventDefault();
-                    focusText();
-                  }
-                }}
-              />
-              <div className="aegis-page-meta" data-page-meta>
-                <span>{`${describePageEdited(page.updatedAt, now)}${page.editedBy ? ` by ${pageEditorLabel(page.editedBy)}` : ''}`}</span>
-                <span aria-hidden="true">·</span>
-                <span>{`${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'}`}</span>
-              </div>
-            </div>
-          }
         />
       )}
+      {children}
       </div>
       {commentsOpen && !earlier ? (
         <PageComments
@@ -513,7 +602,7 @@ export function PageEditor({ page, pages, toolbarHost }: { page: PageInfo; pages
           onReply={(commentId, body) => onComments(window.electron.pages.replyToComment(commentId, body))}
           onResolve={(commentId, resolved) => onComments(window.electron.pages.resolveComment(commentId, resolved))}
           onRemove={(commentId) => onComments(window.electron.pages.removeComment(commentId))}
-          onAsk={(comment) => void save().then(() => askAgentAboutPage(page, { comment }))}
+          onAsk={(comment) => ask({ comment })}
           onJump={jumpToComment}
           onClose={() => {
             setCommentsOpen(false);

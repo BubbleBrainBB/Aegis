@@ -1,63 +1,99 @@
-/* Pages: a page's title and the line under it sit above its text, in the same
-   column, and scroll with it. */
+/* Pages: the text is a narrow column in the middle of the view; the page's
+   name and its controls are in the title row. */
 .aegis-page-editor .aegis-md-editor {
   --aegis-md-page-width: 800px;
   /* The live preview steps its text in by 42px; the same on both sides keeps the column centred. */
   --aegis-md-page-padding-x: 42px;
+  --aegis-md-prose-font-size: calc(15px * var(--ui-font-scale, 1));
+  --aegis-md-prose-line-height: 1.7;
 }
 
-.aegis-page-head {
-  box-sizing: border-box;
-  width: min(100%, var(--aegis-md-page-width));
-  margin: 0 auto;
-  padding: 44px var(--aegis-md-page-padding-x) 6px;
+.aegis-page-editor .aegis-md-codemirror-root {
+  padding-top: 44px;
+  padding-bottom: 180px;
 }
 
+/* The page's name, in the title row: text until it is clicked into. */
 .aegis-page-title {
-  display: block;
-  width: 100%;
-  resize: none;
-  overflow: hidden;
+  box-sizing: content-box;
+  min-width: 64px;
+  max-width: min(46vw, 520px);
+  height: 26px;
+  margin-left: -6px;
   border: 0;
-  padding: 0;
+  border-radius: 6px;
+  padding: 0 6px;
   background: transparent;
   outline: none;
   field-sizing: content;
   color: var(--text-primary);
-  font-family: var(--aegis-md-prose-font);
-  font-size: calc(30px * var(--ui-font-scale, 1));
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
+  font: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.aegis-page-title:hover,
+.aegis-page-title:focus {
+  background: var(--sidebar-item-hover);
 }
 
 .aegis-page-title::placeholder {
   color: var(--text-muted);
-  opacity: 0.6;
 }
 
-.aegis-page-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+/* Runs of buttons in the title row, each one rounded shape. */
+.aegis-page-tools {
+  border: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+  background: var(--bg-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+/* What can be typed on the empty line the caret is on. */
+.aegis-page-editor .cm-line.aegis-page-hint::before {
+  content: attr(data-page-hint);
+  position: absolute;
   color: var(--text-muted);
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
-  line-height: 1.4;
-  user-select: none;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* The conversation about the page, floating in a corner of its text. */
+.aegis-page-dock {
+  background: var(--popover-bg, var(--bg-primary));
+  box-shadow:
+    0 18px 50px color-mix(in srgb, var(--text-primary) 16%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 9%, transparent);
+}
+
+.aegis-page-dock-button[data-running]::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: aegis-page-dock-spin 0.9s linear infinite;
+}
+
+@keyframes aegis-page-dock-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aegis-page-dock-button[data-running]::after {
+    animation: none;
+  }
 }
 
 /* An earlier version, read only, in the same column as the page. */
-div.aegis-page-title {
-  overflow-wrap: anywhere;
-}
-
 .aegis-page-earlier-text {
   box-sizing: border-box;
   width: min(100%, 800px);
   margin: 0 auto;
-  padding: 18px 42px 100px;
-  font-size: calc(16px * var(--ui-font-scale, 1));
+  padding: 44px 42px 100px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
 }
 
 /* An agent's change under review: its lines are tinted, and a card above
@@ -183,4 +219,21 @@ div.aegis-page-title {
   field-sizing: content;
   min-height: 32px;
   max-height: 160px;
+}
+
+/* In the dock the composer is part of the dock's own surface, not a card in it. */
+.aegis-page-dock-composer .aegis-composer-surface {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A conversation open in the dock takes the corner: where there is room, the
+   text moves over beside it instead of lying under it. */
+@container (min-width: 1160px) {
+  .aegis-page-column:has(> [data-page-dock='chat']) .aegis-md-main,
+  .aegis-page-column:has(> [data-page-dock='chat']) [data-page-earlier] > .overflow-y-auto {
+    padding-right: 476px;
+  }
 }

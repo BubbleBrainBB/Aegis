@@ -117,9 +117,9 @@ export const useDesignStore = create<{
     ),
 }));
 
-// Leaving a full-page section (Design, Automations) ends the visit the sidebar was opened for.
+// Leaving a full-page section (Design, Automations, Pages) ends the visit the sidebar was opened for.
 useAppStore.subscribe((app, before) => {
-  const wasFullPage = before.activeWorkspace === "design" || before.activeWorkspace === "automations";
+  const wasFullPage = before.activeWorkspace === "design" || before.activeWorkspace === "automations" || before.activeWorkspace === "pages";
   if (wasFullPage && app.activeWorkspace !== before.activeWorkspace && useDesignStore.getState().sectionSidebarOpen) {
     useDesignStore.getState().setSectionSidebarOpen(false);
   }

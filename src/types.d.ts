@@ -193,6 +193,10 @@ declare global {
       removeComment: (commentId: string) => Promise<import('./shared/pages').PageResult<Record<never, never>>>;
       /** Where a page's pasted images and videos are kept: a folder, and the file in it that stands for the page. */
       files: (pageId: string) => Promise<{ cwd: string; filePath: string } | null>;
+      /** Says which page a conversation floats over in Pages, so its agent is told with each message; null when none. */
+      setFocus: (sessionId: string, pageId: string | null) => Promise<void>;
+      /** Asks where, then saves the page there as a Markdown file. `ok` false without an error when the person backed out. */
+      exportMarkdown: (pageId: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
       /** The states a page was in before someone else changed it, latest first. */
       history: (pageId: string) => Promise<import('./shared/pages').PageHistoryEntry[]>;
       earlier: (pageId: string, revision: number) => Promise<import('./shared/pages').PageEarlierState | null>;
