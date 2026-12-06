@@ -7,6 +7,7 @@ import {
   stepSessionHistory,
 } from '../utils/session-history';
 import { useAppStore } from './useAppStore';
+import { usePageStore } from './usePageStore';
 
 /**
  * Navigation history for the main window. The window no longer shows a tab
@@ -28,6 +29,7 @@ import { useAppStore } from './useAppStore';
 export type TabView =
   | { kind: 'chat'; sessionId: string | null }
   | { kind: 'tasks' }
+  | { kind: 'pages'; pageId: string | null }
   | { kind: 'design' }
   | { kind: 'automations' }
   | { kind: 'prs' }
@@ -44,6 +46,7 @@ export interface AppTab {
 export function sameTabView(a: TabView, b: TabView): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'chat' && b.kind === 'chat') return a.sessionId === b.sessionId;
+  if (a.kind === 'pages' && b.kind === 'pages') return a.pageId === b.pageId;
   return true;
 }
 
@@ -69,6 +72,8 @@ function applyTabView(view: TabView): void {
     }
     return;
   }
+  // A page that is gone since shows the Pages view with none open.
+  if (view.kind === 'pages') usePageStore.getState().open(view.pageId);
   app.setActiveWorkspace(view.kind);
 }
 

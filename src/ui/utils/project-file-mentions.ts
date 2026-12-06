@@ -7,6 +7,8 @@ export interface ProjectFileSuggestion {
   name: string;
   relativePath: string;
   agent?: AgentReadinessEntry;
+  /** One of the person's pages: picking it puts a link to the page, which the agent reads with its page tools. */
+  page?: { id: string; title: string };
 }
 
 export interface ProjectFileMentionState {
@@ -161,8 +163,14 @@ export function removeProjectFileMention(
 export function insertProjectFileMention(
   prompt: string,
   mention: ProjectFileMentionState,
-  suggestion: Pick<ProjectFileSuggestion, 'relativePath' | 'agent'>
+  suggestion: Pick<ProjectFileSuggestion, 'relativePath' | 'agent' | 'page'>
 ): { prompt: string; cursorIndex: number } {
+  if (suggestion.page) {
+    // Square brackets in a title would end the link's label early.
+    const label = suggestion.page.title.replace(/[\[\]]/g, ' ').replace(/\s+/g, ' ').trim() || 'Page';
+    const link = `[${label}](aegis://pages/${suggestion.page.id}) `;
+    return { prompt: `${prompt.slice(0, mention.start)}${link}${prompt.slice(mention.end)}`, cursorIndex: mention.start + link.length };
+  }
   const path = normalizePath(suggestion.relativePath);
   const reference = !suggestion.agent && mentionProvider(path) ? './' + path : path;
   const replacement = `@${reference} `;

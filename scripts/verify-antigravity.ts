@@ -83,23 +83,32 @@ async function checkRules(): Promise<void> {
   assert.doesNotMatch(adapter, /readTextFile|writeTextFile|terminal:\s*true/, 'no fs or terminal capability');
   assert.doesNotMatch(adapter, /getSessionReaderHttpConfig|createBrowserUseSessionMcpDescriptor|createGrokAcpHttpMcpServer|createComputerUseAcpEntry/, 'no orchestration, browser-use or computer-use MCP tools');
   {
-    const { ACP_DESIGN_MCP_SERVER_NAME, ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } = await import('../src/electron/libs/acp-design-mcp');
+    const { ACP_AEGIS_MCP_TOOLS, ACP_DESIGN_MCP_SERVER_NAME, ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } = await import('../src/electron/libs/acp-design-mcp');
     const { DESIGN_CANVAS_TOOL_NAMES } = await import('../src/shared/design-tools');
+    const { PAGE_TOOL_NAMES, isPageReadTool } = await import('../src/shared/pages');
     const { buildSessionMcpServer } = await import('../src/electron/libs/session-mcp');
     const { disposeSessionHttpServer } = await import('../src/electron/libs/session-http-server');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     assert.equal(ACP_DESIGN_MCP_SERVER_NAME, 'aegis-design');
-    assert.deepEqual([...ACP_DESIGN_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'only native design canvas tools are in the allowlist');
-    const server = buildSessionMcpServer({ only: ACP_DESIGN_MCP_TOOLS, callerSessionId: 'verify-antigravity', compact: true }) as unknown as {
+    assert.deepEqual([...ACP_DESIGN_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'only native design canvas tools run without a card for being canvas tools');
+    assert.deepEqual([...ACP_AEGIS_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES, ...PAGE_TOOL_NAMES].sort(), 'the entry offers the canvas tools and the page tools');
+    const server = buildSessionMcpServer({ only: ACP_AEGIS_MCP_TOOLS, callerSessionId: 'verify-antigravity', compact: true }) as unknown as {
       connect(transport: unknown): Promise<void>;
       _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }>;
     };
     const registered = Object.keys(server._registeredTools).sort();
-    assert.deepEqual(registered, [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'the narrowed MCP server registers native design canvas tools and nothing else');
-    for (const toolName of registered) {
+    assert.deepEqual(registered, [...DESIGN_CANVAS_TOOL_NAMES, ...PAGE_TOOL_NAMES].sort(), 'the narrowed MCP server registers the design canvas tools, the page tools and nothing else');
+    for (const toolName of DESIGN_CANVAS_TOOL_NAMES) {
       assert.equal(server._registeredTools[toolName]?.annotations?.readOnlyHint, true, `${toolName} touches only Aegis's in-app canvas store`);
     }
+    // A page is the person's document: reading one asks nobody, changing one asks.
+    for (const toolName of PAGE_TOOL_NAMES) {
+      assert.equal(server._registeredTools[toolName]?.annotations?.readOnlyHint, isPageReadTool(toolName), `${toolName} is marked for what it does`);
+    }
+    assert.deepEqual(PAGE_TOOL_NAMES.filter((toolName) => !isPageReadTool(toolName)), ['page_create', 'page_update', 'page_reply']);
+    assert.match(adapter, /const readsPages = isPageReadTool\(toolName\) \|\| isPageReadTool\(toolCall\.name\) \|\| isPageReadTool\(toolCall\.title\);/, 'only page tools that read skip the permission card');
+    assert.match(adapter, /if \(\(canvasTool && ACP_DESIGN_MCP_TOOLS\.has\(canvasTool\)\) \|\| readsPages\) \{/, 'the canvas tools and page reads, nothing else, are answered without a card');
     for (const forbidden of ['start_workflow', 'start_session', 'propose_follow_up', 'withdraw_follow_up', 'read_session', 'report_status', 'show_widget', 'design_project_create', 'design_skill', 'design_starter_copy']) {
       assert.equal(registered.includes(forbidden), false, `${forbidden} is never offered to Antigravity`);
     }
@@ -108,12 +117,17 @@ async function checkRules(): Promise<void> {
     await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
     const { tools: listedTools } = await mcpClient.listTools();
     let totalToolJsonBytes = 0;
+    let pageToolJsonBytes = 0;
     for (const tool of listedTools) {
       const serialized = JSON.stringify(tool);
       totalToolJsonBytes += serialized.length;
+      if ((PAGE_TOOL_NAMES as readonly string[]).includes(tool.name)) pageToolJsonBytes += serialized.length;
       assert.ok(serialized.length <= 2400, `${tool.name} stays compact (${serialized.length}B) so agy never evicts it first under its 20k customization cap`);
     }
-    assert.ok(totalToolJsonBytes <= 11000, `all 13 aegis-design tools stay compact (${totalToolJsonBytes}B total)`);
+    assert.equal(listedTools.length, 19, '13 design canvas tools and 6 page tools');
+    assert.ok(totalToolJsonBytes - pageToolJsonBytes <= 11000, `all 13 aegis-design tools stay compact (${totalToolJsonBytes - pageToolJsonBytes}B total)`);
+    assert.ok(pageToolJsonBytes <= 4200, `the 6 page tools stay compact (${pageToolJsonBytes}B total)`);
+    assert.ok(totalToolJsonBytes <= 15000, `everything the entry offers stays well under agy's 20k cap (${totalToolJsonBytes}B total)`);
     assert.ok(
       (listedTools.find((t) => t.name === 'design_create')?.description?.length ?? 9999) <= 900,
       'design_create description stays compact while retaining canvas-first and question-first guidance',

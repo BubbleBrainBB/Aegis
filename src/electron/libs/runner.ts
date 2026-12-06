@@ -8,6 +8,7 @@ import { isShowWidgetToolName, isWidgetGuideToolName } from '../../shared/widget
 import { isReportStatusToolName } from '../../shared/turn-report';
 import { markNarrationBlocks } from '../../shared/narration-block';
 import { designToolNameOf } from '../../shared/design-tools';
+import { isPageReadTool } from '../../shared/pages';
 import { WidgetDraftTracker, trackMessagesStreamEvent } from './widget-draft';
 import { toClaudeContentBlocks } from './claude-message-content';
 import type {
@@ -1164,6 +1165,11 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
             // Design tools change only this session's designs, which keep every
             // version: no project files, so plan mode included.
             if (designToolNameOf(toolName)) {
+              return { behavior: 'allow' as const, updatedInput: input };
+            }
+            // Looking at the person's pages changes nothing. Changing one is a
+            // write like any other and follows the permission mode.
+            if (isPageReadTool(toolName)) {
               return { behavior: 'allow' as const, updatedInput: input };
             }
 

@@ -54,6 +54,8 @@ import { TurnChangesCard } from './TurnChangesCard';
 import { DesignChatCard } from './design/DesignChatCard';
 import { DesignBoardLinksContext, DesignLinkSessionContext, designBoardLinksOf } from '../utils/design-board-links';
 import { designChangesInMessages, type DesignTurnChange } from '../utils/design-entries';
+import { pageChangesInMessages, type PageTurnChange } from '../utils/page-entries';
+import { PageChatCard } from './pages/PageChatCard';
 import { followUpCallsInMessages, type FollowUpCall } from '../utils/follow-up-entries';
 import { isMainBotQuietWork, taskCardCallsInMessages, type TaskCardCall } from '../utils/follow-up-entries';
 import { isDeliveredResultLabel, isStartSessionToolName } from '../../shared/follow-up';
@@ -1517,14 +1519,14 @@ export function ChatPane({
     return map;
   }, [turnEndByTimelineIndex, turns, pendingDiffEndIndex]);
   const designCardsByTimelineIndex = useMemo(() => {
-    const map = new Map<number, DesignTurnChange[]>();
+    // What a turn made on the design canvas and in the person's pages: both lead its answer.
+    const map = new Map<number, { designs: DesignTurnChange[]; pages: PageTurnChange[] }>();
     if (!session) return map;
     for (const [index, turn] of turnEndByTimelineIndex) {
-      const changes = designChangesInMessages(
-        session.messages.slice(turn.firstMessageIndex, turn.lastMessageIndex + 1),
-        toolResultsMap
-      );
-      if (!changes.length) continue;
+      const turnMessages = session.messages.slice(turn.firstMessageIndex, turn.lastMessageIndex + 1);
+      const changes = designChangesInMessages(turnMessages, toolResultsMap);
+      const pageChanges = pageChangesInMessages(turnMessages, toolResultsMap);
+      if (!changes.length && !pageChanges.length) continue;
       // The row leads the turn's answer, which may be followed by its result message.
       let at = index;
       for (let i = index; i >= 0; i -= 1) {
@@ -1536,7 +1538,7 @@ export function ChatPane({
           break;
         }
       }
-      map.set(at, changes);
+      map.set(at, { designs: changes, pages: pageChanges });
     }
     return map;
   }, [turnEndByTimelineIndex, timelineItems, session?.messages, toolResultsMap]);
@@ -2334,11 +2336,17 @@ export function ChatPane({
                     ? <GeneratedMediaGallery items={answerMedia} cwd={session.cwd ?? null} />
                     : null;
                   const turnCard = turnCardByTimelineIndex.get(idx);
-                  const designChanges = designCardsByTimelineIndex.get(idx);
-                  const designCards = designChanges && sessionId
-                    ? designChanges.map((change) => (
-                        <DesignChatCard key={change.documentId} sessionId={sessionId} change={change} />
-                      ))
+                  const turnMade = designCardsByTimelineIndex.get(idx);
+                  const designChanges = turnMade?.designs;
+                  const designCards = turnMade && sessionId
+                    ? [
+                        ...turnMade.designs.map((change) => (
+                          <DesignChatCard key={change.documentId} sessionId={sessionId} change={change} />
+                        )),
+                        ...turnMade.pages.map((change) => (
+                          <PageChatCard key={change.pageId} sessionId={sessionId} change={change} />
+                        )),
+                      ]
                     : null;
                   const followUpCalls = followUpCardsByTimelineIndex.get(idx);
                   const followUpCards = followUpCalls

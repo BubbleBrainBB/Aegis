@@ -442,7 +442,8 @@ export function NewSessionView() {
   const handleSelectProjectFile = useCallback(
     async (file: ProjectFileSuggestion) => {
       const mention = projectFileMentions.mention;
-      if (!cwd || !mention) {
+      // A page is the person's, whatever folder the chat is in, and in none.
+      if ((!cwd && !file.page) || !mention) {
         return;
       }
 

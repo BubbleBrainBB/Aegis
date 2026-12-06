@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAgentReadiness } from './useAgentReadiness';
 import { providerMentionName } from '../utils/agent-mentions';
 import { useAppStore } from '../store/useAppStore';
+import { ensurePagesLoaded, usePageStore } from '../store/usePageStore';
 import type { ProjectTreeNode } from '../types';
 import {
   filterProjectFileSuggestions,
@@ -77,16 +78,28 @@ export function useProjectFileMentions({
     [cursorIndex, prompt]
   );
 
+  // The person's pages can be mentioned from any folder, and from none.
+  const pageList = usePageStore((state) => state.pages);
+  const mentioning = mention !== null;
+  useEffect(() => {
+    if (mentioning) ensurePagesLoaded();
+  }, [mentioning]);
+
   const { entries } = useAgentReadiness(undefined, Boolean(cwd && mention && allowAgents));
   const suggestions = useMemo<ProjectFileSuggestion[]>(() => {
     if (!mention) return [];
     const query = mention.query.toLowerCase();
+    const pages = pageList
+      .filter((page) => page.title.toLowerCase().includes(query))
+      .sort((a, b) => Number(b.title.toLowerCase().startsWith(query)) - Number(a.title.toLowerCase().startsWith(query)) || b.updatedAt - a.updatedAt)
+      .slice(0, query ? 5 : 3)
+      .map((page) => ({ path: 'page:' + page.id, relativePath: page.title, name: page.title, page: { id: page.id, title: page.title } }));
     const agents = !allowAgents || !cwd ? [] : entries
       .filter(entry => entry.provider !== 'antigravity' && entry.provider.startsWith(query))
       .sort((a, b) => Number(b.state === 'ready') - Number(a.state === 'ready'))
       .map(agent => ({ path: 'agent:' + agent.provider, relativePath: providerMentionName(agent.provider), name: agent.label, agent }));
-    return [...agents, ...filterProjectFileSuggestions(files, mention.query)];
-  }, [allowAgents, cwd, entries, files, mention]);
+    return [...agents, ...pages, ...filterProjectFileSuggestions(files, mention.query)];
+  }, [allowAgents, cwd, entries, files, mention, pageList]);
 
   useEffect(() => {
     setSelectedIndex(0);

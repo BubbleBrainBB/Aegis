@@ -5,6 +5,7 @@ import { buildSessionMcpServer, SESSION_MCP_SERVER_NAME, type SessionMetaResolve
 import { removeKimiMcpServerRaw, upsertKimiMcpServerRaw } from './kimi-mcp-settings';
 import { SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL } from '../../shared/widget';
 import { DESIGN_TOOL_NAMES } from '../../shared/design-tools';
+import { PAGE_TOOL_NAMES } from '../../shared/pages';
 
 export { SESSION_MCP_SERVER_NAME } from './session-mcp';
 export const SESSION_TOKEN_ENV_VAR = 'AEGIS_SESSION_MCP_TOKEN';
@@ -153,7 +154,7 @@ export async function getSessionReaderHttpConfig(scope: { sessionId?: string; re
  */
 export async function writeKimiWidgetEntry(): Promise<void> {
   const info = await ensureSessionHttpServer();
-  kimiWidgetUrl = `${info.url}?tools=${[SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL, START_SESSION_TOOL, ...DESIGN_TOOL_NAMES].join(',')}`;
+  kimiWidgetUrl = `${info.url}?tools=${[SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL, START_SESSION_TOOL, ...DESIGN_TOOL_NAMES, ...PAGE_TOOL_NAMES].join(',')}`;
   upsertKimiMcpServerRaw(KIMI_WIDGET_SERVER_NAME, { url: kimiWidgetUrl, bearerTokenEnvVar: SESSION_TOKEN_ENV_VAR });
 }
 

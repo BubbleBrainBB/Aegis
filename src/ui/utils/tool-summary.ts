@@ -47,6 +47,7 @@ const followUpTitle = (input: unknown) => {
   return typeof title === 'string' && title.trim() ? title.trim() : 'a follow-up task';
 };
 import { designToolDisplay } from './design-tool-display';
+import { pageToolDisplay } from './page-tool-display';
 import type { CanonicalToolKind, ToolStatus } from '../types';
 import {
   classifyComputerUseAction,
@@ -121,6 +122,8 @@ export function getToolSummary(name: string, input: unknown): string {
   if (isReportStatusToolName(name)) return reportedStatus(input);
   const design = designToolDisplay(name, input, 'success');
   if (design) return design.target;
+  const page = pageToolDisplay(name, input, 'success');
+  if (page) return page.target;
 
   switch (name.trim().toLowerCase()) {
     case 'Bash':
@@ -467,6 +470,8 @@ export function deriveReadableToolDisplay(
   }
   const design = designToolDisplay(name, input, status);
   if (design) return design;
+  const page = pageToolDisplay(name, input, status);
+  if (page) return page;
 
   if (name === 'Bash' || name === 'bash') {
     const command = getStringField(input, 'command');

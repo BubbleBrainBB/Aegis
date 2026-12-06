@@ -18,6 +18,8 @@ import { DESIGN_TOOL_SPECS, designMcpContent, designToolAnnotations, runDesignTo
 import { findToolCallerSessionId } from './tool-caller-attribution';
 import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf, type DesignToolName } from '../../shared/design-tools';
 import { REPORT_STATUS_TOOL } from '../../shared/turn-report';
+import { PAGE_TOOL_SPECS, pageMcpContent, pageToolAnnotations, runPageTool } from './pages/tools';
+import { pageToolNameOf } from '../../shared/pages';
 import { reportClaudeStatus, reportStatus, reportStatusDescription, reportStatusSchema, type ReportStatusArgs } from './turn-report-tool';
 
 export const SESSION_MCP_SERVER_NAME = 'aegis-sessions';
@@ -125,6 +127,22 @@ export function buildSessionMcpServer(options: {
       return startSessionTool(sessionId, args, context);
     });
   }
+  // Pages are the person's, not a conversation's: every caller gets them. One
+  // the runtime names is recorded as the agent that made the change.
+  for (const spec of PAGE_TOOL_SPECS) {
+    if (!offers(spec.name)) continue;
+    server.registerTool(spec.name, {
+      description: options.compact ? spec.compactDescription : spec.description,
+      inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
+      annotations: pageToolAnnotations(spec.readOnly),
+    }, async (args: Record<string, unknown>, context?: { signal?: AbortSignal; _meta?: Record<string, unknown> }) => {
+      const sessionId = options.callerSessionId
+        ?? (options.resolveFromMeta ? await options.resolveFromMeta(context?._meta).catch(() => null) : null)
+        // Kimi's entry names no caller: a change is matched to the session holding the call.
+        ?? (options.only && !spec.readOnly ? await findToolCallerSessionId((tool) => pageToolNameOf(tool) === spec.name, args, context?.signal).catch(() => null) : null);
+      return pageMcpContent(runPageTool(spec.name, sessionId, args));
+    });
+  }
   const canvasTools = new Set<string>(DESIGN_CANVAS_TOOL_NAMES);
   for (const spec of DESIGN_TOOL_SPECS) {
     if (!offers(spec.name)) continue;
@@ -200,6 +218,11 @@ export async function createSessionSdkMcpServer(
         { annotations: showWidgetAnnotations, alwaysLoad: true }),
       sdk.tool(WIDGET_GUIDE_TOOL, WIDGET_GUIDE_DESCRIPTION, widgetGuideSchema, widgetGuideTool,
         { annotations: showWidgetAnnotations, alwaysLoad: true }),
+      // The person's pages: found through tool search, like read_session.
+      ...PAGE_TOOL_SPECS.map((spec) => sdk.tool(spec.name, spec.description, spec.shape,
+        // The SDK types handlers per literal schema; these share one shape type.
+        (async (args: Record<string, unknown>) => pageMcpContent(runPageTool(spec.name, options.callerSessionId, args))) as never,
+        { annotations: pageToolAnnotations(spec.readOnly) })),
       // Design tools act on this session's designs.
       ...(options.callerSessionId
         ? DESIGN_TOOL_SPECS.map((spec) => sdk.tool(spec.name, spec.description, spec.shape,

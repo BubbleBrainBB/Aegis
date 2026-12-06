@@ -1,0 +1,138 @@
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import type { PageInfo } from '../../shared/pages';
+import { rendererStateStorage } from '../utils/renderer-state-storage';
+import { setPageTitleSource } from '../utils/page-tool-display';
+
+type PageState = {
+  /** Every page, without its text. */
+  pages: PageInfo[];
+  loaded: boolean;
+  /** The page open in the Pages view. */
+  activePageId: string | null;
+  /** Pages whose subpages are folded away in the tree. */
+  collapsed: string[];
+  /** The latest change the main process told of: an open page reads itself again on it. */
+  changed: { pageId: string; at: number } | null;
+  load: () => Promise<void>;
+  refresh: () => Promise<void>;
+  noteChanged: (pageId: string, at: number) => void;
+  open: (pageId: string | null) => void;
+  /** Makes an empty page, under `parentId` when given, and opens it. */
+  create: (parentId?: string | null) => Promise<PageInfo | null>;
+  setPinned: (pageId: string, pinned: boolean) => Promise<void>;
+  /** Puts a page under another, or at the top with null. Says why when it cannot. */
+  move: (pageId: string, parentId: string | null) => Promise<string | null>;
+  remove: (pageId: string) => Promise<boolean>;
+  toggleCollapsed: (pageId: string) => void;
+};
+
+let loading: Promise<void> | null = null;
+
+export const usePageStore = create<PageState>()(
+  persist(
+    (set, get) => ({
+      pages: [],
+      loaded: false,
+      activePageId: null,
+      collapsed: [],
+      changed: null,
+
+      load: () => {
+        // A window without the bridge (a test page) has no pages.
+        loading ??= Promise.resolve()
+          .then(() => window.electron.pages.list())
+          .then((pages) => {
+            const active = get().activePageId;
+            set({ pages, loaded: true, activePageId: active && pages.some((page) => page.id === active) ? active : null });
+          })
+          .catch(() => {
+            loading = null;
+          });
+        return loading;
+      },
+
+      refresh: async () => {
+        try {
+          const pages = await window.electron.pages.list();
+          const alive = new Set(pages.map((page) => page.id));
+          set((state) => ({
+            pages,
+            loaded: true,
+            activePageId: state.activePageId && alive.has(state.activePageId) ? state.activePageId : null,
+            collapsed: state.collapsed.filter((id) => alive.has(id)),
+          }));
+        } catch {
+          // The list shown stays; the next change reads it again.
+        }
+      },
+
+      noteChanged: (pageId, at) => {
+        set({ changed: { pageId, at } });
+        void get().refresh();
+      },
+
+      open: (pageId) => set({ activePageId: pageId }),
+
+      create: async (parentId = null) => {
+        const result = await window.electron.pages.create({ parentId });
+        if (!result.ok) return null;
+        const { content: _content, ...info } = result.page;
+        set((state) => ({
+          pages: state.pages.some((page) => page.id === info.id) ? state.pages : [...state.pages, info],
+          activePageId: info.id,
+          // A page that gets a subpage shows it.
+          collapsed: parentId ? state.collapsed.filter((id) => id !== parentId) : state.collapsed,
+        }));
+        return info;
+      },
+
+      setPinned: async (pageId, pinned) => {
+        const result = await window.electron.pages.update(pageId, { pinned });
+        if (result.ok) await get().refresh();
+      },
+
+      move: async (pageId, parentId) => {
+        const result = await window.electron.pages.update(pageId, { parentId });
+        if (!result.ok) return result.error;
+        // The page it went under shows it.
+        if (parentId) set((state) => ({ collapsed: state.collapsed.filter((id) => id !== parentId) }));
+        await get().refresh();
+        return null;
+      },
+
+      remove: async (pageId) => {
+        const result = await window.electron.pages.remove(pageId);
+        if (result.ok) await get().refresh();
+        return result.ok;
+      },
+
+      toggleCollapsed: (pageId) =>
+        set((state) => ({
+          collapsed: state.collapsed.includes(pageId) ? state.collapsed.filter((id) => id !== pageId) : [...state.collapsed, pageId],
+        })),
+    }),
+    {
+      name: 'aegis-pages',
+      storage: createJSONStorage(() => rendererStateStorage),
+      version: 1,
+      partialize: ({ activePageId, collapsed }) => ({ activePageId, collapsed }),
+      merge: (persisted, current) => {
+        const saved = persisted as { activePageId?: unknown; collapsed?: unknown } | undefined;
+        return {
+          ...current,
+          activePageId: typeof saved?.activePageId === 'string' ? saved.activePageId : null,
+          collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter((id): id is string => typeof id === 'string') : [],
+        };
+      },
+    },
+  ),
+);
+
+// Trace rows name the page a tool call worked on.
+setPageTitleSource((pageId) => usePageStore.getState().pages.find((page) => page.id === pageId)?.title);
+
+/** Loads the pages once, wherever they are first shown. */
+export function ensurePagesLoaded(): void {
+  if (!usePageStore.getState().loaded) void usePageStore.getState().load();
+}

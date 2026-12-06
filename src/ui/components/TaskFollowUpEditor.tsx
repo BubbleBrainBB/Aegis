@@ -129,7 +129,8 @@ export const TaskFollowUpEditor = forwardRef<
 
   const selectProjectFile = (file: ProjectFileSuggestion) => {
     const mention = projectFileMentions.mention;
-    if (!cwd || !mention) return;
+    // A page is the person's, whatever folder the task is in.
+    if ((!cwd && !file.page) || !mention) return;
     const next = insertProjectFileMention(value, mention, file);
     onChange(next.prompt);
     setCursorIndex(next.cursorIndex);

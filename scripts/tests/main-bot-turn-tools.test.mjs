@@ -67,6 +67,10 @@ try {
   const first = (await turn('main', bot, 'Hand this out: draw the design first. Its task may prepare a workflow.')).calls[0];
   assert.deepEqual([...first.tools].sort(), ['read', 'ls', 'grep', 'web_search', 'web_fetch', 'question', ...own].sort(), 'the tools that look, the question, and its own');
   for (const name of ['start_task', 'message_task', 'list_handed_out', 'list_tasks', 'read_conversation']) assert.ok(first.tools.includes(name), name);
+  // The person's pages: it looks at them and writes something down as a new one; changing one is work for a task.
+  for (const name of ['page_list', 'page_read', 'page_comments', 'page_create']) assert.ok(first.tools.includes(name), name);
+  for (const gone of ['page_update', 'page_reply']) assert.ok(!first.tools.includes(gone), gone + ' is not offered to the bot');
+  assert.match(first.system, /page_create makes a new page/);
   for (const gone of ['spawn_agent', 'wait_agent', 'send_input', 'run_workflow', 'wait_workflow', 'bash', 'write', 'edit', 'tool_search', 'memory', 'skill', 'start_workflow', 'start_session']) {
     assert.ok(!first.tools.includes(gone), gone + ' is not offered to the bot');
   }

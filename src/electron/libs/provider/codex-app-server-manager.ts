@@ -387,7 +387,9 @@ const CODEX_DESIGN_CANVAS_INSTRUCTIONS =
   'When the user asks for a design, mockup, wireframe, UI screen, multi-screen app flow, interactive screen flow or 设计稿 / 画布, first ask your clarifying questions when the request is new or open-ended, then draw it on the Aegis canvas, starting with design_guide (design_create, design_update; use topic "components" for clickable Play interactions). ' +
   'Only when the user explicitly asks to write standalone .html/.jsx files in a folder on disk instead of the Design Canvas, make a design project with design_project_create and follow the instructions it returns. ' +
   'These tools may be left out of the tool description; they are still on the `tools` object, so find them by filtering ALL_TOOLS for names containing "design_". ' +
-  'Use imagegen / image_gen only when the user explicitly wants a generated bitmap image such as a photo, illustration or texture, not for UI design.';
+  'Use imagegen / image_gen only when the user explicitly wants a generated bitmap image such as a photo, illustration or texture, not for UI design. ' +
+  "Aegis also keeps the user's own documents, Pages, outside any project: the aegis-sessions tools page_list, page_read, page_create and page_update read and change them. " +
+  'A link aegis://pages/<pageId> names a page; read it with page_read. Find these tools the same way, by names containing "page_".';
 
 function resolveSkillsDiscoveryCwd(cwd: string | undefined): string {
   const trimmed = cwd?.trim();

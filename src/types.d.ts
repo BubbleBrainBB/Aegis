@@ -175,6 +175,30 @@ declare global {
       remove: (botId: string) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
       notes: (botId: string) => Promise<import('./shared/bots').BotNoteInfo[]>;
     };
+    /** The person's own documents: they belong to no project. Changes arrive as `pages.changed` server events. */
+    pages: {
+      list: () => Promise<import('./shared/pages').PageInfo[]>;
+      read: (pageId: string) => Promise<import('./shared/pages').PageDocument | null>;
+      create: (draft?: import('./shared/pages').PageDraft) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
+      /** With `expectedRevision`, a page changed since comes back as `conflict` and is left as it is. */
+      update: (pageId: string, patch: import('./shared/pages').PagePatch) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
+      /** The pages under it move up to where it was. */
+      remove: (pageId: string) => Promise<import('./shared/pages').PageResult<Record<never, never>>>;
+      search: (query: string) => Promise<import('./shared/pages').PageSearchHit[]>;
+      /** A page's comment threads, oldest first. An agent's reply arrives as a `pages.changed` event for the page. */
+      comments: (pageId: string) => Promise<import('./shared/pages').PageComment[]>;
+      addComment: (pageId: string, draft: import('./shared/pages').PageCommentDraft) => Promise<import('./shared/pages').PageResult<{ comment: import('./shared/pages').PageComment }>>;
+      replyToComment: (commentId: string, text: string) => Promise<import('./shared/pages').PageResult<{ comment: import('./shared/pages').PageComment }>>;
+      resolveComment: (commentId: string, resolved: boolean) => Promise<import('./shared/pages').PageResult<{ comment: import('./shared/pages').PageComment }>>;
+      removeComment: (commentId: string) => Promise<import('./shared/pages').PageResult<Record<never, never>>>;
+      /** Where a page's pasted images and videos are kept: a folder, and the file in it that stands for the page. */
+      files: (pageId: string) => Promise<{ cwd: string; filePath: string } | null>;
+      /** The states a page was in before someone else changed it, latest first. */
+      history: (pageId: string) => Promise<import('./shared/pages').PageHistoryEntry[]>;
+      earlier: (pageId: string, revision: number) => Promise<import('./shared/pages').PageEarlierState | null>;
+      /** Puts an earlier state back; what the page held is kept as a version. */
+      restore: (pageId: string, revision: number) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
+    };
     openMainBot: () => Promise<SessionInfo>;
     getMainBotSessionId: () => Promise<string | null>;
     /** Put the main bot's agent on an empty thread: done now, or with its next turn while one runs. */

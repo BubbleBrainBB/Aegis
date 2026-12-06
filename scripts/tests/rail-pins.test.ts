@@ -16,7 +16,7 @@ assert.deepEqual(sanitizeRailPins([]), [], 'an empty list is the user having unp
 assert.deepEqual(sanitizeRailPins(['prs', 'prs', 'gone', 7]), ['prs']);
 assert.equal(isPinnableRailSection('prs'), true);
 // Fixed sections and views outside the rail are never pinnable.
-for (const fixed of ['chat', 'tasks', 'design', 'skills', 'automations', null, undefined]) {
+for (const fixed of ['chat', 'tasks', 'pages', 'design', 'skills', 'automations', null, undefined]) {
   assert.equal(isPinnableRailSection(fixed), false, `${fixed} is not pinnable`);
 }
 

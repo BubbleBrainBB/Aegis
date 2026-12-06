@@ -212,10 +212,10 @@ export interface SessionStreamingState {
   retry?: Extract<import('../shared/types').StreamMessage, { subtype: 'api_retry' }>;
 }
 
-export type ActiveWorkspace = 'chat' | 'tasks' | 'design' | 'skills' | 'automations' | 'prs';
+export type ActiveWorkspace = 'chat' | 'tasks' | 'pages' | 'design' | 'skills' | 'automations' | 'prs';
 export type ChatSidebarView = 'threads' | 'skills';
 export type ProjectPanelView = 'files' | 'changes';
-export type ProjectUtilityPanelKind = 'files' | 'side-chat' | 'browser' | 'review' | 'terminal' | 'subagent' | 'goal' | 'images' | 'sources' | 'workflow-member' | 'task' | 'launcher' | 'design' | 'simulator';
+export type ProjectUtilityPanelKind = 'files' | 'side-chat' | 'browser' | 'review' | 'terminal' | 'subagent' | 'goal' | 'images' | 'sources' | 'workflow-member' | 'task' | 'launcher' | 'design' | 'simulator' | 'page';
 export type ProjectUtilityPanelTarget =
   | ProjectUtilityPanelKind
   | `files:${string}`
@@ -242,6 +242,8 @@ export type ProjectUtilityPanelTarget =
   // A design canvas of this chat (its document id after the colon); plain
   // `design` is the chat's design library.
   | `design:${string}`
+  // One of the person's pages (its id after the colon), open beside the chat.
+  | `page:${string}`
   // A terminal with its own shell (a fresh id after the colon), so several
   // can be open. Plain `terminal` is the first terminal from before there
   // could be more than one.

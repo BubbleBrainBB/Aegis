@@ -7,6 +7,11 @@ import {
   settleTurn as settleWorkflowMemberTurn,
 } from './libs/workflow/session-hooks';
 import { setupFollowUpIPC } from './ipc/follow-up';
+import { setupPagesIPC } from './ipc/pages';
+import { pageFilesRoot, setPagesChangedListener } from './libs/pages';
+import { setPageEditorSource, setPageMediaRoot } from './libs/pages/tools';
+import { PAGE_EDITOR_MAIN_BOT, isPageReadTool } from '../shared/pages';
+import { isMainBotSession } from './libs/main-bot/tools';
 import { broadcastSessionOrganization } from './ipc/session-organization';
 import { FollowUpService } from './libs/follow-up/service';
 import { FollowUpStore } from './libs/follow-up/store';
@@ -6048,6 +6053,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   });
   setDesignCanFollowUp((sessionId) => !isHumanDrivenOnlyProvider(sessions.getSession(sessionId)?.provider));
   // Design history names the agent that made a version.
+  // A page changed by an agent's tool names the agent: its provider id.
+  // A page the main bot made says so: the bot, not the agent it runs on.
+  setPageEditorSource((sessionId) => (isMainBotSession(sessionId) ? PAGE_EDITOR_MAIN_BOT : sessions.getSession(sessionId)?.provider || undefined));
+  setPageMediaRoot(pageFilesRoot);
   setDesignAgentNamer((sessionId) => {
     const provider = sessions.getSession(sessionId)?.provider;
     return provider ? (PROVIDER_LABELS[provider] ?? (isHumanDrivenOnlyProvider(provider) ? humanDrivenProviderLabel(provider) : undefined)) : undefined;
@@ -6345,6 +6354,9 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   setupFollowUps(mainWindow);
   setupMainBotEntry(mainWindow);
   setupBotsEntry(mainWindow);
+  // Pages: the person's documents. A change by an agent's tool or by a window reaches every window.
+  setPagesChangedListener((pageId) => broadcast(mainWindow, { type: 'pages.changed', payload: { pageId, at: Date.now() } }));
+  setupPagesIPC();
   automationScheduler.start();
   setupSessionGoalIPC({
     changeClaudeGoal: async (sessionId, action, settings) => {
@@ -13305,7 +13317,8 @@ function startRunner(
       const isInAppCanvasTool = Boolean(
         canvasTool && (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(canvasTool)
       );
-      if (autoApprovePermissions || isInAppCanvasTool) {
+      // Looking at the person's pages changes nothing; changing one asks like any other write.
+      if (autoApprovePermissions || isInAppCanvasTool || isPageReadTool(toolName)) {
         return {
           behavior: 'allow',
           updatedInput:

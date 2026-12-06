@@ -135,6 +135,7 @@ export function getRightUtilityTabKind(
   if (target.startsWith('workflow-member:')) return 'workflow-member';
   if (target.startsWith('task:')) return 'task';
   if (target.startsWith('design:')) return 'design';
+  if (target.startsWith('page:')) return 'page';
   if (isRightUtilityLauncherTab(target)) return 'launcher';
   if (isRightUtilitySimulatorTab(target)) return 'simulator';
   if (isRightUtilityFileTab(target)) return 'files';

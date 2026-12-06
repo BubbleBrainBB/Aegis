@@ -160,6 +160,16 @@ activateTab(firstTabId);
 assert.equal(activeTab().history, firstHistory, 'switching tabs must not touch the other stack');
 assert.deepEqual(activeTab().view, chat(null));
 
+// Pages: each page opened is its own stop, so Back steps from one page to the last.
+const stopsBeforePages = activeTab().history.length;
+setActiveTabView({ kind: 'pages', pageId: 'pg_00000000000a' });
+setActiveTabView({ kind: 'pages', pageId: 'pg_00000000000a' });
+setActiveTabView({ kind: 'pages', pageId: 'pg_00000000000b' });
+assert.equal(activeTab().history.length, stopsBeforePages + 2, 'the same page twice is one stop');
+assert.deepEqual(activeTab().view, { kind: 'pages', pageId: 'pg_00000000000b' });
+assert.equal(sameTabView({ kind: 'pages', pageId: null }, { kind: 'pages', pageId: 'pg_00000000000a' }), false);
+assert.equal(isTabViewVisitable({ kind: 'pages', pageId: 'pg_00000000000a' }, sessions), true);
+
 // Closing a tab takes its history with it.
 closeTab(secondTabId);
 assert.equal(useTabsStore.getState().tabs.some((tab) => tab.id === secondTabId), false);

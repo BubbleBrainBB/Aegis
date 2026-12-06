@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import {
   Decoration,
@@ -90,12 +90,28 @@ type ProjectMarkdownEditorProps = {
   scrollTarget?: { line: number; token: number } | null;
   hideTitleBar?: boolean;
   windowControlsInset?: boolean;
-  saveState: SaveState;
-  saveError: string | null;
+  saveState?: SaveState;
+  saveError?: string | null;
   onChange: (next: string) => void;
-  onSave: () => void;
+  onSave?: () => void;
   onRegisterBridge?: (bridge: ProjectMarkdownEditorBridge | null) => void;
+  /**
+   * The text belongs to no file in a project (a page): links to other notes
+   * go to `onOpenNoteLink`. Pasted media still goes beside `filePath` when
+   * the host gives one that stands for the text, and nowhere without `cwd`.
+   */
+  detached?: boolean;
+  /** Shown above the text and scrolling with it: a page's title. */
+  header?: ReactNode;
+  /** With `detached`: a click on a wiki link or a link that is not a web address. True when it was opened. */
+  onOpenNoteLink?: (link: MarkdownEditorNoteLink) => boolean;
+  /** More of the editor for its host: built in once, so pass the same list every time. */
+  extensions?: Extension[];
+  /** The editor itself, once it exists, and null when it is gone. */
+  onView?: (view: EditorView | null) => void;
 };
+
+export type MarkdownEditorNoteLink = { kind: 'wiki' | 'markdown'; target: string; heading: string };
 
 export type ProjectMarkdownEditorBridge = {
   flush: () => void;
@@ -2115,7 +2131,7 @@ function createPointerStablePreviewExtension(): Extension {
   });
 }
 
-function createLivePreviewExtension(cwd: string, filePath: string): Extension {
+function createLivePreviewExtension(cwd: string, filePath: string, openDetachedLink?: (link: MarkdownEditorNoteLink) => boolean): Extension {
   const previews = createLivePreviewDecorationsField(cwd, filePath);
   const moveMedia = (view: EditorView, forward: boolean) => {
     const media: MediaSourceRange[] = [];
@@ -2142,14 +2158,19 @@ function createLivePreviewExtension(cwd: string, filePath: string): Extension {
         const wiki = element?.closest<HTMLElement>('[data-aegis-wiki-target]');
         const link = wiki ? null : element?.closest<HTMLElement>('[data-aegis-url]');
         let handled = false;
-        if (wiki) {
+        if (wiki && openDetachedLink) {
+          handled = openDetachedLink({ kind: 'wiki', target: wiki.dataset.aegisWikiTarget || '', heading: wiki.dataset.aegisWikiHeading || '' });
+        } else if (wiki) {
           handled = openMarkdownNoteLink(view, cwd, filePath, wiki.dataset.aegisWikiTarget || '', wiki.dataset.aegisWikiHeading || '', 'wiki');
         } else if (link?.dataset.aegisUrl) {
           const href = link.dataset.aegisUrl;
           const hashIndex = href.indexOf('#');
           handled = openMarkdownExternalUrl(href)
             || (href.startsWith('#') && openMarkdownNoteLink(view, cwd, filePath, '', href.slice(1), 'markdown'))
-            || (isLocalMarkdownLink(href) && openMarkdownNoteLink(
+            || (openDetachedLink
+              ? openDetachedLink({ kind: 'markdown', target: hashIndex >= 0 ? href.slice(0, hashIndex) : href, heading: hashIndex >= 0 ? href.slice(hashIndex + 1) : '' })
+              : false)
+            || (!openDetachedLink && isLocalMarkdownLink(href) && openMarkdownNoteLink(
               view, cwd, filePath,
               hashIndex >= 0 ? href.slice(0, hashIndex) : href,
               hashIndex >= 0 ? href.slice(hashIndex + 1) : '',
@@ -2418,17 +2439,32 @@ export function ProjectMarkdownEditor({
   scrollTarget,
   hideTitleBar = false,
   windowControlsInset = false,
-  saveState,
-  saveError,
+  saveState = 'idle',
+  saveError = null,
   onChange,
   onSave,
   onRegisterBridge,
+  detached = false,
+  header,
+  onOpenNoteLink,
+  extensions: hostExtensions,
+  onView,
 }: ProjectMarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const currentFullMarkdownRef = useRef(value);
   const pendingLocalValueRef = useRef<PendingLocalMarkdownValue | null>(null);
   const onSaveRef = useRef(onSave);
+  const onOpenNoteLinkRef = useRef(onOpenNoteLink);
+  onOpenNoteLinkRef.current = onOpenNoteLink;
+  const hostExtensionsRef = useRef(hostExtensions);
+  const onViewRef = useRef(onView);
+  onViewRef.current = onView;
+  /** Stable, so the editor is not rebuilt when the host passes a new callback. */
+  const openDetachedLink = useMemo(
+    () => (detached ? (link: MarkdownEditorNoteLink) => onOpenNoteLinkRef.current?.(link) ?? false : undefined),
+    [detached],
+  );
   const applyingPropValueRef = useRef(false);
   const composingInputRef = useRef(false);
   const composingMarkdownRef = useRef<string | null>(null);
@@ -2619,6 +2655,11 @@ export function ProjectMarkdownEditor({
     setEditorFocused(false);
 
     const insertImageFiles = async (view: EditorView, files: File[]) => {
+      if (detached && !cwd) {
+        // Media is saved beside a file; this text has none.
+        toast.error('Images and videos cannot be pasted here.');
+        return;
+      }
       const createAsset = window.electron.createMarkdownImageAsset;
       if (typeof createAsset !== 'function') return;
 
@@ -2701,10 +2742,10 @@ export function ProjectMarkdownEditor({
       history(),
       syntaxHighlighting(markdownHighlightStyle, { fallback: true }),
       markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [livePreviewMath, markdownWikiEmbeds, markdownWikiLinks, markdownHighlight] }),
-      createMarkdownShortcuts(() => onSaveRef.current()),
+      createMarkdownShortcuts(() => onSaveRef.current?.()),
       createMarkdownInputPairsExtension(),
       createImageInputExtension(insertImageFiles),
-      previewCompartment.current.of(sourceMode ? [] : createLivePreviewExtension(cwd, filePath)),
+      previewCompartment.current.of(sourceMode ? [] : createLivePreviewExtension(cwd, filePath, openDetachedLink)),
       compositionHandlers,
       updateListener,
       EditorView.lineWrapping,
@@ -2714,6 +2755,7 @@ export function ProjectMarkdownEditor({
         '&': { height: '100%' },
         '.cm-scroller': { overflow: 'visible' },
       }),
+      ...(hostExtensionsRef.current ?? []),
     ];
 
     const state = EditorState.create({
@@ -2723,9 +2765,11 @@ export function ProjectMarkdownEditor({
     const view = new EditorView({ state, parent: root });
     viewRef.current = view;
     refreshDerivedUi(view);
+    onViewRef.current?.(view);
 
     return () => {
       flushPendingMarkdownToParent();
+      onViewRef.current?.(null);
       view.destroy();
       viewRef.current = null;
       setEditorFocused(false);
@@ -2743,9 +2787,11 @@ export function ProjectMarkdownEditor({
     };
   }, [
     cwd,
+    detached,
     emitLocalChange,
     filePath,
     flushPendingMarkdownToParent,
+    openDetachedLink,
     refreshDerivedUi,
     scheduleCompositionFlush,
   ]);
@@ -2755,10 +2801,10 @@ export function ProjectMarkdownEditor({
     if (!view) return;
     const scroll = hostRef.current?.closest<HTMLElement>('.aegis-md-main');
     const top = scroll?.scrollTop ?? 0;
-    view.dispatch({ effects: previewCompartment.current.reconfigure(sourceMode ? [] : createLivePreviewExtension(cwd, filePath)) });
+    view.dispatch({ effects: previewCompartment.current.reconfigure(sourceMode ? [] : createLivePreviewExtension(cwd, filePath, openDetachedLink)) });
     if (scroll) scroll.scrollTop = top;
     view.requestMeasure();
-  }, [sourceMode, cwd, filePath]);
+  }, [sourceMode, cwd, filePath, openDetachedLink]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -2836,6 +2882,7 @@ export function ProjectMarkdownEditor({
       <div className="aegis-md-viewport">
         <div className="aegis-md-main">
           <div className="aegis-md-canvas">
+            {header}
             <div
               ref={hostRef}
               className="aegis-md-codemirror-root"

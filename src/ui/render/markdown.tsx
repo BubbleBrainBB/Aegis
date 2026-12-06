@@ -3,6 +3,8 @@ import { isValidElement, memo, useCallback, useContext, useEffect, useLayoutEffe
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { parseSessionLink } from '../../shared/session-links';
 import { parseDesignLink } from '../../shared/design-links';
+import { parsePageLink } from '../../shared/pages';
+import { openPageLink } from '../utils/page-actions';
 import rehypeRaw from 'rehype-raw';
 import rehypeKatex from 'rehype-katex';
 import rehypeSanitize from 'rehype-sanitize';
@@ -28,7 +30,7 @@ import { openDesignLink } from '../store/useDesignStore';
 import { MainBotTaskStateIcon } from '../components/main-bot/MainBotTaskChip';
 import { openTaskBeside } from '../utils/task-state';
 import { isHtmlFilePath, openHtmlFileInBrowserTab } from '../utils/html-preview';
-import { Globe, Palette } from '../components/icons';
+import { FileText, Globe, Palette } from '../components/icons';
 import { faviconUrlForHostname, isFaviconPlaceholder } from '../utils/link-favicons';
 import { resolveProjectFileReference } from '../utils/project-file-navigation';
 import { pickProjectFileMatch } from '../components/ProjectFileMatchDialog';
@@ -536,6 +538,14 @@ function MarkdownAnchor({
     }}><Palette className="md-file-link-icon" aria-hidden="true" /><span className="md-link-label">{children}</span></a>;
   }
 
+  const pageLink = href ? parsePageLink(href) : null;
+  if (pageLink) {
+    return <a href={href} className="md-app-link md-page-link" onClick={event => {
+      event.preventDefault();
+      openPageLink(pageLink, chatSessionId);
+    }}><FileText className="md-file-link-icon" aria-hidden="true" /><span className="md-link-label">{children}</span></a>;
+  }
+
   if (projectFile) {
     const showLine = shouldShowLineSuffix(children, projectFile.line);
     const isHtmlFile = isHtmlFilePath(projectFile.path);
@@ -949,7 +959,7 @@ function MDContentImpl({ content, className = '', allowHtml = false }: MDContent
     <div className={`markdown-content ${className}`}>
       <ErrorBoundary fallback={fallback} resetKey={renderedContent}>
         <ReactMarkdown
-          urlTransform={url => parseSessionLink(url) || parseDesignLink(url) || isLocalFileUrl(url) ? url : defaultUrlTransform(url)}
+          urlTransform={url => parseSessionLink(url) || parseDesignLink(url) || parsePageLink(url) || isLocalFileUrl(url) ? url : defaultUrlTransform(url)}
           remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
           disallowedElements={disallowedElements}

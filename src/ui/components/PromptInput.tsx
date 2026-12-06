@@ -1459,7 +1459,8 @@ export function PromptInput({
     async (file: ProjectFileSuggestion) => {
       const cwd = activeSession?.cwd;
       const mention = projectFileMentions.mention;
-      if (!cwd || !mention) {
+      // A page is the person's, whatever folder the chat is in, and in none.
+      if ((!cwd && !file.page) || !mention) {
         return;
       }
 

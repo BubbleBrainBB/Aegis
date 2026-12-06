@@ -2,6 +2,7 @@ import { useWorkflowStore } from './useWorkflowStore';
 import { startFailed, startSucceeded } from '../utils/start-lease';
 import { useFollowUpStore } from './useFollowUpStore';
 import { useBotStore } from './useBotStore';
+import { usePageStore } from './usePageStore';
 import { useSessionOrganizationStore, changeSessionOrganization } from './useSessionOrganizationStore';
 import { create } from 'zustand';
 import { MAIN_BOT_NAME } from '../../shared/main-bot';
@@ -1245,6 +1246,10 @@ export const useAppStore = create<Store>()(
 
       case 'bots.changed':
         void useBotStore.getState().refresh();
+        break;
+
+      case 'pages.changed':
+        usePageStore.getState().noteChanged(event.payload.pageId, event.payload.at);
         break;
 
       case 'session.turn_report':
@@ -2993,6 +2998,7 @@ export const useAppStore = create<Store>()(
         });
         const activeWorkspace =
           persisted?.activeWorkspace === 'skills' ||
+          persisted?.activeWorkspace === 'pages' ||
           persisted?.activeWorkspace === 'automations'
             ? persisted.activeWorkspace
             : 'chat';

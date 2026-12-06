@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  FileText,
   GitPullRequest,
   Home,
   Palette,
@@ -27,6 +28,7 @@ import { useAppStore } from '../store/useAppStore';
 import { openTask } from '../utils/task-state';
 import { toggleSidebar, useSidebarCollapsed } from '../store/sidebar-collapse';
 import { SearchPalette } from './search/SearchPalette';
+import { SidebarPagesPanel } from './sidebar/SidebarPagesPanel';
 import type {
   PaletteAction,
   PaletteProject,
@@ -279,6 +281,12 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
         keywords: ['design', 'canvas', 'mockup', 'boards'],
       },
       {
+        id: 'switch-pages',
+        label: 'Go to Pages',
+        description: 'Your own documents',
+        keywords: ['pages', 'page', 'document', 'doc', 'notes', 'write'],
+      },
+      {
         id: 'switch-automations',
         label: 'Go to Automations',
         description: 'Manage scheduled project workflows',
@@ -436,6 +444,11 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
         setChatSidebarView('threads');
         setShowSettings(false);
         break;
+      case 'switch-pages':
+        setActiveWorkspace('pages');
+        setChatSidebarView('threads');
+        setShowSettings(false);
+        break;
       case 'switch-automations':
         setActiveWorkspace('automations');
         setChatSidebarView('threads');
@@ -466,7 +479,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
   const openProjectFromPalette = (projectId: string) => openTasks(projectId);
 
 
-  const goToWorkspace = (workspace: 'chat' | 'tasks' | 'design' | 'automations' | 'prs' | 'skills') => {
+  const goToWorkspace = (workspace: RailWorkspace | 'tasks') => {
     setActiveWorkspace(workspace);
     setChatSidebarView('threads');
     setShowSettings(false);
@@ -515,7 +528,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
             style={{ width: sidebarWidth, minWidth: sidebarWidth }}
             aria-hidden={sidebarHidden}
           >
-            {showSettings ? <SettingsNavPanel /> : (
+            {showSettings ? <SettingsNavPanel /> : activeWorkspace === 'pages' ? <SidebarPagesPanel /> : (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex items-center justify-between pb-1 pl-3.5 pr-2 pt-2.5">
                 <div className="aegis-sidebar-brand font-semibold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
@@ -605,7 +618,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
   );
 }
 
-type RailWorkspace = 'chat' | 'design' | 'automations' | 'prs' | 'skills';
+type RailWorkspace = 'chat' | 'pages' | 'design' | 'automations' | 'prs' | 'skills';
 
 const RAIL_BUTTON_CLASS =
   'no-drag relative inline-flex h-9 w-9 items-center justify-center rounded-[10px] outline-none transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 focus-visible:ring-2 focus-visible:ring-[var(--accent)]';
@@ -634,7 +647,7 @@ function SidebarRail({
   /** Null while Settings is open: no section is current. */
   activeWorkspace: string | null;
   showRunningDot: boolean;
-  onSelect: (workspace: 'chat' | 'tasks' | 'design' | 'automations' | 'prs' | 'skills') => void;
+  onSelect: (workspace: RailWorkspace | 'tasks') => void;
   onOpenSettings: () => void;
 }) {
   const pinned = useRailPinsStore((state) => state.pinned);
@@ -681,6 +694,7 @@ function SidebarRail({
       className="flex h-full w-[52px] flex-shrink-0 flex-col items-center gap-2 pb-1 pt-1"
     >
       {item('chat', 'Home', <Home {...RAIL_ICON} />, <HomeFilled className={RAIL_ICON.className} />, showRunningDot)}
+      {item('pages', 'Pages', <FileText {...RAIL_ICON} />)}
       {item('design', 'Design', <Palette {...RAIL_ICON} />)}
       {item('skills', 'Skill Library', <Script {...RAIL_ICON} />)}
       {item('automations', 'Automations', <Clock {...RAIL_ICON} />)}

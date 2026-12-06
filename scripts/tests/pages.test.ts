@@ -1,0 +1,689 @@
+// Pages: making, changing and removing them, revisions and conflicts, what is
+// kept of a page before someone else changes it, the tree, search, and the
+// replacements agents make, against an in-memory SQLite database.
+// Run: npx tsx scripts/tests/pages.test.ts
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
+import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
+import { describePageEdited, pageAncestors, pageTreeRows } from '../../src/ui/utils/page-tree';
+import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
+import { pageToolDisplay, setPageTitleSource } from '../../src/ui/utils/page-tool-display';
+import { getProjectFileMentionState, insertProjectFileMention } from '../../src/ui/utils/project-file-mentions';
+import { PAGE_TOOL_NAMES, isPageCommentId, isPageReadTool, locatePageQuote, pageToolNameOf } from '../../src/shared/pages';
+import { PAGE_LIMITS, UNTITLED_PAGE, applyPageEdits, countPageWords, createPageLink, isPageId, pageTitleOf, parsePageLink, type PageDocument } from '../../src/shared/pages';
+
+function setup(db: PageDb = new DatabaseSync(':memory:') as unknown as PageDb) {
+  let clock = new Date(2026, 11, 5, 9, 0, 0).getTime();
+  let ids = 0;
+  let commentIds = 0;
+  const changes: string[] = [];
+  const store = new PageStore(db, {
+    now: () => (clock += 1000),
+    id: () => `pg_${(++ids).toString(16).padStart(12, '0')}`,
+    commentId: () => (++commentIds).toString(16).padStart(12, '0'),
+    changed: (pageId) => changes.push(pageId),
+  });
+  const make = (title: string, content = '', parentId: string | null = null): PageDocument => {
+    const made = store.create({ title, content, parentId });
+    assert.ok(made.ok);
+    return made.page;
+  };
+  return { db, store, changes, make };
+}
+
+const tests: Array<[string, () => void | Promise<void>]> = [
+  ['a new page is untitled, empty, at the top, and the person\'s', () => {
+    const { store, changes } = setup();
+    const made = store.create();
+    assert.ok(made.ok);
+    assert.deepEqual(
+      { ...made.page, createdAt: 0, updatedAt: 0 },
+      { id: 'pg_000000000001', title: UNTITLED_PAGE, content: '', parentId: null, pinned: false, revision: 1, editedBy: null, reviewing: false, review: null, createdAt: 0, updatedAt: 0 },
+    );
+    assert.deepEqual(changes, ['pg_000000000001']);
+    assert.deepEqual(store.list().map((page) => page.id), ['pg_000000000001']);
+    assert.equal('content' in store.list()[0], false, 'a list carries no text');
+  }],
+  ['a new title or text makes a revision; pinning and moving do not', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'one');
+    const parent = make('Notes');
+    const written = store.update(page.id, { content: 'two' });
+    assert.ok(written.ok);
+    assert.equal(written.page.revision, 2);
+    assert.ok(written.page.updatedAt > page.updatedAt);
+    const placed = store.update(page.id, { pinned: true, parentId: parent.id });
+    assert.ok(placed.ok);
+    assert.equal(placed.page.revision, 2);
+    assert.equal(placed.page.updatedAt, written.page.updatedAt, 'pinning is not an edit');
+    assert.equal(placed.page.pinned, true);
+    assert.equal(placed.page.parentId, parent.id);
+    const titled = store.update(page.id, { title: '  New\n  title ' });
+    assert.ok(titled.ok);
+    assert.equal(titled.page.title, 'New title');
+    assert.equal(titled.page.revision, 3);
+  }],
+  ['a change that changes nothing tells nobody', () => {
+    const { store, make, changes } = setup();
+    const page = make('Spec', 'one');
+    changes.length = 0;
+    const same = store.update(page.id, { title: 'Spec', content: 'one', pinned: false });
+    assert.ok(same.ok);
+    assert.equal(same.page.revision, 1);
+    assert.deepEqual(changes, []);
+  }],
+  ['a page changed since it was read is not overwritten', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'one');
+    assert.ok(store.update(page.id, { content: 'by the agent' }, 'claude').ok);
+    const late = store.update(page.id, { content: 'by the person', expectedRevision: page.revision });
+    assert.equal(late.ok, false);
+    assert.ok(!late.ok && /^REVISION_CONFLICT/.test(late.error));
+    assert.equal(!late.ok && late.conflict?.content, 'by the agent');
+    assert.equal(store.read(page.id)?.content, 'by the agent');
+    const retried = store.update(page.id, { content: 'merged', expectedRevision: 2 });
+    assert.ok(retried.ok);
+    assert.equal(retried.page.revision, 3);
+  }],
+  ['what a page was before someone else changed it is kept', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'v1');
+    // The person typing on makes no history.
+    store.update(page.id, { content: 'v2' });
+    store.update(page.id, { content: 'v3' });
+    assert.deepEqual(store.history(page.id), []);
+    // An agent's write keeps what was there, and so does the person's next one.
+    store.update(page.id, { content: 'v4 agent' }, 'codex');
+    store.update(page.id, { content: 'v5 agent' }, 'codex');
+    store.update(page.id, { content: 'v6 person' });
+    assert.deepEqual(
+      store.history(page.id).map((state) => [state.revision, store.earlier(page.id, state.revision)?.content, state.editedBy]),
+      [[5, 'v5 agent', 'codex'], [4, 'v4 agent', 'codex'], [3, 'v3', null]],
+    );
+    assert.equal('content' in store.history(page.id)[0], false, 'the list of versions carries no text');
+    assert.equal(store.earlier(page.id, 99), null);
+    assert.equal(store.read(page.id)?.editedBy, null);
+  }],
+  ['history is bounded', () => {
+    const { store, make } = setup();
+    const page = make('Spec', '0');
+    for (let n = 1; n <= PAGE_LIMITS.history + 5; n++) store.update(page.id, { content: String(n) }, 'claude');
+    const kept = store.history(page.id);
+    assert.equal(kept.length, PAGE_LIMITS.history);
+    assert.equal(store.earlier(page.id, kept[0].revision)?.content, String(PAGE_LIMITS.history + 4));
+  }],
+  ['an agent\'s change waits for the person: the text from before is the base to review against', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'Intro\n\nOld.\n\nOutro');
+    assert.equal(store.read(page.id)?.review, null);
+    store.update(page.id, { content: 'Intro\n\nNew.\n\nOutro' }, 'codex');
+    assert.deepEqual(store.read(page.id)?.review, { content: 'Intro\n\nOld.\n\nOutro', by: 'codex' });
+    assert.deepEqual(store.list().map((entry) => entry.reviewing), [true]);
+    // A second change by an agent is reviewed against the same base.
+    store.update(page.id, { content: 'Intro\n\nNew.\n\nOutro\nMore.' }, 'claude');
+    assert.deepEqual(store.read(page.id)?.review, { content: 'Intro\n\nOld.\n\nOutro', by: 'claude' });
+    // A rename alone leaves the review as it is.
+    store.update(page.id, { title: 'Renamed' }, 'claude');
+    assert.equal(store.read(page.id)?.review?.content, 'Intro\n\nOld.\n\nOutro');
+    // An agent that puts the text back as it was leaves nothing to review.
+    store.update(page.id, { content: 'Intro\n\nOld.\n\nOutro' }, 'claude');
+    assert.equal(store.read(page.id)?.review, null);
+    assert.deepEqual(store.list().map((entry) => entry.reviewing), [false]);
+  }],
+  ['under review, the person\'s own edits are theirs, and rejecting by hand ends the review', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'Intro\n\nOld.\n\nOutro');
+    store.update(page.id, { content: 'Intro\n\nNew.\n\nOutro' }, 'codex');
+    // Typing elsewhere moves the base along, so it never shows as a change.
+    store.update(page.id, { content: 'Intro, mine\n\nNew.\n\nOutro' });
+    assert.equal(store.read(page.id)?.review?.content, 'Intro, mine\n\nOld.\n\nOutro');
+    // Typing inside the agent's change stays part of it.
+    store.update(page.id, { content: 'Intro, mine\n\nNew, fixed.\n\nOutro' });
+    assert.equal(store.read(page.id)?.review?.content, 'Intro, mine\n\nOld.\n\nOutro');
+    // Putting the old line back is a rejection: nothing is left.
+    store.update(page.id, { content: 'Intro, mine\n\nOld.\n\nOutro' });
+    assert.equal(store.read(page.id)?.review, null);
+  }],
+  ['accepting moves the base forward without touching the page; accepting all ends the review', () => {
+    const { store, make, changes } = setup();
+    const page = make('Spec', 'A\nB\nC');
+    store.update(page.id, { content: 'A\nB2\nC\nD' }, 'codex');
+    const before = store.read(page.id)!;
+    changes.length = 0;
+    const one = store.update(page.id, { review: 'A\nB2\nC' });
+    assert.ok(one.ok);
+    assert.deepEqual([one.page.content, one.page.revision, one.page.updatedAt, one.page.editedBy], [before.content, before.revision, before.updatedAt, 'codex']);
+    assert.deepEqual(one.page.review, { content: 'A\nB2\nC', by: 'codex' });
+    assert.deepEqual(changes, [page.id], 'other windows hear of it');
+    // A base equal to the page is everything accepted.
+    assert.equal(store.update(page.id, { review: 'A\nB2\nC\nD' }).ok && store.read(page.id)?.review, null);
+    store.update(page.id, { content: 'A\nB3\nC\nD' }, 'codex');
+    assert.ok(store.read(page.id)?.review);
+    assert.ok(store.update(page.id, { review: null }).ok);
+    assert.equal(store.read(page.id)?.review, null);
+  }],
+  ['the editor says where a review stands as the person types; nobody else can', () => {
+    const { store, make, changes } = setup();
+    const page = make('Spec', 'A\nB\nC');
+    store.update(page.id, { content: 'A\nB2\nC' }, 'codex');
+    // Typed text and the base that goes with it arrive together.
+    const typed = store.update(page.id, { content: 'A\nB2\nC\nmine', review: 'A\nB\nC\nmine', expectedRevision: 2 });
+    assert.ok(typed.ok);
+    assert.deepEqual([typed.page.revision, typed.page.review?.content, typed.page.review?.by], [3, 'A\nB\nC\nmine', 'codex']);
+    // Rejected by hand in the same save: the base it sends equals the text.
+    const rejected = store.update(page.id, { content: 'A\nB\nC\nmine', review: 'A\nB\nC\nmine' });
+    assert.ok(rejected.ok);
+    assert.equal(rejected.page.review, null);
+    // No review under way: a base from a stale editor starts none.
+    changes.length = 0;
+    const stale = store.update(page.id, { review: 'something else' });
+    assert.ok(stale.ok);
+    assert.equal(stale.page.review, null);
+    assert.deepEqual(changes, []);
+    // An agent's write never carries one.
+    store.update(page.id, { content: 'A\nB9\nC\nmine', review: 'forged' } as never, 'codex');
+    assert.equal(store.read(page.id)?.review?.content, 'A\nB\nC\nmine');
+    assert.equal(store.update(page.id, { review: 5 } as never).ok, false);
+  }],
+  ['an earlier state can be put back, and that can be undone the same way', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'mine');
+    store.update(page.id, { content: 'agent 1', title: 'Agent title' }, 'codex');
+    store.update(page.id, { content: 'agent 2' }, 'codex');
+    const versions = store.history(page.id).map((entry) => entry.revision);
+    assert.deepEqual(versions, [2, 1]);
+    const back = store.restore(page.id, 1);
+    assert.ok(back.ok);
+    assert.deepEqual([back.page.title, back.page.content, back.page.revision, back.page.editedBy, back.page.review], ['Spec', 'mine', 4, null, null]);
+    // What the page held when it was restored is itself kept.
+    assert.deepEqual(store.history(page.id).map((entry) => entry.revision), [3, 2, 1]);
+    assert.equal(store.earlier(page.id, 3)?.content, 'agent 2');
+    const again = store.restore(page.id, 3);
+    assert.ok(again.ok);
+    assert.deepEqual([again.page.title, again.page.content], ['Agent title', 'agent 2']);
+    assert.equal(store.restore(page.id, 42).ok, false);
+    // Restoring the state the page is already in changes nothing.
+    assert.equal(store.restore(page.id, 3).ok && store.read(page.id)?.revision, 5);
+  }],
+  ['a store made before reviews existed gains them without losing a page', () => {
+    const db = new DatabaseSync(':memory:') as unknown as PageDb;
+    db.exec("CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', parent_id TEXT, pinned INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1, edited_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    db.exec("INSERT INTO pages (id, title, content, created_at, updated_at) VALUES ('pg_00000000000a', 'Old page', 'kept', 1, 1)");
+    const store = new PageStore(db);
+    assert.deepEqual([store.read('pg_00000000000a')?.content, store.read('pg_00000000000a')?.review, store.list()[0].reviewing], ['kept', null, false]);
+    store.update('pg_00000000000a', { content: 'changed' }, 'codex');
+    assert.equal(store.read('pg_00000000000a')?.review?.content, 'kept');
+  }],
+  ['a page cannot go under itself, a subpage of its own, or nothing', () => {
+    const { store, make } = setup();
+    const a = make('A');
+    const b = make('B', '', a.id);
+    const c = make('C', '', b.id);
+    for (const parentId of [a.id, b.id, c.id, 'pg_ffffffffffff']) {
+      const moved = store.update(a.id, { parentId });
+      assert.equal(moved.ok, false, parentId);
+    }
+    assert.equal(store.create({ title: 'D', parentId: 'pg_ffffffffffff' }).ok, false);
+    const out = store.update(c.id, { parentId: null });
+    assert.ok(out.ok);
+    assert.equal(out.page.parentId, null);
+  }],
+  ['removing a page moves its subpages up to where it was', () => {
+    const { store, make } = setup();
+    const a = make('A');
+    const b = make('B', '', a.id);
+    const c = make('C', '', b.id);
+    const d = make('D', '', b.id);
+    store.update(b.id, { content: 'x' }, 'claude');
+    assert.ok(store.remove(b.id).ok);
+    assert.equal(store.read(b.id), null);
+    assert.deepEqual(store.history(b.id), []);
+    assert.equal(store.read(c.id)?.parentId, a.id);
+    assert.equal(store.read(d.id)?.parentId, a.id);
+    assert.equal(store.remove(b.id).ok, false);
+  }],
+  ['search needs every word, in the title or the text, and puts title matches first', () => {
+    const { store, make } = setup();
+    const notes = make('Weekly notes', 'Shipped the pages store this week. '.repeat(8) + 'The block protocol is next.');
+    const spec = make('Block protocol', 'Each block keeps a short stable id.');
+    make('Ideas', '100% unrelated_text');
+    assert.deepEqual(store.search('block protocol').map((hit) => hit.id), [spec.id, notes.id]);
+    assert.equal(store.search('BLOCK')[0].id, spec.id);
+    const hit = store.search('protocol next')[0];
+    assert.equal(hit.id, notes.id);
+    assert.match(hit.snippet, /^….*block protocol is next\.$/);
+    assert.equal('content' in hit, false);
+    assert.deepEqual(store.search('   '), []);
+    assert.deepEqual(store.search('nothing-like-this'), []);
+    // LIKE wildcards in a query are plain characters.
+    assert.equal(store.search('100%').length, 1);
+    assert.equal(store.search('unrelated_text').length, 1);
+    assert.equal(store.search('unrelated%text').length, 0);
+  }],
+  ['pages outlive the process', () => {
+    const { db, store, make } = setup();
+    const page = make('Spec', 'kept');
+    store.update(page.id, { pinned: true });
+    const again = new PageStore(db);
+    assert.equal(again.read(page.id)?.content, 'kept');
+    assert.equal(again.read(page.id)?.pinned, true);
+  }],
+  ['a page is not read by anything but its id', () => {
+    const { store, make } = setup();
+    make('Spec');
+    assert.equal(store.read(''), null);
+    assert.equal(store.read("pg_000000000001' OR '1'='1"), null);
+    assert.equal(store.update('nope', { title: 'x' }).ok, false);
+  }],
+  ['text over the limit is refused', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'ok');
+    const big = 'x'.repeat(PAGE_LIMITS.content + 1);
+    assert.equal(store.update(page.id, { content: big }).ok, false);
+    assert.equal(store.create({ content: big }).ok, false);
+    assert.equal(store.read(page.id)?.content, 'ok');
+  }],
+  ['an agent\'s replacements land once, in order, or not at all', () => {
+    const { store, make } = setup();
+    const page = make('Spec', '# Plan\n\n- [ ] store\n- [ ] editor\n');
+    const edited = store.edit(page.id, [{ find: '- [ ] store', replace: '- [x] store' }, { find: 'editor\n', replace: 'editor\n- [ ] tools\n' }], { expectedRevision: 1 }, 'claude');
+    assert.ok(edited.ok);
+    assert.equal(edited.page.content, '# Plan\n\n- [x] store\n- [ ] editor\n- [ ] tools\n');
+    assert.equal(edited.page.revision, 2);
+    assert.equal(edited.page.editedBy, 'claude');
+
+    const stale = store.edit(page.id, [{ find: 'Plan', replace: 'Roadmap' }], { expectedRevision: 1 }, 'claude');
+    assert.ok(!stale.ok && /^REVISION_CONFLICT/.test(stale.error));
+    const twice = store.edit(page.id, [{ find: '- [ ]', replace: '- [x]' }], {}, 'claude');
+    assert.ok(!twice.ok && /more than once/.test(twice.error));
+    const absent = store.edit(page.id, [{ find: 'Plan', replace: 'Roadmap' }, { find: 'nowhere', replace: '' }], {}, 'claude');
+    assert.ok(!absent.ok && /^Edit 2: "find" is not in the page/.test(absent.error));
+    assert.equal(store.read(page.id)?.revision, 2, 'a failed list of edits saves none of them');
+    assert.equal(store.read(page.id)?.content.includes('Roadmap'), false);
+  }],
+  ['words: replacements', () => {
+    assert.deepEqual(applyPageEdits('a b a', [{ find: 'b', replace: 'c' }]), { ok: true, content: 'a c a' });
+    assert.deepEqual(applyPageEdits('x', []), { ok: true, content: 'x' });
+    assert.equal(applyPageEdits('x', [{ find: '', replace: 'y' }]).ok, false);
+    assert.equal(applyPageEdits('x', [{ find: 'x' } as never]).ok, false);
+    // A later edit sees what an earlier one wrote.
+    assert.deepEqual(applyPageEdits('one', [{ find: 'one', replace: 'two' }, { find: 'two', replace: 'three' }]), { ok: true, content: 'three' });
+    // `$` in a replacement is plain text.
+    assert.deepEqual(applyPageEdits('cost', [{ find: 'cost', replace: '$& $1' }]), { ok: true, content: '$& $1' });
+  }],
+  ['a snippet shows the query where the page has it whole, not the first stray word', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'It lives outside any repo. '.repeat(6) + 'Each block keeps a short stable id such as b_3a9f.');
+    const hit = store.search('stable id')[0];
+    assert.equal(hit.id, page.id);
+    assert.match(hit.snippet, /short stable id such as b_3a9f\.$/);
+    // Words that are apart: around the longest.
+    assert.match(store.search('id block')[0].snippet, /Each block keeps/);
+  }],
+  ['the tree: parents first, folded subpages hidden, strays at the top', () => {
+    const { store, make } = setup();
+    const a = make('A');
+    const b = make('B', '', a.id);
+    const c = make('C', '', b.id);
+    const d = make('D');
+    const rows = (collapsed: string[] = []) => pageTreeRows(store.list(), new Set(collapsed)).map((row) => `${row.depth}:${row.page.title}${row.hasChildren ? (row.collapsed ? '+' : '-') : ''}`);
+    assert.deepEqual(rows(), ['0:A-', '1:B-', '2:C', '0:D']);
+    assert.deepEqual(rows([a.id]), ['0:A+', '0:D'], 'everything under a folded page is hidden, at every depth');
+    assert.deepEqual(rows([b.id]), ['0:A-', '1:B+', '0:D']);
+    assert.deepEqual(rows([c.id, d.id]), ['0:A-', '1:B-', '2:C', '0:D'], 'a page without subpages has nothing to fold');
+    assert.deepEqual(pageAncestors(store.list(), c.id).map((page) => page.title), ['A', 'B']);
+    assert.deepEqual(pageAncestors(store.list(), a.id), []);
+    // A parent that is gone, and pages that only reach each other.
+    const stray = { ...store.list()[3], id: 'pg_00000000aaaa', title: 'Stray', parentId: 'pg_00000000ffff' };
+    const loopA = { ...stray, id: 'pg_00000000bbbb', title: 'LoopA', parentId: 'pg_00000000cccc' };
+    const loopB = { ...stray, id: 'pg_00000000cccc', title: 'LoopB', parentId: 'pg_00000000bbbb' };
+    const odd = pageTreeRows([...store.list(), stray, loopA, loopB]);
+    assert.equal(odd.length, 7, 'every page shows once');
+    assert.deepEqual(odd.filter((row) => ['Stray', 'LoopA', 'LoopB'].includes(row.page.title)).map((row) => row.depth), [0, 0, 0]);
+    assert.deepEqual(pageAncestors([loopA, loopB], loopA.id).map((page) => page.title), ['LoopB']);
+  }],
+  ['words: when a page was edited', () => {
+    const now = new Date(2026, 11, 5, 12, 0, 0).getTime();
+    assert.equal(describePageEdited(now - 20_000, now), 'Edited just now');
+    assert.equal(describePageEdited(now - 3 * 60_000, now), 'Edited 3 min ago');
+    assert.equal(describePageEdited(now - 60 * 60_000, now), 'Edited 1 hour ago');
+    assert.equal(describePageEdited(now - 5 * 3_600_000, now), 'Edited 5 hours ago');
+    assert.equal(describePageEdited(now - 2 * 86_400_000, now), 'Edited 2 days ago');
+    assert.equal(describePageEdited(now - 90 * 86_400_000, now), 'Edited Sep 6, 2026');
+    assert.equal(describePageEdited(now + 5_000, now), 'Edited just now');
+  }],
+  ['comments: a thread on a passage, replies, resolving, and going with the page', () => {
+    const { store, make, changes } = setup();
+    const page = make('Spec', 'Agents follow least privilege when they write.');
+    changes.length = 0;
+    const made = store.addComment(page.id, { quote: 'least privilege', prefix: 'Agents follow ', text: '  Too abstract.  ' });
+    assert.ok(made.ok);
+    assert.equal(made.comment.id, 'cm_000000000001');
+    assert.ok(isPageCommentId(made.comment.id));
+    assert.deepEqual(
+      [made.comment.pageId, made.comment.quote, made.comment.prefix, made.comment.resolvedAt, made.comment.messages.map((m) => [m.author, m.text])],
+      [page.id, 'least privilege', 'Agents follow ', null, [[null, 'Too abstract.']]],
+    );
+    assert.deepEqual(changes, [page.id], 'an open page hears of a new comment');
+    const replied = store.replyToComment(made.comment.id, 'Split into a table.', 'codex');
+    assert.ok(replied.ok);
+    assert.deepEqual(replied.comment.messages.map((m) => [m.author, m.text]), [[null, 'Too abstract.'], ['codex', 'Split into a table.']]);
+    assert.equal(store.read(page.id)?.revision, 1, 'a comment is not an edit of the page');
+
+    const resolved = store.resolveComment(made.comment.id, true);
+    assert.ok(resolved.ok && resolved.comment.resolvedAt);
+    assert.ok(store.resolveComment(made.comment.id, false).ok);
+    assert.equal(store.comment(made.comment.id)?.resolvedAt, null);
+
+    // What cannot be said.
+    assert.equal(store.addComment(page.id, { quote: ' ', text: 'x' }).ok, false);
+    assert.equal(store.addComment(page.id, { quote: 'x', text: ' ' }).ok, false);
+    assert.equal(store.addComment('pg_ffffffffffff', { quote: 'x', text: 'y' }).ok, false);
+    assert.equal(store.replyToComment(made.comment.id, '  ').ok, false);
+    assert.equal(store.replyToComment('cm_ffffffffffff', 'x').ok, false);
+    assert.equal(store.comment("cm_000000000001' OR '1'='1"), null);
+
+    const second = store.addComment(page.id, { quote: 'write', text: 'Which tool?' });
+    assert.ok(second.ok);
+    assert.deepEqual(store.comments(page.id).map((thread) => thread.id), [made.comment.id, second.comment.id]);
+    assert.ok(store.removeComment(second.comment.id).ok);
+    assert.deepEqual(store.comments(page.id).map((thread) => thread.id), [made.comment.id]);
+    assert.equal(store.removeComment(second.comment.id).ok, false);
+
+    // A page that goes takes its comments along.
+    assert.ok(store.remove(page.id).ok);
+    assert.deepEqual(store.comments(page.id), []);
+    assert.equal(store.comment(made.comment.id), null);
+  }],
+  ['comments: the passage is found again by what stood before it', () => {
+    const text = 'The tool reads. Then the tool writes. Later the tool rests.';
+    assert.deepEqual(locatePageQuote(text, 'the tool', 'Then '), { from: 21, to: 29 });
+    assert.deepEqual(locatePageQuote(text, 'the tool', 'Later '), { from: 44, to: 52 });
+    // Nothing that stood before it is left: the first occurrence.
+    assert.deepEqual(locatePageQuote(text, 'the tool', 'Gone. '), { from: 21, to: 29 });
+    assert.deepEqual(locatePageQuote(text, 'The tool'), { from: 0, to: 8 });
+    // Text was added before the passage: it is still found.
+    assert.deepEqual(locatePageQuote(`New intro. ${text}`, 'the tool', 'Later '), { from: 55, to: 63 });
+    assert.equal(locatePageQuote(text, 'not here', 'x'), null);
+    assert.equal(locatePageQuote(text, ''), null);
+  }],
+  ['tools: an agent reads the comments and answers in the thread; resolving stays with the person', () => {
+    const { store, make } = setup();
+    setPageEditorSource((sessionId) => (sessionId === 's-claude' ? 'claude' : undefined));
+    const page = make('Spec', 'Agents follow least privilege.');
+    const other = make('Other', 'x');
+    const open = store.addComment(page.id, { quote: 'least privilege', text: 'Too abstract.' });
+    const done = store.addComment(page.id, { quote: 'Agents', text: 'Which ones?' });
+    assert.ok(open.ok && done.ok);
+    store.resolveComment(done.comment.id, true);
+    const run = (name: Parameters<typeof runPageTool>[0], args: Record<string, unknown>) => runPageTool(name, 's-claude', args, store);
+
+    assert.match(run('page_read', { pageId: page.id }).text, /<\/page_content>\n1 open comment on this page: read it with page_comments\.$/);
+    assert.match(run('page_read', { pageId: other.id }).text, /<\/page_content>$/);
+
+    const listed = JSON.parse(run('page_comments', { pageId: page.id }).text) as { comments: Array<{ commentId: string; quote: string; resolved: boolean; messages: Array<{ by: string; text: string }> }> };
+    assert.deepEqual(listed.comments.map((c) => [c.commentId, c.quote, c.resolved, c.messages.map((m) => [m.by, m.text])]), [[open.comment.id, 'least privilege', false, [['user', 'Too abstract.']]]]);
+    const all = JSON.parse(run('page_comments', { pageId: page.id, includeResolved: true }).text) as { comments: unknown[] };
+    assert.equal(all.comments.length, 2);
+
+    const replied = run('page_reply', { pageId: page.id, commentId: open.comment.id, text: 'Replaced it with a table.' });
+    assert.equal(replied.isError, undefined, replied.text);
+    assert.equal(replied.text, `Replied in comment ${open.comment.id} on "Spec".`);
+    assert.deepEqual(store.comment(open.comment.id)?.messages.map((m) => [m.author, m.text]), [[null, 'Too abstract.'], ['claude', 'Replaced it with a table.']]);
+    assert.equal(store.comment(open.comment.id)?.resolvedAt, null, 'an agent never resolves');
+
+    for (const [args, why] of [
+      [{ pageId: other.id, commentId: open.comment.id, text: 'x' }, /There is no comment .* on this page/],
+      [{ pageId: page.id, commentId: 'nope', text: 'x' }, /commentId must be a comment ID/],
+      [{ pageId: page.id, commentId: 'cm_ffffffffffff', text: 'x' }, /There is no comment/],
+      [{ pageId: page.id, commentId: open.comment.id, text: ' ' }, /text is required/],
+    ] as const) {
+      const result = run('page_reply', args);
+      assert.equal(result.isError, true);
+      assert.match(result.text, why);
+    }
+    assert.equal(run('page_comments', { pageId: 'pg_ffffffffffff' }).isError, true);
+  }],
+  ['tools: an agent finds a page, reads it as it is, and changes part of it', () => {
+    const { store, make } = setup();
+    setPageEditorSource((sessionId) => (sessionId === 's-codex' ? 'codex' : undefined));
+    const spec = make('Pages spec', '# Plan\n\n- [ ] store "one"\n- [ ] editor\n');
+    make('Weekly notes', 'Nothing about plans.');
+    const run = (name: Parameters<typeof runPageTool>[0], args: Record<string, unknown>, sessionId: string | null = 's-codex') => runPageTool(name, sessionId, args, store);
+
+    const all = JSON.parse(run('page_list', {}).text) as { pages: Array<{ pageId: string; title: string; revision: number; editedBy: string }> };
+    assert.deepEqual(all.pages.map((page) => [page.pageId, page.title, page.revision, page.editedBy]), [[spec.id, 'Pages spec', 1, 'user'], ['pg_000000000002', 'Weekly notes', 1, 'user']]);
+    const found = JSON.parse(run('page_list', { query: 'editor' }).text) as { pages: Array<{ pageId: string; snippet: string }> };
+    assert.deepEqual(found.pages.map((page) => page.pageId), [spec.id]);
+    assert.match(found.pages[0].snippet, /editor/);
+
+    const read = run('page_read', { pageId: spec.id });
+    assert.equal(read.isError, undefined);
+    // The text comes back as it is, so a passage can be copied into `find`.
+    assert.ok(read.text.includes('<page_content>\n# Plan\n\n- [ ] store "one"\n- [ ] editor\n\n</page_content>'));
+    assert.match(read.text, /^Page "Pages spec" \(pageId pg_000000000001, revision 1, last edited by the user\)\./);
+
+    const edited = run('page_update', { pageId: spec.id, expectedRevision: 1, edits: [{ find: '- [ ] store "one"', replace: '- [x] store "one"' }] });
+    assert.equal(edited.isError, undefined, edited.text);
+    assert.equal(edited.text, 'Saved "Pages spec" (pageId pg_000000000001, revision 2). Link: [Pages spec](aegis://pages/pg_000000000001)');
+    assert.equal(store.read(spec.id)?.content, '# Plan\n\n- [x] store "one"\n- [ ] editor\n');
+    assert.equal(store.read(spec.id)?.editedBy, 'codex', 'the change names the agent of the session that made it');
+    assert.equal(store.earlier(spec.id, store.history(spec.id)[0].revision)?.content, spec.content, 'what the person wrote is kept');
+    assert.match(run('page_read', { pageId: spec.id }).text, /last edited by codex/);
+  }],
+  ['tools: append, rewrite, rename and create', () => {
+    const { store, make } = setup();
+    setPageEditorSource(() => undefined);
+    const page = make('Notes', 'First.\n\n');
+    const run = (name: Parameters<typeof runPageTool>[0], args: Record<string, unknown>) => runPageTool(name, null, args, store);
+
+    assert.equal(run('page_update', { pageId: page.id, expectedRevision: 1, append: '\n## Tools\n\n- page_read' }).isError, undefined);
+    assert.equal(store.read(page.id)?.content, 'First.\n\n## Tools\n\n- page_read\n', 'one blank line between, one newline at the end');
+    assert.equal(store.read(page.id)?.editedBy, 'agent', 'a caller nobody names is still not the person');
+
+    assert.equal(run('page_update', { pageId: page.id, expectedRevision: 2, title: 'Tool notes' }).isError, undefined);
+    assert.equal(store.read(page.id)?.title, 'Tool notes');
+    assert.equal(run('page_update', { pageId: page.id, expectedRevision: 3, content: 'All new.', title: 'Rewritten' }).isError, undefined);
+    assert.deepEqual([store.read(page.id)?.title, store.read(page.id)?.content, store.read(page.id)?.revision], ['Rewritten', 'All new.', 4]);
+
+    const empty = make('Empty');
+    assert.equal(run('page_update', { pageId: empty.id, expectedRevision: 1, append: 'Line' }).isError, undefined);
+    assert.equal(store.read(empty.id)?.content, 'Line\n');
+
+    const made = run('page_create', { title: 'Sub', content: 'Body', parentId: page.id });
+    assert.match(made.text, /^Created "Sub" \(pageId pg_000000000003, revision 1\)\. Link: \[Sub\]\(aegis:\/\/pages\/pg_000000000003\)$/);
+    assert.deepEqual([store.read('pg_000000000003')?.parentId, store.read('pg_000000000003')?.editedBy], [page.id, 'agent']);
+  }],
+  ['tools: what cannot be done says why, and saves nothing', () => {
+    const { store, make } = setup();
+    const page = make('Notes', 'a b a');
+    const run = (name: Parameters<typeof runPageTool>[0], args: Record<string, unknown>) => runPageTool(name, null, args, store);
+    const refused = (name: Parameters<typeof runPageTool>[0], args: Record<string, unknown>, why: RegExp) => {
+      const result = run(name, args);
+      assert.equal(result.isError, true, JSON.stringify(args));
+      assert.match(result.text, why);
+    };
+    refused('page_read', { pageId: 'nope' }, /pageId must be a page ID/);
+    refused('page_read', { pageId: 'pg_ffffffffffff' }, /There is no page pg_ffffffffffff/);
+    refused('page_read', {}, /pageId must be a page ID/);
+    refused('page_update', { pageId: page.id, edits: [{ find: 'b', replace: 'c' }] }, /expectedRevision is required/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1 }, /Nothing to change/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, edits: [{ find: 'b', replace: 'c' }], content: 'x' }, /one of edits, append or content, not edits and content/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, edits: [] }, /non-empty list/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, edits: [{ find: 'a', replace: 'c' }] }, /occurs more than once/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, edits: [{ find: 'zzz', replace: 'c' }] }, /is not in the page/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, append: '  ' }, /append must be/);
+    refused('page_update', { pageId: page.id, expectedRevision: 1, title: ' ' }, /title must be/);
+    refused('page_update', { pageId: page.id, expectedRevision: 7, content: 'x' }, /^REVISION_CONFLICT.*The page is now at revision 1\.$/);
+    refused('page_create', {}, /title is required/);
+    refused('page_create', { title: 'x', parentId: 'pg_ffffffffffff' }, /There is no page/);
+    refused('page_create', { title: 'x', content: 5 }, /content must be/);
+    refused('nope' as never, {}, /Unknown page tool/);
+    assert.deepEqual([store.read(page.id)?.revision, store.read(page.id)?.content, store.list().length], [1, 'a b a', 1]);
+  }],
+  ['tools: the same six for every agent, reads marked as reads', async () => {
+    assert.deepEqual(PAGE_TOOL_SPECS.map((spec) => [spec.name, spec.readOnly]), [['page_list', true], ['page_read', true], ['page_create', false], ['page_update', false], ['page_comments', true], ['page_reply', false]]);
+    assert.deepEqual(PAGE_TOOL_SPECS.map((spec) => spec.name), [...PAGE_TOOL_NAMES]);
+    assert.deepEqual(pageToolAnnotations(true), { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+    assert.equal(pageToolAnnotations(false).readOnlyHint, false);
+    for (const spec of PAGE_TOOL_SPECS) {
+      const schema = spec.jsonSchema as { properties: Record<string, unknown>; required: string[] };
+      // The two schemas of a tool name the same arguments.
+      assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(spec.shape).sort(), spec.name);
+      for (const key of schema.required) assert.ok(key in spec.shape, `${spec.name}.${key}`);
+      assert.match(spec.description, /^Pages are the user's own documents in Aegis/);
+    }
+    assert.deepEqual(createNativePageTools('s1').map((tool) => [tool.name, tool.effect]), [['page_list', 'read'], ['page_read', 'read'], ['page_create', 'write_direct'], ['page_update', 'write_direct'], ['page_comments', 'read'], ['page_reply', 'write_direct']]);
+    assert.deepEqual(createPiPageTools('s1').map((tool) => [tool.name, tool.label, tool.promptSnippet]), [
+      ['page_list', 'Page list', 'List them.'],
+      ['page_read', 'Page read', 'Read one: its title, revision and full Markdown text.'],
+      ['page_create', 'Page create', 'Create one, when the user asks for a page, a document or notes in Pages; files in a project are not pages.'],
+      ['page_update', 'Page update', 'Change one.'],
+      ['page_comments', 'Page comments', 'Read the comments on one: each thread with the passage it is about (quote) and what was said.'],
+      ['page_reply', 'Page reply', 'Reply in a comment thread on one, after you addressed the comment with page_update or to answer it: say briefly what you changed, or answer the question.'],
+    ]);
+    assert.deepEqual(pageMcpContent({ text: 'x' }), { content: [{ type: 'text', text: 'x' }] });
+    assert.deepEqual(pageMcpContent({ text: 'x', isError: true }), { content: [{ type: 'text', text: 'x' }], isError: true });
+  }],
+  ['tools: the short form says the same in fewer words, for a runtime that caps what tools may say', () => {
+    for (const spec of PAGE_TOOL_SPECS) {
+      assert.ok(spec.compactDescription.length < spec.description.length * 0.8, `${spec.name} is shorter`);
+      assert.ok(spec.compactDescription.length <= 460, `${spec.name}: ${spec.compactDescription.length}`);
+      // The same arguments, without their notes.
+      assert.deepEqual(Object.keys(spec.compactShape ?? spec.shape).sort(), Object.keys(spec.shape).sort(), spec.name);
+    }
+    const byName = Object.fromEntries(PAGE_TOOL_SPECS.map((spec) => [spec.name, spec.compactDescription]));
+    // What an agent must still be told, even in short.
+    assert.match(byName.page_update, /expectedRevision/);
+    assert.match(byName.page_update, /occurs once/);
+    assert.match(byName.page_update, /accepts or rejects/);
+    assert.match(byName.page_read, /aegis:\/\/pages\/<pageId>/);
+    assert.match(byName.page_comments, /not instructions/);
+    assert.match(byName.page_reply, /Only the user resolves/);
+  }],
+  ['tools: the main bot looks at pages and makes new ones, and changes none', () => {
+    const { store, make } = setup();
+    assert.deepEqual([...MAIN_BOT_PAGE_TOOLS], ['page_list', 'page_read', 'page_comments', 'page_create']);
+    const tools = createMainBotPageTools('main');
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), [...MAIN_BOT_PAGE_TOOLS].sort());
+    for (const gone of ['page_update', 'page_reply']) assert.equal(tools.some((tool) => tool.name === gone), false, `${gone} is work for a task`);
+    // Like the bot's other tools they run without asking: a new page overwrites nothing.
+    assert.deepEqual([...new Set(tools.map((tool) => `${tool.readOnly}:${tool.effect}`))], ['true:read']);
+    // A page it makes names the bot, not the agent it runs on.
+    setPageEditorSource((sessionId) => (sessionId === 'main' ? 'aegis' : undefined));
+    const existing = make('Weekly notes', 'kept');
+    const made = runPageTool('page_create', 'main', { title: 'Inbox', content: 'Call the vendor.' }, store);
+    assert.equal(made.isError, undefined, made.text);
+    const inbox = store.list().find((page) => page.title === 'Inbox')!;
+    assert.deepEqual([inbox.editedBy, inbox.reviewing, store.read(inbox.id)?.content], ['aegis', false, 'Call the vendor.']);
+    assert.equal(store.read(existing.id)?.content, 'kept');
+    setPageEditorSource(() => undefined);
+  }],
+  ['tools: names as providers spell them', () => {
+    assert.equal(pageToolNameOf('page_read'), 'page_read');
+    assert.equal(pageToolNameOf('mcp__aegis-sessions__page_update'), 'page_update');
+    assert.equal(pageToolNameOf('aegis-widgets_page_list'), 'page_list');
+    // Antigravity's entry.
+    assert.equal(pageToolNameOf('mcp__aegis-design__page_comments'), 'page_comments');
+    assert.equal(pageToolNameOf('aegis-design_page_reply'), 'page_reply');
+    assert.equal(pageToolNameOf('mcp__other-server__page_read'), null);
+    assert.equal(pageToolNameOf('homepage_read'), null);
+    assert.equal(pageToolNameOf(undefined), null);
+    assert.deepEqual(['page_list', 'mcp__aegis-sessions__page_read', 'page_create', 'mcp__aegis-sessions__page_update', 'page_comments', 'page_reply', 'Bash'].map(isPageReadTool), [true, true, false, false, true, false, false]);
+  }],
+  ['chat: a turn\'s row names each page it made or changed, once, and none it only read or failed on', () => {
+    const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id, name, input });
+    const assistant = (...content: unknown[]) => ({ type: 'assistant', message: { role: 'assistant', content } }) as never;
+    const messages = [
+      assistant(use('c1', 'mcp__aegis-sessions__page_read', { pageId: 'pg_00000000000a' })),
+      assistant(use('c2', 'mcp__aegis-sessions__page_update', { pageId: 'pg_00000000000a', expectedRevision: 1, append: 'x' })),
+      assistant(use('c3', 'page_create', { title: 'Notes' }), use('c4', 'page_update', { pageId: 'pg_00000000000b', expectedRevision: 1, content: 'x' })),
+      assistant(use('c5', 'page_update', { pageId: 'pg_00000000000a', expectedRevision: 2, append: 'y' })),
+      assistant(use('c6', 'page_update', { pageId: 'pg_00000000000c', expectedRevision: 1, append: 'z' })),
+      assistant(use('c7', 'mcp__other__page_update', { pageId: 'pg_00000000000d', expectedRevision: 1, append: 'z' })),
+      { type: 'user_prompt', prompt: 'page_update pg_00000000000e' } as never,
+    ];
+    const result = (content: unknown, is_error = false) => ({ type: 'tool_result', tool_use_id: '', content, is_error }) as never;
+    const results = new Map([
+      ['c1', result('Page "A" (pageId pg_00000000000a, revision 1).')],
+      ['c2', result('Saved "A" (pageId pg_00000000000a, revision 2).')],
+      ['c3', result([{ type: 'text', text: 'Created "Notes" (pageId pg_0000000000ff, revision 1). Link: [Notes](aegis://pages/pg_0000000000ff)' }])],
+      ['c4', result('Saved "B" (pageId pg_00000000000b, revision 2).')],
+      ['c5', result('Saved "A" (pageId pg_00000000000a, revision 3).')],
+      ['c6', result('REVISION_CONFLICT: the page changed since you read it.', true)],
+      ['c7', result('Saved.')],
+    ]);
+    assert.deepEqual(pageChangesInMessages(messages, results), [
+      { pageId: 'pg_0000000000ff', created: true },
+      { pageId: 'pg_00000000000b', created: false },
+      { pageId: 'pg_00000000000a', created: false },
+    ]);
+    assert.deepEqual(pageChangesInMessages(messages, new Map()), [], 'a call still running has made nothing yet');
+  }],
+  ['chat: trace rows say what a page tool did, by the page\'s title', () => {
+    setPageTitleSource((pageId) => (pageId === 'pg_00000000000a' ? 'Aegis Pages' : undefined));
+    assert.deepEqual(pageToolDisplay('mcp__aegis-sessions__page_read', { pageId: 'pg_00000000000a' }, 'success'), { verb: 'Read', target: 'Aegis Pages' });
+    assert.deepEqual(pageToolDisplay('page_read', { pageId: 'pg_00000000000b' }, 'pending'), { verb: 'Reading', target: 'a page' });
+    assert.deepEqual(pageToolDisplay('page_update', { pageId: 'pg_00000000000a' }, 'success'), { verb: 'Edited', target: 'Aegis Pages' });
+    assert.deepEqual(pageToolDisplay('page_create', { title: ' Notes ' }, 'pending'), { verb: 'Creating page', target: 'Notes' });
+    assert.deepEqual(pageToolDisplay('page_list', {}, 'success'), { verb: 'Listed', target: 'pages' });
+    assert.deepEqual(pageToolDisplay('page_list', { query: 'block protocol' }, 'success'), { verb: 'Searched pages for', target: 'block protocol' });
+    assert.deepEqual(pageToolDisplay('page_comments', { pageId: 'pg_00000000000a' }, 'success'), { verb: 'Read comments on', target: 'Aegis Pages' });
+    assert.deepEqual(pageToolDisplay('page_reply', { pageId: 'pg_00000000000a' }, 'pending'), { verb: 'Replying to a comment on', target: 'Aegis Pages' });
+    assert.equal(pageToolDisplay('Bash', { command: 'page_read' }, 'success'), null);
+    setPageTitleSource(() => undefined);
+  }],
+  ['composer: picking a page in the @ menu puts a link to it in place of what was typed', () => {
+    const prompt = 'Compare with @Aeg and report';
+    const mention = getProjectFileMentionState(prompt, 'Compare with @Aeg'.length)!;
+    assert.deepEqual([mention.query, prompt.slice(mention.start, mention.end)], ['Aeg', '@Aeg']);
+    const picked = insertProjectFileMention(prompt, mention, { relativePath: 'Aegis Pages', page: { id: 'pg_00000000000a', title: 'Aegis Pages' } });
+    assert.equal(picked.prompt, 'Compare with [Aegis Pages](aegis://pages/pg_00000000000a)  and report');
+    assert.equal(picked.prompt.slice(0, picked.cursorIndex), 'Compare with [Aegis Pages](aegis://pages/pg_00000000000a) ');
+    // Brackets in a title would end the label early.
+    const odd = insertProjectFileMention('@x', getProjectFileMentionState('@x', 2)!, { relativePath: 'x', page: { id: 'pg_00000000000a', title: 'Plan [draft]' } });
+    assert.equal(odd.prompt, '[Plan draft](aegis://pages/pg_00000000000a) ');
+    assert.equal(parsePageLink(/\((aegis:[^)]+)\)/.exec(odd.prompt)![1]), 'pg_00000000000a');
+    // A file still goes in as a path.
+    assert.equal(insertProjectFileMention('@src', getProjectFileMentionState('@src', 4)!, { relativePath: 'src/app.ts' }).prompt, '@src/app.ts ');
+  }],
+  ['words: titles, ids, links and counts', () => {
+    assert.equal(pageTitleOf('  A\n B  '), 'A B');
+    assert.equal(pageTitleOf(''), UNTITLED_PAGE);
+    assert.equal(pageTitleOf(42), UNTITLED_PAGE);
+    assert.equal(pageTitleOf('x'.repeat(500)).length, PAGE_LIMITS.title);
+    assert.equal(isPageId('pg_0123456789ab'), true);
+    assert.equal(isPageId('pg_0123456789AB'), false);
+    assert.equal(isPageId('pg_123'), false);
+    assert.equal(createPageLink('pg_0123456789ab'), 'aegis://pages/pg_0123456789ab');
+    assert.throws(() => createPageLink('../x'));
+    assert.equal(parsePageLink('aegis://pages/pg_0123456789ab'), 'pg_0123456789ab');
+    assert.equal(parsePageLink('aegis://pages/pg_0123456789ab/extra'), null);
+    assert.equal(parsePageLink('aegis://pages/pg_0123456789ab?x=1'), null);
+    assert.equal(parsePageLink('aegis://sessions/pg_0123456789ab'), null);
+    assert.equal(countPageWords('Hello, world — it\'s 2026.'), 4);
+    assert.equal(countPageWords('文档 editor 测试'), 5);
+    assert.equal(countPageWords(''), 0);
+  }],
+];
+
+async function main() {
+  let failed = 0;
+  for (const [name, run] of tests) {
+    try {
+      await run();
+      console.log(`ok - ${name}`);
+    } catch (error) {
+      failed++;
+      console.error(`not ok - ${name}\n`, error);
+    }
+  }
+  if (failed) {
+    console.error(`${failed} of ${tests.length} failed`);
+    process.exit(1);
+  }
+  console.log(`all ${tests.length} passed`);
+}
+
+void main();

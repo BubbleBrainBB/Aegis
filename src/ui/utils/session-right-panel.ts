@@ -57,7 +57,7 @@ export function captureLiveRightPanel(
 
 function isPersistableRightUtilityTab(tab: ProjectUtilityPanelTarget): boolean {
   const kind = getRightUtilityTabKind(tab);
-  return kind === 'files' || kind === 'browser' || kind === 'review' || kind === 'terminal' || kind === 'sources' || kind === 'design';
+  return kind === 'files' || kind === 'browser' || kind === 'review' || kind === 'terminal' || kind === 'sources' || kind === 'design' || kind === 'page';
 }
 
 export function filterRestorableRightUtilityTabs(

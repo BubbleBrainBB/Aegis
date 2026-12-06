@@ -7,6 +7,7 @@ import { createBubbleComputerUseTools } from './bubble-computer-use-tool';
 import { isComputerUseAvailableNow } from './computer-use';
 import { getWorkflowSessionPolicy } from './workflow/session-hooks';
 import { createNativeDesignTools } from '../design/tools';
+import { createMainBotPageTools, createNativePageTools } from './pages/tools';
 import { createNativeReportStatus } from './turn-report-tool';
 import { createNativeStartSession } from './follow-up/tool';
 import { createMainBotTools, isMainBotSession, mainBotTurnOptions } from './main-bot/tools';
@@ -23,7 +24,7 @@ export function bubbleHostTools(sessionId?: string): object[] {
   // The main bot hands work out instead of doing it: it reads conversations
   // and runs tasks, and has none of the tools that work inside one session.
   if (isMainBotSession(sessionId)) {
-    return [createNativeSessionReader(), createNativeShowWidget(), createNativeWidgetGuide(), createNativeReportStatus(sessionId!), ...createMainBotTools()];
+    return [createNativeSessionReader(), createNativeShowWidget(), createNativeWidgetGuide(), createNativeReportStatus(sessionId!), ...createMainBotTools(), ...createMainBotPageTools(sessionId)];
   }
   // The workflow entry (start_workflow); member sessions are refused at call time.
   const tools: object[] = [createNativeSessionReader(), createNativeStartWorkflow(), createNativeShowWidget(), createNativeWidgetGuide()];
@@ -37,6 +38,8 @@ export function bubbleHostTools(sessionId?: string): object[] {
   }
   // Design tools act on this session's designs.
   if (sessionId) tools.push(...createNativeDesignTools(sessionId));
+  // The person's pages, the same for every session.
+  tools.push(...createNativePageTools(sessionId));
   if (sessionId) tools.push(createNativeReportStatus(sessionId));
   // Workflow members are refused at call time.
   if (sessionId) tools.push(createNativeStartSession(sessionId));

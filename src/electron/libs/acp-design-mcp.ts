@@ -1,5 +1,6 @@
 import { Readable, Writable } from 'stream';
 import { DESIGN_CANVAS_TOOL_NAMES } from '../../shared/design-tools';
+import { PAGE_TOOL_NAMES } from '../../shared/pages';
 import {
   ensureSessionHttpServer,
   SESSION_CALLER_HEADER,
@@ -8,12 +9,12 @@ import {
 
 /**
  * Session-scoped ACP v1 stdio MCP entry exposing ONLY Aegis's native Design
- * Canvas tools (`DESIGN_CANVAS_TOOL_NAMES`) to an interactive ACP agent such as
- * `agy acp`:
+ * Canvas tools (`DESIGN_CANVAS_TOOL_NAMES`) and the tools for the person's
+ * pages (`PAGE_TOOL_NAMES`) to an interactive ACP agent such as `agy acp`:
  * - Uses ACP's baseline stdio transport (`{ name, command, args, env }`),
  *   which every ACP v1 agent supports even when `mcpCapabilities.http` is not
  *   advertised.
- * - Narrows the session HTTP server strictly to `DESIGN_CANVAS_TOOL_NAMES`
+ * - Narrows the session HTTP server strictly to `ACP_AEGIS_MCP_TOOLS`
  *   (no folder-based `design_project_*`, workflow, sub-session, follow-up or
  *   cross-session orchestration tools are offered), ensuring Antigravity uses
  *   the exact same native Design Canvas (`design_create` / `design_update`) as
@@ -23,6 +24,13 @@ import {
  */
 export const ACP_DESIGN_MCP_SERVER_NAME = 'aegis-design';
 export const ACP_DESIGN_MCP_TOOLS: ReadonlySet<string> = new Set<string>(DESIGN_CANVAS_TOOL_NAMES);
+/**
+ * Everything the entry offers: the Design Canvas tools, and the tools for the
+ * person's pages. The canvas tools run without a card (`ACP_DESIGN_MCP_TOOLS`);
+ * of the page tools only the ones that read do, and a change to a page asks,
+ * as it does for every other agent.
+ */
+export const ACP_AEGIS_MCP_TOOLS: ReadonlySet<string> = new Set<string>([...DESIGN_CANVAS_TOOL_NAMES, ...PAGE_TOOL_NAMES]);
 
 export interface AcpStdioMcpEnvVar {
   name: string;
@@ -206,7 +214,7 @@ export const ACP_STDIO_HTTP_BRIDGE_SCRIPT = [
 
 export async function createAcpDesignStdioMcpServer(sessionId: string): Promise<AcpStdioMcpServer> {
   const info = await ensureSessionHttpServer();
-  const narrowedUrl = `${info.url}?tools=${DESIGN_CANVAS_TOOL_NAMES.join(',')}&compact=1`;
+  const narrowedUrl = `${info.url}?tools=${[...ACP_AEGIS_MCP_TOOLS].join(',')}&compact=1`;
   const isElectron = Boolean(process.versions?.electron);
   const command = isElectron
     ? ((process as unknown as { helperExecPath?: string }).helperExecPath || process.execPath)

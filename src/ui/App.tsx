@@ -5,6 +5,7 @@ import { GoalEditorPanel } from './components/SessionGoal';
 import { Settings } from './components/settings/Settings';
 import { Image as ImageStudioIcon } from './components/icons';
 import { Palette as DesignIcon } from './components/icons';
+import { FileText as PageIcon } from './components/icons';
 import { useDesignStore, subscribeDesignChanges } from './store/useDesignStore';
 import { subscribeAppPreferences, useAppPreferences } from './store/useAppPreferences';
 import { shortcutLabel } from '../shared/keyboard-shortcuts';
@@ -55,6 +56,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { Sidebar } from './components/Sidebar';
 import { MainSheet, MainTitlebarRow } from './components/MainSheet';
 import { useTabsStore, type TabView } from './store/useTabsStore';
+import { usePageStore } from './store/usePageStore';
 import { NewSessionView } from './components/NewSessionView';
 import { NewTabMenuButton, type NewTabMode } from './components/NewTabMenuButton';
 import { parseRemoteProjectPath } from '../shared/remote/remote-path';
@@ -136,6 +138,8 @@ const ImageStudioFileActions = lazy(() => import('./components/ImageStudioPanel'
 const DesignPanel = lazy(() => import('./components/design/DesignPanel').then((m) => ({ default: m.DesignPanel })));
 const DesignSection = lazy(() => import('./components/design/DesignSection').then((m) => ({ default: m.DesignSection })));
 const AutomationsView = lazy(() => import('./components/AutomationsView').then((m) => ({ default: m.AutomationsView })));
+const PagesView = lazy(() => import('./components/pages/PagesView').then((m) => ({ default: m.PagesView })));
+const PagePanel = lazy(() => import('./components/pages/PagePanel').then((m) => ({ default: m.PagePanel })));
 const TasksView = lazy(() => import('./components/TasksView').then((m) => ({ default: m.TasksView })));
 const PullRequestsView = lazy(() => import('./components/PullRequestsView').then((m) => ({ default: m.PullRequestsView })));
 const SkillMarketSettingsContent = lazy(() => import('./components/settings/SkillMarketSettings').then((m) => ({ default: m.SkillMarketSettingsContent })));
@@ -395,11 +399,14 @@ export function App() {
   // lands here and is recorded on the active tab — as its current view and
   // as an entry in its back/forward history — so tab switching and
   // Back/Forward can replay it later. Settings is a modal surface, not a tab.
+  const activePageId = usePageStore((state) => state.activePageId);
   useEffect(() => {
     if (showSettings) return;
     let view: TabView;
     if (activeWorkspace === 'chat') {
       view = { kind: 'chat', sessionId: showNewSession ? null : activeSessionId };
+    } else if (activeWorkspace === 'pages') {
+      view = { kind: 'pages', pageId: activePageId };
     } else if (
       activeWorkspace === 'tasks' ||
       activeWorkspace === 'design' ||
@@ -412,7 +419,7 @@ export function App() {
       return;
     }
     useTabsStore.getState().setActiveTabView(view);
-  }, [activeWorkspace, activeSessionId, showNewSession, showSettings]);
+  }, [activeWorkspace, activeSessionId, activePageId, showNewSession, showSettings]);
 
   useEffect(() => {
     if (!electronAvailable) {
@@ -722,6 +729,8 @@ export function App() {
   );
   useEffect(subscribeDesignChanges, []);
   const designTitles = useDesignStore((s) => s.titles);
+  const pageList = usePageStore((state) => state.pages);
+  const pageTitles = useMemo(() => Object.fromEntries(pageList.map((page) => [page.id, page.title])), [pageList]);
   const simulatorViews = useIosSimulatorStore((s) => s.views);
   // New tab offers the simulator only in iOS app work.
   const simulatorCwd = activeSession?.cwd || projectCwd || '';
@@ -747,6 +756,7 @@ export function App() {
       if (kind === 'images') return { id: tab, kind, label: tab === `images:${environmentContext.sessionId}` && sourceImageLabel || 'Images' };
       if (kind === 'goal') return { id: tab, kind, label: 'Edit goal' };
       if (kind === 'design') return { id: tab, kind, label: tab.startsWith('design:') ? designTitles[tab.slice(7)] || 'Design' : 'Designs' };
+      if (kind === 'page') return { id: tab, kind, label: pageTitles[tab.slice(5)] || 'Page' };
       if (kind === 'launcher') return { id: tab, kind, label: 'New tab' };
       if (kind === 'simulator') {
         const udid = iosSimulatorTabUdid(tab);
@@ -816,6 +826,7 @@ export function App() {
     activeSessionId,
     browserSessionStates,
     designTitles,
+    pageTitles,
     projectCwd,
     rightUtilityTabs,
     environmentContext.sessionId,
@@ -1202,6 +1213,10 @@ export function App() {
         <Suspense fallback={null}>
           <DesignSection codexModelConfig={codexModelConfig} />
         </Suspense>
+      ) : activeWorkspace === 'pages' ? (
+        <Suspense fallback={null}>
+          <PagesView />
+        </Suspense>
       ) : activeWorkspace === 'automations' ? (
         <MainSheet>
           <Suspense fallback={null}>
@@ -1386,6 +1401,11 @@ export function App() {
                 documentId={tab.startsWith('design:') ? tab.slice(7) : undefined}
                 hidden={activeUtilityPanel !== 'design' || activeRightUtilityTab !== tab}
               />
+            </LazyPanel>
+          ))}
+          {rightUtilityTabs.filter(tab => tab.startsWith('page:')).map(tab => (
+            <LazyPanel key={tab}>
+              <PagePanel pageId={tab.slice(5)} hidden={activeUtilityPanel !== 'page' || activeRightUtilityTab !== tab} />
             </LazyPanel>
           ))}
           {rightUtilityTabs.filter(tab => tab.startsWith('images:')).map(tab => (
@@ -1621,6 +1641,7 @@ function getUtilityTabIcon(target: ProjectUtilityPanelKind) {
   if (target === 'sources') return Paperclip;
   if (target === 'images') return ImageStudioIcon;
   if (target === 'design') return DesignIcon;
+  if (target === 'page') return PageIcon;
   if (target === 'goal') return Target;
   if (target === 'terminal') return SquareTerminal;
   if (target === 'simulator') return Smartphone;
