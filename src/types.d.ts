@@ -178,6 +178,8 @@ declare global {
     /** The person's own documents: they belong to no project. Changes arrive as `pages.changed` server events. */
     pages: {
       list: () => Promise<import('./shared/pages').PageInfo[]>;
+      /** How every page starts, for the cards that show pages at a glance. */
+      previews: () => Promise<import('./shared/pages').PagePreview[]>;
       read: (pageId: string) => Promise<import('./shared/pages').PageDocument | null>;
       create: (draft?: import('./shared/pages').PageDraft) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
       /** With `expectedRevision`, a page changed since comes back as `conflict` and is left as it is. */

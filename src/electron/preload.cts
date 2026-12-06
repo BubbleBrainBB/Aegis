@@ -268,6 +268,7 @@ contextBridge.exposeInMainWorld('electron', {
 
   pages: {
     list: () => ipcRenderer.invoke('pages-list'),
+    previews: () => ipcRenderer.invoke('pages-previews'),
     read: (pageId: string) => ipcRenderer.invoke('page-read', pageId),
     create: (draft?: unknown) => ipcRenderer.invoke('page-create', draft),
     update: (pageId: string, patch: unknown) => ipcRenderer.invoke('page-update', pageId, patch),

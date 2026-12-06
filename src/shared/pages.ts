@@ -105,8 +105,17 @@ export interface PageSearchHit extends PageInfo {
   snippet: string;
 }
 
+/** How a page starts, for a card that shows it at a glance. */
+export interface PagePreview {
+  id: string;
+  /** The first lines of the page's Markdown. */
+  opening: string;
+}
+
 export const PAGE_LIMITS = {
   title: 200,
+  /** Characters of a page's text its preview is made from. */
+  preview: 1200,
   /** Characters of Markdown in one page. */
   content: 1_000_000,
   /** Earlier states kept of one page. */

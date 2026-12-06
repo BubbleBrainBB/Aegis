@@ -7,7 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
 import { forgetPageFocus, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
 import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
-import { describePageEdited, pageAncestors, pageTreeRows } from '../../src/ui/utils/page-tree';
+import { describePageEdited, pageAncestors, pageTreeRows, recentPages } from '../../src/ui/utils/page-tree';
+import { isRemotePageImage, pagePreviewBlocks } from '../../src/ui/utils/page-preview';
 import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
 import { pageToolDisplay, setPageTitleSource } from '../../src/ui/utils/page-tool-display';
 import { getProjectFileMentionState, insertProjectFileMention } from '../../src/ui/utils/project-file-mentions';
@@ -329,10 +330,11 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     const c = make('C', '', b.id);
     const d = make('D');
     const rows = (collapsed: string[] = []) => pageTreeRows(store.list(), new Set(collapsed)).map((row) => `${row.depth}:${row.page.title}${row.hasChildren ? (row.collapsed ? '+' : '-') : ''}`);
-    assert.deepEqual(rows(), ['0:A-', '1:B-', '2:C', '0:D']);
-    assert.deepEqual(rows([a.id]), ['0:A+', '0:D'], 'everything under a folded page is hidden, at every depth');
-    assert.deepEqual(rows([b.id]), ['0:A-', '1:B+', '0:D']);
-    assert.deepEqual(rows([c.id, d.id]), ['0:A-', '1:B-', '2:C', '0:D'], 'a page without subpages has nothing to fold');
+    // D was made last, so it leads; A's group comes after it.
+    assert.deepEqual(rows(), ['0:D', '0:A-', '1:B-', '2:C']);
+    assert.deepEqual(rows([a.id]), ['0:D', '0:A+'], 'everything under a folded page is hidden, at every depth');
+    assert.deepEqual(rows([b.id]), ['0:D', '0:A-', '1:B+']);
+    assert.deepEqual(rows([c.id, d.id]), ['0:D', '0:A-', '1:B-', '2:C'], 'a page without subpages has nothing to fold');
     assert.deepEqual(pageAncestors(store.list(), c.id).map((page) => page.title), ['A', 'B']);
     assert.deepEqual(pageAncestors(store.list(), a.id), []);
     // A parent that is gone, and pages that only reach each other.
@@ -343,6 +345,111 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(odd.length, 7, 'every page shows once');
     assert.deepEqual(odd.filter((row) => ['Stray', 'LoopA', 'LoopB'].includes(row.page.title)).map((row) => row.depth), [0, 0, 0]);
     assert.deepEqual(pageAncestors([loopA, loopB], loopA.id).map((page) => page.title), ['LoopB']);
+  }],
+  ['the tree puts what was changed last first, and a group goes by its latest page', () => {
+    const { store, make } = setup();
+    const notes = make('Notes');
+    const tools = make('Tools', '', notes.id);
+    const review = make('Review', '', notes.id);
+    const weekly = make('Weekly');
+    const ideas = make('Ideas');
+    const titles = () => pageTreeRows(store.list()).map((row) => `${row.depth}:${row.page.title}`);
+    assert.deepEqual(titles(), ['0:Ideas', '0:Weekly', '0:Notes', '1:Review', '1:Tools']);
+    // A subpage changed now brings its page's whole group to the front, and leads within it.
+    assert.ok(store.update(tools.id, { content: 'page_read' }, null).ok);
+    assert.deepEqual(titles(), ['0:Notes', '1:Tools', '1:Review', '0:Ideas', '0:Weekly']);
+    assert.ok(store.update(weekly.id, { content: 'Week 49' }, null).ok);
+    assert.deepEqual(titles(), ['0:Weekly', '0:Notes', '1:Tools', '1:Review', '0:Ideas']);
+    // Pinning and moving are not changes of the page: the order stays.
+    assert.ok(store.update(ideas.id, { pinned: true }, null).ok);
+    assert.deepEqual(titles(), ['0:Weekly', '0:Notes', '1:Tools', '1:Review', '0:Ideas']);
+    // Folded, the group still ranks by what is inside it.
+    assert.ok(store.update(review.id, { content: 'Same diff' }, null).ok);
+    assert.deepEqual(pageTreeRows(store.list(), new Set([notes.id])).map((row) => row.page.title), ['Notes', 'Weekly', 'Ideas']);
+  }],
+  ['recent pages: the latest first, without the pinned, and no more than asked for', () => {
+    const { store, make } = setup();
+    const a = make('A');
+    const b = make('B', '', a.id);
+    const c = make('C');
+    const d = make('D');
+    const titles = (limit?: number) => recentPages(store.list(), limit).map((page) => page.title);
+    assert.deepEqual(titles(), ['D', 'C', 'B', 'A'], 'subpages are listed like any page');
+    assert.ok(store.update(a.id, { content: 'changed' }, null).ok);
+    assert.deepEqual(titles(), ['A', 'D', 'C', 'B']);
+    assert.ok(store.update(d.id, { pinned: true }, null).ok);
+    assert.deepEqual(titles(), ['A', 'C', 'B'], 'a pinned page is in its own list');
+    assert.deepEqual(titles(2), ['A', 'C']);
+    assert.deepEqual(recentPages([]), []);
+    assert.equal(b.parentId, a.id);
+    assert.equal(c.parentId, null);
+  }],
+  ['previews: how each page starts, cut after a whole line', () => {
+    const { store, make } = setup();
+    const short = make('Short', '# Plan\n\nShip it.');
+    const empty = make('Empty');
+    const line = 'A line of the page that is fifty characters long.\n';
+    const long = make('Long', line.repeat(60));
+    const one = make('One', 'x'.repeat(PAGE_LIMITS.preview + 500));
+    const previews = new Map(store.previews().map((preview) => [preview.id, preview.opening]));
+    assert.equal(previews.size, 4);
+    assert.equal(previews.get(short.id), '# Plan\n\nShip it.');
+    assert.equal(previews.get(empty.id), '');
+    const opening = previews.get(long.id)!;
+    assert.ok(opening.length <= PAGE_LIMITS.preview && opening.length > PAGE_LIMITS.preview - line.length);
+    assert.ok(opening.endsWith('long.'), 'the last line is whole');
+    assert.equal(previews.get(one.id)!.length, PAGE_LIMITS.preview, 'one endless line is cut where the limit is');
+  }],
+  ['previews: the lines a card draws from a page\'s Markdown', () => {
+    const blocks = pagePreviewBlocks(
+      [
+        '![](https://example.com/cover.png)',
+        '',
+        '# Block **protocol**',
+        'Each block keeps a `stable` id, see [the spec](aegis://pages/pg_000000000001).',
+        '',
+        '- [x] Pages entry',
+        '- [ ] Slash menu',
+        '1. First',
+        '> Quoted _words_',
+        '---',
+        '| Tool | What it does |',
+        '| --- | --- |',
+        '| page_read | Read by outline |',
+        '```ts',
+        'const a = 1;',
+        '```',
+      ].join('\n'),
+      20,
+    );
+    assert.deepEqual(blocks, [
+      { kind: 'image', src: 'https://example.com/cover.png' },
+      { kind: 'heading', text: 'Block protocol' },
+      { kind: 'text', text: 'Each block keeps a stable id, see the spec.' },
+      { kind: 'todo', text: 'Pages entry', done: true },
+      { kind: 'todo', text: 'Slash menu', done: false },
+      { kind: 'bullet', text: 'First' },
+      { kind: 'text', text: 'Quoted words' },
+      { kind: 'rule' },
+      { kind: 'row', cells: ['Tool', 'What it does'], head: true },
+      { kind: 'row', cells: ['page_read', 'Read by outline'], head: false },
+      { kind: 'code', text: 'const a = 1;' },
+    ]);
+    assert.deepEqual(pagePreviewBlocks(''), []);
+    assert.deepEqual(pagePreviewBlocks('\n\n#\n\n**\n'), [{ kind: 'text', text: '**' }], 'a heading with no words shows nothing');
+    assert.equal(pagePreviewBlocks('a\n'.repeat(40)).length, 9, 'a card has room for a few lines');
+    assert.deepEqual(pagePreviewBlocks('![[shot.png|300]]\n![cover](pg_0000000000aa.assets/cover.png "Cover")'), [
+      { kind: 'image', src: 'shot.png' },
+      { kind: 'image', src: 'pg_0000000000aa.assets/cover.png' },
+    ]);
+    assert.deepEqual(pagePreviewBlocks('在所有的艺术门类里，\n\n影视创作历来是最残酷的一种。'), [
+      { kind: 'text', text: '在所有的艺术门类里，' },
+      { kind: 'text', text: '影视创作历来是最残酷的一种。' },
+    ]);
+    assert.equal(isRemotePageImage('https://example.com/a.png'), true);
+    assert.equal(isRemotePageImage('data:image/png;base64,AAAA'), true);
+    assert.equal(isRemotePageImage('pg_0000000000aa.assets/a.png'), false);
+    assert.equal(isRemotePageImage('javascript:alert(1)'), false);
   }],
   ['words: when a page was edited', () => {
     const now = new Date(2026, 11, 5, 12, 0, 0).getTime();

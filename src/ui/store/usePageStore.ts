@@ -4,14 +4,19 @@ import type { PageInfo } from '../../shared/pages';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
 import { setPageTitleSource } from '../utils/page-tool-display';
 
+export type PagesAllView = 'list' | 'grid';
+
 type PageState = {
   /** Every page, without its text. */
   pages: PageInfo[];
   loaded: boolean;
-  /** The page open in the Pages view. */
+  /** The page open in the Pages view; null while it shows all pages. */
   activePageId: string | null;
-  /** Pages whose subpages are folded away in the tree. */
+  /** Pages whose subpages are folded away in the list of all pages. */
   collapsed: string[];
+  /** How all pages are shown: rows with their subpages under them, or cards. */
+  allView: PagesAllView;
+  setAllView: (view: PagesAllView) => void;
   /** The conversation that floats over each page in the Pages view, by page. */
   dockSessions: Record<string, string>;
   /** Whether that conversation shows, or is tucked away as a button. */
@@ -42,6 +47,8 @@ export const usePageStore = create<PageState>()(
       loaded: false,
       activePageId: null,
       collapsed: [],
+      allView: 'list',
+      setAllView: (allView) => set({ allView }),
       changed: null,
       dockSessions: {},
       dockOpen: true,
@@ -128,14 +135,15 @@ export const usePageStore = create<PageState>()(
       name: 'aegis-pages',
       storage: createJSONStorage(() => rendererStateStorage),
       version: 1,
-      partialize: ({ activePageId, collapsed, dockSessions, dockOpen }) => ({ activePageId, collapsed, dockSessions, dockOpen }),
+      partialize: ({ activePageId, collapsed, allView, dockSessions, dockOpen }) => ({ activePageId, collapsed, allView, dockSessions, dockOpen }),
       merge: (persisted, current) => {
-        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; dockSessions?: unknown; dockOpen?: unknown } | undefined;
+        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; allView?: unknown; dockSessions?: unknown; dockOpen?: unknown } | undefined;
         const docks = saved?.dockSessions && typeof saved.dockSessions === 'object' && !Array.isArray(saved.dockSessions) ? (saved.dockSessions as Record<string, unknown>) : {};
         return {
           ...current,
           activePageId: typeof saved?.activePageId === 'string' ? saved.activePageId : null,
           collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter((id): id is string => typeof id === 'string') : [],
+          allView: saved?.allView === 'grid' ? 'grid' : 'list',
           dockSessions: Object.fromEntries(Object.entries(docks).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
           dockOpen: saved?.dockOpen !== false,
         };

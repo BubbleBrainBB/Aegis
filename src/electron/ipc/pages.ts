@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import { ipcMainHandle } from '../util';
 import { ensurePageFile, getPageStore, removePageFiles } from '../libs/pages';
 import { setPageFocus } from '../libs/pages/focus';
-import type { PageComment, PageCommentDraft, PageDocument, PageDraft, PageEarlierState, PageHistoryEntry, PageInfo, PagePatch, PageResult, PageSearchHit } from '../../shared/pages';
+import type { PageComment, PageCommentDraft, PageDocument, PageDraft, PageEarlierState, PageHistoryEntry, PageInfo, PagePatch, PagePreview, PageResult, PageSearchHit } from '../../shared/pages';
 
 const BAD_REQUEST = { ok: false as const, error: 'Bad request.' };
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
@@ -12,6 +12,7 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 /** Pages for the windows. What the person writes is theirs: `editedBy` stays null. Changes are pushed as `pages.changed` server events. */
 export function setupPagesIPC(): void {
   ipcMainHandle('pages-list', (): PageInfo[] => getPageStore().list());
+  ipcMainHandle('pages-previews', (): PagePreview[] => getPageStore().previews());
   ipcMainHandle('page-read', (_event, pageId: string): PageDocument | null => (text(pageId) ? getPageStore().read(pageId) : null));
   ipcMainHandle('page-create', (_event, draft?: PageDraft): PageResult<{ page: PageDocument }> =>
     draft === undefined || record(draft) ? getPageStore().create(draft ?? {}, null) : BAD_REQUEST);
