@@ -64,12 +64,16 @@ const box=(e)=>{const r=e.getBoundingClientRect();return {top:Math.round(r.top),
 window.qa={
   cards:()=>[...document.querySelectorAll('[data-page-comment-card]')].map(e=>({id:e.dataset.pageCommentCard,...box(e),active:e.hasAttribute('data-active'),placed:e.hasAttribute('data-placed'),said:e.querySelectorAll('[data-page-comment-message]').length,reply:!!e.querySelector('[data-page-comment-reply]'),between:e.querySelector('[data-page-comment-between]')?.textContent ?? null,working:e.querySelector('[data-page-comment-working]')?.dataset.pageCommentWorking ?? null})),
   card:(id)=>window.qa.cards().find(c=>c.id===id) ?? null,
-  mark:(id)=>{const e=document.querySelector('[data-page-comment="'+id+'"]');return e?{...box(e),active:e.classList.contains('is-active')}:null},
+  // A passage that wraps is several boxes: where it starts is its first, where it ends its last.
+  mark:(id)=>{const e=document.querySelector('[data-page-comment="'+id+'"]');if(!e)return null;const rs=[...e.getClientRects()];const f=rs[0],l=rs[rs.length-1];return {top:Math.round(f.top),bottom:Math.round(l.bottom),left:Math.round(f.left),right:Math.round(f.right),x:Math.round(f.left+f.width/2),y:Math.round(f.top+f.height/2),lines:rs.length,active:e.classList.contains('is-active')}},
   column:()=>box(document.querySelector('.aegis-md-codemirror-root')),
   in:(id,selector)=>{const e=document.querySelector('[data-page-comment-card="'+id+'"] '+selector);return e?{...box(e),opacity:getComputedStyle(e.closest('[data-page-comment-actions]')||e).opacity}:null},
   focused:()=>document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName,
   insert:(text)=>{window.view.dispatch({changes:{from:0,insert:text}})},
   mode:()=>document.querySelector('[data-page-comment-cards]')?.dataset.pageCommentCards ?? null,
+  // Brings what is about to be clicked into the window: on a small screen the page is taller than it.
+  // Only up or down: what scrolls the text is moved so the target is in the middle of the window.
+  reveal:(selector)=>{const e=document.querySelector(selector);const main=document.querySelector('.aegis-md-main');if(!e||!main)return false;const r=e.getBoundingClientRect();main.scrollTop+=r.top+r.height/2-innerHeight/2;return true},
 };
 function Harness(){
   const host=useRef(null);const viewRef=useRef(null);const listeners=useRef(new Set());
@@ -114,7 +118,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 app.whenReady().then(async()=>{
  ipcMain.on('get-ui-resume-state-sync',e=>{e.returnValue=null});ipcMain.on('renderer-state:get-all-sync',e=>{e.returnValue={}});
  ipcMain.on('save-ui-resume-state-sync',e=>{e.returnValue=true});ipcMain.on('renderer-state:set',()=>{});
- const win=new BrowserWindow({width:1240,height:760,show:true,webPreferences:{backgroundThrottling:false}});
+ const win=new BrowserWindow({width:Number(process.env.QA_W||1240),height:Number(process.env.QA_H||760),show:true,webPreferences:{backgroundThrottling:false}});
  // The pointer of whoever runs the test must not reach the window; the events sent below still land.
  win.setIgnoreMouseEvents(true);
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
@@ -126,6 +130,9 @@ app.whenReady().then(async()=>{
  const focusWindow=async()=>{if(process.platform==='darwin')app.focus({steal:true});win.focus();win.webContents.focus();await waitFor('document.hasFocus()','window focus')};
  const mouse=(type,x,y,extra={})=>win.webContents.sendInputEvent({type,x:Math.round(x),y:Math.round(y),...extra});
  const move=async(x,y)=>{mouse('mouseMove',x,y-2);await delay(40);mouse('mouseMove',x,y);await delay(80)};
+ const reveal=async selector=>{assert.ok(await js('qa.reveal('+JSON.stringify(selector)+')'),'nothing to reveal: '+selector);await delay(200)};
+ // A click on the text, away from the cards: low in the window, in the text column.
+ const away=async()=>{const h=await js('innerHeight');const c=await js('qa.column()');await click(c.left+60,h-24)};
  const click=async(x,y)=>{await move(x,y);mouse('mouseDown',x,y,{button:'left',clickCount:1});await delay(30);mouse('mouseUp',x,y,{button:'left',clickCount:1});await delay(150)};
  const key=async code=>{win.webContents.sendInputEvent({type:'keyDown',keyCode:code});await delay(20);win.webContents.sendInputEvent({type:'keyUp',keyCode:code});await delay(150)};
  const cards=()=>js('qa.cards()');
@@ -164,9 +171,12 @@ app.whenReady().then(async()=>{
   await screenshot('1-margin');
 
   // A click on a card opens it: at its passage, with all that was said and a field to reply in.
-  await click(all[2].x,all[2].y);
+  await reveal('[data-page-comment-card=cm_c]');
+  const thirdMark=await mark('cm_c');
+  const third=await card('cm_c');
+  await click(third.x,third.y);
   // The cards are put in their places a frame after what is shown changed.
-  all=await eventually(cards,list=>{const c=list.find(c=>c.id==='cm_c');return c?.active&&c.reply&&near(c.top,markC.top-8)},'the third card open, at its passage ('+JSON.stringify(markC)+')');
+  all=await eventually(cards,list=>{const c=list.find(c=>c.id==='cm_c');return c?.active&&c.reply&&near(c.top,thirdMark.top-8)},'the third card open, at its passage ('+JSON.stringify(thirdMark)+')');
   const openC=all.find(c=>c.id==='cm_c');
   assert.ok(clear(all)&&all.find(c=>c.id==='cm_b').bottom<=openC.top-8,'the one above moved up: '+JSON.stringify(all));
   assert.equal((await mark('cm_c')).active,true,'its passage stands out');
@@ -174,12 +184,15 @@ app.whenReady().then(async()=>{
   await screenshot('2-open');
 
   // A click on a passage opens its thread; the other one goes back to rest.
-  await click(markB.left+12,markB.y);
-  all=await eventually(cards,list=>{const c=list.find(c=>c.id==='cm_b');return c?.active&&near(c.top,markB.top-8)&&clear(list)},'the second card open, at its passage');
+  await reveal('[data-page-comment="cm_b"]');
+  const secondMark=await mark('cm_b');
+  await click(secondMark.left+12,secondMark.y);
+  all=await eventually(cards,list=>{const c=list.find(c=>c.id==='cm_b');return c?.active&&near(c.top,secondMark.top-8)&&clear(list)},'the second card open, at its passage');
   assert.deepEqual([all.find(c=>c.id==='cm_b').said,all.find(c=>c.id==='cm_b').between,all.find(c=>c.id==='cm_c').active],[4,null,false]);
   assert.ok(clear(all),'still clear of each other: '+JSON.stringify(all));
 
   // A reply: typed in the open card, sent with Enter.
+  await reveal('[data-page-comment-card=cm_b] [data-page-comment-reply] textarea');
   let field=await js('qa.in("cm_b","[data-page-comment-reply] textarea")');
   await click(field.x,field.y);
   await win.webContents.insertText('Thanks.');
@@ -189,10 +202,11 @@ app.whenReady().then(async()=>{
   await eventually(()=>card('cm_b'),c=>c.said===5,'the reply in the thread');
 
   // A click on the text puts the open card down.
-  await click(column.left+60,700);
+  await away();
   await eventually(cards,list=>list.every(c=>!c.active&&!c.reply),'all at rest');
 
   // The buttons at a card's corner show while the pointer is on it; Resolve works on a card at rest.
+  await reveal('[data-page-comment-card=cm_a]');
   const a=await card('cm_a');
   assert.equal((await js('qa.in("cm_a","[data-page-comment-resolve]")')).opacity,'0');
   await move(a.x,a.y);
@@ -202,6 +216,7 @@ app.whenReady().then(async()=>{
   await eventually(cards,list=>list.length===2,'the resolved thread gone');
   assert.deepEqual((await calls()).at(-1),['resolve','cm_a']);
   // More: the thread goes to the agent, or is deleted.
+  await reveal('[data-page-comment-card=cm_b]');
   const b=await card('cm_b');
   await move(b.x,b.y);
   const more=await js('qa.in("cm_b","[data-page-comment-more]")');
@@ -217,6 +232,7 @@ app.whenReady().then(async()=>{
   // A comment being written: a card where its passage is, with the caret in it.
   await js('qa.set.draft("thirty days")');
   await waitFor('!!qa.mark("draft")','the passage marked');
+  await reveal('[data-page-comment="draft"]');
   const markDraft=await mark('draft');
   const draft=await eventually(()=>card('draft'),c=>c&&c.placed&&near(c.top,markDraft.top-8),'the new comment card beside its passage ('+JSON.stringify(markDraft)+')');
   assert.ok(draft.active&&markDraft.active,'it is the open one, and its passage stands out: '+JSON.stringify({draft,markDraft}));
@@ -253,7 +269,7 @@ app.whenReady().then(async()=>{
   await click(field.x,field.y);
   await win.webContents.insertText('Is thirty right?');
   await delay(100);
-  await click(column.left+60,700);
+  await away();
   assert.ok(await card('draft'),'a comment with text stays');
   await click(field.x,field.y);
   await key('Enter');
@@ -267,7 +283,7 @@ app.whenReady().then(async()=>{
   await eventually(()=>card('draft'),c=>c===null,'ended with Escape');
   await js('qa.set.draft("thirty days")');
   await eventually(()=>card('draft'),c=>c&&c.placed,'another one');
-  await click(column.left+60,700);
+  await away();
   await eventually(()=>card('draft'),c=>c===null,'ended with a click elsewhere');
   assert.equal((await calls()).filter(c=>c[0]==='cancel').length,2);
 
@@ -280,14 +296,15 @@ app.whenReady().then(async()=>{
   await js('qa.set.mode("popover")');
   await eventually(cards,list=>list.length===0,'no cards at rest');
   const narrow=await js('qa.column()');
+  await reveal('[data-page-comment="cm_c"]');
   const target=await mark('cm_c');
   await click(target.left+12,target.y);
   const over=await eventually(()=>card('cm_c'),c=>c&&c.placed&&c.active&&c.reply&&near(c.top,target.bottom+6,4),'the thread under its passage ('+JSON.stringify(target)+')');
   assert.equal(await js('qa.mode()'),'popover');
-  assert.ok(over.left>=12&&over.right<=1240-12&&over.left<narrow.right,'over the text, inside the window: '+JSON.stringify({over,narrow}));
+  assert.ok(over.left>=12&&over.right<=(await js('innerWidth'))-12&&over.left<narrow.right,'over the text, inside the window: '+JSON.stringify({over,narrow}));
   await screenshot('5-over-the-text');
   await key('Escape');
-  await click(narrow.left+60,720);
+  await away();
   await eventually(cards,list=>list.length===0,'put away again');
 
   assert.deepEqual(errors.filter(e=>!/No handler registered/.test(e)),[]);
