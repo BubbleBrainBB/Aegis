@@ -13,31 +13,35 @@
   padding-bottom: 180px;
 }
 
-/* The page's name, in the title row: text until it is clicked into. */
-.aegis-page-title {
-  box-sizing: content-box;
-  min-width: 64px;
+/* The page's name in the title row while it is renamed: the pill as a field. */
+.aegis-page-rename {
+  display: inline-flex;
+  height: 28px;
+  min-width: 0;
   max-width: min(46vw, 520px);
-  height: 26px;
-  margin-left: -6px;
+  margin-left: -4px;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  padding: 0 9px;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.aegis-page-rename > input {
+  min-width: 140px;
+  max-width: 100%;
   border: 0;
-  border-radius: 6px;
-  padding: 0 6px;
+  padding: 0;
   background: transparent;
   outline: none;
   field-sizing: content;
   color: var(--text-primary);
   font: inherit;
   font-weight: 500;
-  text-overflow: ellipsis;
 }
 
-.aegis-page-title:hover,
-.aegis-page-title:focus {
-  background: var(--sidebar-item-hover);
-}
-
-.aegis-page-title::placeholder {
+.aegis-page-rename > input::placeholder {
   color: var(--text-muted);
 }
 

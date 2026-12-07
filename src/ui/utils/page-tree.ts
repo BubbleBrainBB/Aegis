@@ -61,6 +61,22 @@ export function pageTreeRows(pages: readonly PageInfo[], collapsed: ReadonlySet<
   return rows;
 }
 
+/**
+ * The pages a page belongs with: the top page it sits under and everything
+ * under that one, as rows in the order all pages are listed in. A page with
+ * nothing above or under it is its own family.
+ */
+export function pageFamilyRows(pages: readonly PageInfo[], pageId: string): PageTreeRow[] {
+  const rows = pageTreeRows(pages);
+  const at = rows.findIndex((row) => row.page.id === pageId);
+  if (at < 0) return [];
+  let start = at;
+  while (start > 0 && rows[start].depth > 0) start -= 1;
+  let end = start + 1;
+  while (end < rows.length && rows[end].depth > 0) end += 1;
+  return rows.slice(start, end);
+}
+
 /** How many pages the sidebar's Recent list holds. */
 export const RECENT_PAGES = 10;
 

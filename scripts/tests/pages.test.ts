@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
 import { forgetPageFocus, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
 import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
-import { describePageEdited, pageAncestors, pageTreeRows, recentPages } from '../../src/ui/utils/page-tree';
+import { describePageEdited, pageAncestors, pageFamilyRows, pageTreeRows, recentPages } from '../../src/ui/utils/page-tree';
 import { isRemotePageImage, pagePreviewBlocks } from '../../src/ui/utils/page-preview';
 import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
 import { pageToolDisplay, setPageTitleSource } from '../../src/ui/utils/page-tool-display';
@@ -383,6 +383,25 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.deepEqual(recentPages([]), []);
     assert.equal(b.parentId, a.id);
     assert.equal(c.parentId, null);
+  }],
+  ['the family of a page: the top page it sits under and all under that one', () => {
+    const { store, make } = setup();
+    const notes = make('Notes');
+    const tools = make('Tools', '', notes.id);
+    const deep = make('Deep', '', tools.id);
+    const review = make('Review', '', notes.id);
+    const alone = make('Alone');
+    const family = (id: string) => pageFamilyRows(store.list(), id).map((row) => `${row.depth}:${row.page.title}`);
+    const whole = ['0:Notes', '1:Review', '1:Tools', '2:Deep'];
+    assert.deepEqual(family(notes.id), whole);
+    assert.deepEqual(family(tools.id), whole, 'the same from anywhere inside it');
+    assert.deepEqual(family(deep.id), whole);
+    assert.deepEqual(family(review.id), whole);
+    assert.deepEqual(family(alone.id), ['0:Alone'], 'a page with nothing above or under it is its own');
+    assert.deepEqual(pageFamilyRows(store.list(), 'pg_00000000ffff'), []);
+    // Folding in the list of all pages does not hide anything here.
+    assert.deepEqual(pageTreeRows(store.list(), new Set([notes.id])).map((row) => row.page.title), ['Alone', 'Notes']);
+    assert.deepEqual(family(deep.id), whole);
   }],
   ['previews: how each page starts, cut after a whole line', () => {
     const { store, make } = setup();

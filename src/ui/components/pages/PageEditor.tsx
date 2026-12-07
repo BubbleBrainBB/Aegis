@@ -40,6 +40,7 @@ import { PageComments } from './PageComments';
 import { pageCommentRange, pageComments, setPageComments } from './page-comments-extension';
 import { usePageEditorMenus, type PagePassage } from './page-editor-menus';
 import { pagePlaceholder } from './page-placeholder-extension';
+import { PageTitleControl } from './PageTitleControl';
 import { acceptAllPageReview, pageReview, pageReviewCount, pageReviewOf, rejectAllPageReview, setPageReview } from './page-review-extension';
 import './pages.css';
 
@@ -86,7 +87,7 @@ export function PageEditor({
 }: {
   page: PageInfo;
   pages: PageInfo[];
-  /** Where the page's name goes, as a field to rename it in. */
+  /** Where the page's name goes: a pill with the page's menu, and the field to rename it in. */
   titleHost?: HTMLElement | null;
   toolbarHost?: HTMLElement | null;
   /** Hands the page, a passage of it or a comment on it to an agent; by default a new task with the page beside it. */
@@ -102,6 +103,8 @@ export function PageEditor({
   const [files, setFiles] = useState<{ cwd: string; filePath: string } | null>(null);
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
+  /** The name in the title row is a field to type in. */
+  const [renaming, setRenaming] = useState(false);
   /** Counts up whenever the stored page, and with it its review, was taken over. */
   const [adopted, setAdopted] = useState(0);
   const [changes, setChanges] = useState(0);
@@ -125,8 +128,6 @@ export function PageEditor({
   const timerRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const focusTitleRef = useRef(false);
 
   /** The review as it stands: the editor's while it is there, else the stored one. */
   const reviewBase = useCallback((): string | null => {
@@ -219,8 +220,8 @@ export function PageEditor({
         }
         adopt(doc);
         setFiles(kept);
-        // A page just made starts with its title.
-        focusTitleRef.current = doc.title === UNTITLED_PAGE && !doc.content;
+        // A page just made starts with its name: the field takes the caret once it is on screen.
+        setRenaming(doc.title === UNTITLED_PAGE && !doc.content);
         setLoaded(true);
       })
       .catch(() => {});
@@ -235,15 +236,6 @@ export function PageEditor({
       aliveRef.current = false;
     };
   }, [adopt, pageId, save]);
-
-  // Once the title is on screen: a frame after asking for it may still be too
-  // early, as the render that shows it is not tied to the next frame.
-  useEffect(() => {
-    if (!loaded || !focusTitleRef.current || !titleInputRef.current) return;
-    focusTitleRef.current = false;
-    titleInputRef.current?.focus();
-    // Depends on the host too: the field is drawn into it, a render after the page is loaded.
-  }, [loaded, titleHost]);
 
   useEffect(() => {
     if (!changed || changed.pageId !== pageId || !storedRef.current) return;
@@ -423,21 +415,16 @@ export function PageEditor({
   if (!loaded) return null;
 
   const titleField = (
-    <input
-      ref={titleInputRef}
-      value={title}
-      placeholder={UNTITLED_PAGE}
-      aria-label="Page title"
-      spellCheck={false}
-      data-page-title
-      className="aegis-page-title no-drag"
-      onChange={(event) => handleTitle(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === 'Enter' || event.key === 'ArrowDown') {
-          event.preventDefault();
-          focusText();
-        }
+    <PageTitleControl
+      page={page}
+      pages={pages}
+      title={title}
+      renaming={renaming}
+      onRenaming={setRenaming}
+      onTitle={handleTitle}
+      onEnter={() => {
+        setRenaming(false);
+        focusText();
       }}
     />
   );
