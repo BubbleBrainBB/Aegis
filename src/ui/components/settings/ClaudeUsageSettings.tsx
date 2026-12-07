@@ -33,6 +33,7 @@ import type {
   DeepseekBalanceReport,
   DevinPlanUsageReport,
   GrokPlanUsageReport,
+  MinimaxPlanUsageReport,
   QoderPlanUsageReport,
   UsageSettingsProvider,
 } from '../../types';
@@ -284,6 +285,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
     usePlanUsage('deepseek', activeProvider === 'deepseek');
   const { report: antigravityPlanUsage, loading: antigravityPlanUsageLoading, error: antigravityPlanUsageError } =
     usePlanUsage('antigravity', activeProvider === 'antigravity');
+  const { report: minimaxPlanUsage, loading: minimaxPlanUsageLoading, error: minimaxPlanUsageError } =
+    usePlanUsage('minimax', activeProvider === 'minimax');
 
   const activeProviderCard = useMemo<UsageProviderCard>(() => {
     const report = usage.report?.usage ?? null;
@@ -312,7 +315,7 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
   // context ratio). Hide the token report entirely instead of showing a
   // misleading empty state — the plan-limits panel moves up in its place.
   // The agent's plan limits as one strip of chips (Claude, Codex, Grok, Qoder,
-  // Antigravity), or its API account balance (DeepSeek Harness).
+  // Antigravity, MiniMax Code), or its API account balance (DeepSeek Harness).
   const planLimits =
     activeProvider === 'claude' ? claudePlanLimits(claudePlanUsage, claudePlanUsageLoading, claudePlanUsageError)
       : activeProvider === 'codex' ? codexPlanLimits(codexRateLimits, codexRateLimitsLoading, codexRateLimitsError)
@@ -321,7 +324,8 @@ function AgentUsagePage({ activeProvider, rangeDays, setRangeDays, picker, relab
           : activeProvider === 'qoder' ? qoderPlanLimits(qoderPlanUsage, qoderPlanUsageLoading, qoderPlanUsageError)
             : activeProvider === 'deepseek' ? deepseekBalanceLimits(deepseekBalance, deepseekBalanceLoading, deepseekBalanceError)
               : activeProvider === 'antigravity' ? antigravityPlanLimits(antigravityPlanUsage, antigravityPlanUsageLoading, antigravityPlanUsageError)
-                : null;
+                : activeProvider === 'minimax' ? minimaxPlanLimits(minimaxPlanUsage, minimaxPlanUsageLoading, minimaxPlanUsageError)
+                  : null;
   const tokenReportHidden = Boolean(
     activeReport && activeReport.totals.totalTokens <= 0 && activeReport.totals.sessionCount > 0 && !hasBilledUsage(activeReport)
   );
@@ -1217,6 +1221,28 @@ function qoderPlanLimits(report: QoderPlanUsageReport | null, loading: boolean, 
   if (r.addOnQuota) chips.push({ key: 'add-on', label: 'Add-on pack', value: formatQoderQuotaValue(r.addOnQuota), detail: formatQoderQuotaSubtitle(r.addOnQuota) });
   if (r.orgResourcePackage) chips.push({ key: 'org', label: 'Org package', value: formatQoderQuotaValue(r.orgResourcePackage), detail: formatQoderQuotaSubtitle(r.orgResourcePackage) });
   return { title, plan: null, chips, loading, error, empty: chips.length ? null : 'No Qoder plan usage data available.' };
+}
+
+const MINIMAX_PLAN_NOTES: Record<Exclude<MinimaxPlanUsageReport['status'], 'ok'>, string> = {
+  'not-signed-in': 'Sign in to MiniMax Code to see Token Plan limits.',
+  'sign-in-expired': 'MiniMax Code sign-in expired. Open MiniMax Code to sign in again.',
+  'not-subscribed': 'This account has no Token Plan.',
+};
+
+/** MiniMax Code's Token Plan: its 5-hour and weekly windows. */
+function minimaxPlanLimits(report: MinimaxPlanUsageReport | null, loading: boolean, error: string | null): PlanLimits {
+  const title = 'MiniMax Code plan limits';
+  const base = planLimitsBase(title, loading, error, Boolean(report), 'MiniMax Token Plan usage');
+  if (base) return { ...base, plan: null, chips: [] };
+  const r = report!;
+  if (r.status !== 'ok') return { title, plan: null, chips: [], loading, error, empty: MINIMAX_PLAN_NOTES[r.status] };
+  const chips: PlanLimitChip[] = [];
+  for (const [key, label, entry, minutes] of [['five-hour', '5-hour', r.fiveHour, 300], ['weekly', 'Weekly', r.weekly, 10_080]] as const) {
+    if (!entry) continue;
+    if (entry.unlimited) chips.push({ key, label, value: 'Unlimited', detail: `No ${label.toLowerCase()} limit on this plan` });
+    else if (entry.remainingPercent !== null) chips.push({ key, label, window: devinPlanWindowToTile(entry.remainingPercent, entry.resetsAt, minutes) });
+  }
+  return { title, plan: 'Token Plan', chips, loading, error, empty: chips.length ? null : 'No MiniMax Token Plan usage data available.' };
 }
 
 const DEEPSEEK_BALANCE_NOTES: Record<Exclude<DeepseekBalanceReport['status'], 'ok'>, string> = {

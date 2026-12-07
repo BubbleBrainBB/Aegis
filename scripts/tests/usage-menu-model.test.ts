@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
-  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, minimaxPlan, qoderPlan, reportTokens, usageTone,
 } from '../../src/ui/utils/usage-menu-model';
-import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
+import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, MinimaxPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
 
 // Claude: 5-hour and weekly windows, tier from the subscription; API accounts have no plan.
 const claude = {
@@ -36,6 +36,27 @@ assert.deepEqual(devinPlan(devin), {
 });
 assert.equal(devinPlan(null), null);
 assert.equal(devinPlan({ ...devin, daily: { remainingPercent: null, resetsAt: null }, weekly: { remainingPercent: null, resetsAt: null } }), null);
+
+// MiniMax Code: the Token Plan's 5-hour and weekly windows; unlimited windows and no plan are not limits.
+const minimax: MinimaxPlanUsageReport = {
+  source: 'minimax-token-plan', fetchedAt: 1, status: 'ok', region: 'cn',
+  fiveHour: { remainingPercent: 62, resetsAt: 1_800_000_000_000, unlimited: false },
+  weekly: { remainingPercent: 9, resetsAt: null, unlimited: false },
+};
+assert.deepEqual(minimaxPlan(minimax), {
+  tier: 'Token Plan',
+  windows: [
+    { label: '5-hour', remaining: 62, resetsAt: 1_800_000_000_000 },
+    { label: 'Weekly', remaining: 9, resetsAt: null },
+  ],
+});
+assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true } })?.windows.map((w) => w.label), ['Weekly']);
+assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: null })?.windows.map((w) => w.label), ['Weekly'], 'a plan without a 5-hour window');
+assert.equal(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true }, weekly: { remainingPercent: null, resetsAt: null, unlimited: true } }), null);
+for (const status of ['not-signed-in', 'sign-in-expired', 'not-subscribed'] as const) {
+  assert.equal(minimaxPlan({ ...minimax, status, fiveHour: null, weekly: null }), null, status);
+}
+assert.equal(minimaxPlan(null), null);
 
 // Codex: the main bucket's windows, labelled by their real duration.
 const codex = { fetchedAt: 1, rateLimits: null, rateLimitsByLimitId: { codex: {

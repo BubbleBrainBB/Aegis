@@ -228,6 +228,7 @@ import { findMachineQoderCli } from './libs/provider/qoder-sdk-loader';
 import { getCodexRuntimeStatus } from './libs/codex-runtime-status';
 import { getClaudePlanUsage } from './libs/claude-plan-usage';
 import { getDevinPlanUsage } from './libs/devin-plan-usage';
+import { getMinimaxPlanUsage } from './libs/minimax-plan-usage';
 import { getGrokPlanUsage } from './libs/grok-plan-usage';
 import { getAntigravityPlanUsage, invalidateAntigravityPlanUsageCache } from './libs/antigravity-plan-usage';
 import { getDeepseekBalance } from './libs/deepseek-balance';
@@ -7357,6 +7358,11 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
 
   ipcMainHandle('get-grok-plan-usage', async () => {
     return getGrokPlanUsage();
+  });
+
+  // Read with mcode's own sign-in; the token stays in the main process.
+  ipcMainHandle('get-minimax-plan-usage', async () => {
+    return getMinimaxPlanUsage();
   });
 
   ipcMainHandle('get-antigravity-plan-usage', async () => {

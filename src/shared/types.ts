@@ -2795,6 +2795,35 @@ export interface QoderPlanUsageReport {
 }
 
 /**
+ * MiniMax Code's Token Plan, as its own sign-in reports it. `not-signed-in`
+ * and `sign-in-expired` are about the mcode login; `not-subscribed` is an
+ * account without a Token Plan (API key users, or credits only).
+ */
+export type MinimaxPlanUsageStatus = 'ok' | 'not-signed-in' | 'sign-in-expired' | 'not-subscribed';
+
+/** One Token Plan quota window (the 5-hour or the weekly one). */
+export interface MinimaxPlanUsageWindow {
+  /** Percentage of the window remaining, 0-100; null when unlimited or not reported. */
+  remainingPercent: number | null;
+  /** Epoch ms when the window resets, or null. */
+  resetsAt: number | null;
+  /** The plan sets no limit on this window. */
+  unlimited: boolean;
+}
+
+/** MiniMax Token Plan quota (mcode's /status and /usage data). Never carries the sign-in token. */
+export interface MinimaxPlanUsageReport {
+  source: 'minimax-token-plan';
+  fetchedAt: number;
+  status: MinimaxPlanUsageStatus;
+  /** The mcode sign-in region: mainland China (`cn`) or international (`en`). */
+  region: 'cn' | 'en';
+  /** Null when the plan has no such window (or the status is not `ok`). */
+  fiveHour: MinimaxPlanUsageWindow | null;
+  weekly: MinimaxPlanUsageWindow | null;
+}
+
+/**
  * Outcome of a DeepSeek balance query. `unsupported` is a third-party endpoint
  * without the balance API; `unavailable` is a failed query to the official one.
  */

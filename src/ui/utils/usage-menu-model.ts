@@ -1,7 +1,7 @@
 import type {
   AntigravityPlanUsageReport, AntigravityQuotaBucket, ClaudePlanUsageReport, ClaudePlanUsageWindow,
   ClaudeUsageReport, CodexRateLimitReport, CodexRateLimitWindow, DeepseekBalanceReport,
-  DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport,
+  DevinPlanUsageReport, GrokPlanUsageReport, MinimaxPlanUsageReport, QoderPlanUsageReport,
 } from '../types';
 
 /** One plan limit window: how much is left and when it resets. */
@@ -94,6 +94,20 @@ export function devinPlan(report: DevinPlanUsageReport | null): UsagePlan | null
       resetsAt: timestampMs(report.weekly.resetsAt),
     },
   ]);
+}
+
+/**
+ * MiniMax Code's Token Plan: its 5-hour and weekly windows. A window the plan
+ * leaves unlimited is not a limit to watch, so the compact menu skips it (the
+ * Usage page names it); no Token Plan, or no sign-in, is no plan.
+ */
+export function minimaxPlan(report: MinimaxPlanUsageReport | null): UsagePlan | null {
+  if (report?.status !== 'ok') return null;
+  const window = (label: string, entry: MinimaxPlanUsageReport['fiveHour']): UsageWindow | null =>
+    entry && !entry.unlimited && typeof entry.remainingPercent === 'number'
+      ? { label, remaining: clampPercent(entry.remainingPercent), resetsAt: timestampMs(entry.resetsAt) }
+      : null;
+  return plan('Token Plan', [window('5-hour', report.fiveHour), window('Weekly', report.weekly)]);
 }
 
 function windowLabel(minutes: number | null, fallback: string): string {
