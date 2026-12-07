@@ -1888,7 +1888,16 @@ function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: 
       decorations.push(Decoration.replace({ block: true, widget: new TablePreviewWidget(rows, alignments, first.from) }).range(first.from, last.to));
       return false;
     }
-    if (name === 'HorizontalRule') { line(node.from, 'bubble-md-horizontal-rule'); hide(node.from, node.to); return false; }
+    if (name === 'HorizontalRule') {
+      // Like a heading's `#`: while the caret is on it, the line shows what was typed; elsewhere, the rule.
+      const active = focused && state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from);
+      if (active) mark(node.from, node.to, 'bubble-md-horizontal-rule-source');
+      else {
+        line(node.from, 'bubble-md-horizontal-rule');
+        hide(node.from, node.to);
+      }
+      return false;
+    }
     if (name === 'Blockquote' && parent?.name !== 'Blockquote') {
       const first = state.doc.lineAt(node.from), last = state.doc.lineAt(node.to);
       const callout = parseCalloutHeader(first.text);

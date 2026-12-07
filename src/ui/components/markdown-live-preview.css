@@ -42,7 +42,10 @@
 .bubble-md-table-row.is-header, .bubble-md-table-row.is-header span { text-decoration: none; }
 .bubble-md-live .bubble-md-table-separator { font-size: 0; line-height: 0; padding: 0; }
 .bubble-md-table-row .cm-widgetBuffer { display: none; }
-.bubble-md-live .bubble-md-horizontal-rule { background: linear-gradient(var(--border),var(--border)) center / 100% 1px no-repeat; }
+/* The rule draws itself on its line, the line the caret is on included (the editor clears that line's background). */
+.bubble-md-live .bubble-md-horizontal-rule,
+.bubble-md-live .aegis-md-codemirror-root .cm-activeLine.bubble-md-horizontal-rule { background: linear-gradient(var(--border),var(--border)) center / 100% 1px no-repeat; }
+.bubble-md-live .bubble-md-horizontal-rule-source { color: var(--text-muted); }
 .bubble-md-rendered { cursor: text; }
 .bubble-md-math { overflow-x: auto; }
 .bubble-md-live.is-source-mode .aegis-md-codemirror-root { padding: 12px 8px 64px; }
