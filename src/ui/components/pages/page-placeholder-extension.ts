@@ -1,3 +1,4 @@
+import { syntaxTree } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 
@@ -12,7 +13,12 @@ export function pagePlaceholder(text: string): Extension {
     const { state } = view;
     const selection = state.selection.main;
     const line = state.doc.lineAt(selection.head);
-    const here = selection.empty && line.length === 0 && (view.hasFocus || state.doc.length === 0);
+    // An empty line of code is code: nothing is suggested there.
+    let inCode = false;
+    for (let node: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null = syntaxTree(state).resolveInner(line.from, 1); node && !inCode; node = node.parent) {
+      inCode = node.name === 'FencedCode' || node.name === 'CodeBlock';
+    }
+    const here = selection.empty && line.length === 0 && !inCode && (view.hasFocus || state.doc.length === 0);
     return here ? Decoration.set([mark.range(line.from)]) : Decoration.none;
   };
   return ViewPlugin.fromClass(

@@ -37,6 +37,7 @@
   "verify:markdown-mermaid": 2,
   "verify:markdown-mermaid-ui": 8,
   "verify:markdown-link-chips": 10,
+  "verify:markdown-code-block": 15,
   "verify:page-editor-menus": 10,
   "verify:markdown-frontmatter": 8,
   "verify:markdown-live-preview": 35,
