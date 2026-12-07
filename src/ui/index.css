@@ -368,6 +368,9 @@
 .composer-md[data-md-hide]:not([data-md-active]) {
   font-size: 0;
 }
+/* A quote's marker, off its line: a bar beside the quoted words. It is placed
+   by its middle. Its own text is of no size, which leaves it no baseline to
+   sit on: aligned by that, the whole bar hung under the line. */
 .composer-md--quote.composer-md--marker[data-md-hide]:not([data-md-active]) {
   display: inline-block;
   width: 3px;
@@ -376,7 +379,7 @@
   border-radius: 2px;
   background: var(--border);
   font-size: 0;
-  vertical-align: -3px;
+  vertical-align: middle;
 }
 
 .composer-inline-chip {
