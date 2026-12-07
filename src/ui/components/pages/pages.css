@@ -375,3 +375,91 @@
   background: var(--bg-tertiary);
   object-fit: cover;
 }
+
+/* Moving blocks: a handle left of the block the pointer is over, a copy of the
+   block that follows the pointer while it is dragged, and a line where it
+   would land. All of it stands beside the text. */
+.aegis-page-block-handle {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  width: 20px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0.7;
+  transition:
+    background-color 120ms,
+    opacity 120ms;
+}
+
+.aegis-page-block-handle[hidden],
+.aegis-page-block-target[hidden] {
+  display: none;
+}
+
+.aegis-page-block-handle:hover {
+  background: var(--sidebar-item-hover);
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.aegis-page-block-target {
+  position: absolute;
+  /* Over the copy that is dragged, so where it lands is never hidden by it. */
+  z-index: 61;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.aegis-page-block-target::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: -5px;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg-primary);
+}
+
+.aegis-page-block-ghost {
+  position: fixed;
+  z-index: 60;
+  max-height: 260px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--bg-primary);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text-primary) 12%, transparent);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* The copy is only the block: none of the height or padding the text column has. */
+.aegis-page-editor .aegis-page-block-ghost > .cm-content {
+  flex: none;
+  min-height: 0;
+  padding: 2px 0;
+}
+
+.aegis-page-editor .cm-line.aegis-page-block-lifted {
+  opacity: 0.35;
+}
+
+html.aegis-page-block-dragging,
+html.aegis-page-block-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}

@@ -39,6 +39,7 @@ import {
 import { PageComments } from './PageComments';
 import { pageCommentRange, pageComments, setPageComments } from './page-comments-extension';
 import { usePageEditorMenus, type PagePassage } from './page-editor-menus';
+import { pageBlockDrag } from './page-block-drag-extension';
 import { pagePlaceholder } from './page-placeholder-extension';
 import { PageTitleControl } from './PageTitleControl';
 import { acceptAllPageReview, pageReview, pageReviewCount, pageReviewOf, rejectAllPageReview, setPageReview } from './page-review-extension';
@@ -296,6 +297,7 @@ export function PageEditor({
         setCommentsOpen(true);
       }),
       pagePlaceholder("Write or type '/' for commands…"),
+      pageBlockDrag(),
       EditorView.updateListener.of((update) => {
         setChanges(pageReviewCount(update.state));
         const next = { undo: undoDepth(update.state) > 0, redo: redoDepth(update.state) > 0 };
