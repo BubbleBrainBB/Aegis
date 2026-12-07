@@ -20,6 +20,7 @@ import { normalizeCodexReasoningEffort } from '../../shared/codex-reasoning';
 import { normalizeDeepseekAgentPreset } from '../../shared/deepseek-agent-preset';
 import { DEEPSEEK_COST_ACCOUNTING, estimateDeepseekUsageCost } from './deepseek-pricing';
 import { promptWithReviewComments } from '../../shared/review-comments';
+import { minimaxModelName } from '../../shared/minimax-model';
 import type { SessionRow, StreamMessage, SessionStatus } from '../types';
 import type { ArtifactRow, DerivedSummaryRow } from '../types';
 import type {
@@ -4127,10 +4128,11 @@ function resolveUsageRowModel(
   for (const candidate of candidates) {
     const trimmed = candidate?.trim();
     if (trimmed && (OWN_MODEL_ID_PROVIDERS.has(provider) || !looksLikeClaudeModelAlias(trimmed))) {
-      // MiniMax Code records its select value, `m:<provider>:<model>:v:<variant>`;
-      // variants of one model share its row (and its price).
-      const mcodeModel = provider === 'minimax' ? /^m:[^:]+:([^:]+):[uv](?::|$)/.exec(trimmed)?.[1] : undefined;
-      return mcodeModel ? decodeURIComponent(mcodeModel) : trimmed;
+      // MiniMax Code records its select value (`m:<provider>:<model>:v:<variant>`,
+      // or `<provider>/<model>#<variant>` from mcode 0.8.3); variants of one
+      // model share its row (and its price), under either spelling.
+      const mcodeModel = provider === 'minimax' ? minimaxModelName(trimmed) : null;
+      return mcodeModel || trimmed;
     }
   }
 

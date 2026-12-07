@@ -523,8 +523,10 @@ export interface DevinThoughtLevels {
 }
 
 /**
- * Model catalog for MiniMax Code, read from an ACP session's `model` config
- * option. Ids are mcode's own select values (`m:<provider>:<model>:v:<variant>`).
+ * Model catalog for MiniMax Code, read from an ACP session (its `models`
+ * catalog from mcode 0.8.3, its `model` config option before). Ids are mcode's
+ * own: `<provider>/<model>[#<variant>]`, or `m:<provider>:<model>:v:<variant>`
+ * from an older mcode (see shared/minimax-model).
  */
 export type MinimaxModelConfig = DevinModelConfig;
 /**

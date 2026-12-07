@@ -65,7 +65,14 @@ const longM3 = { input_tokens: 100000, output_tokens: 1000, cache_read_input_tok
 near(estimateAgentApiCost('minimax', 'MiniMax-M3', longM3, Date.now(), true), (100000 * .6 + 450000 * .12 + 1000 * 2.4) / 1e6);
 assert.equal(estimateAgentApiCost('minimax', 'MiniMax-M3', longM3), null, 'a turn aggregate past 512K cannot be tiered');
 near(estimateAgentApiCost('minimax', 'MiniMax-M3.1-Flash', longM3), (100000 * .15 + 450000 * .015 + 1000 * .6) / 1e6);
-assert.equal(estimateAgentApiCost('minimax', 'm:minimax:MiniMax-M4:v:', minimaxUsage), null, 'unknown models stay unpriced');
+// M4 lists one flat rate; mcode 0.8.3+ names models `<provider>/<model>[#<variant>]`.
+near(estimateAgentApiCost('minimax', 'minimax/MiniMax-M4', minimaxUsage), (21937 * .8 + 66048 * .05 + 179 * 3.1) / 1e6);
+near(estimateAgentApiCost('minimax', 'm:minimax:MiniMax-M4:v:thinking', minimaxUsage), (21937 * .8 + 66048 * .05 + 179 * 3.1) / 1e6);
+near(estimateAgentApiCost('minimax', 'MiniMax-M4', longM3), (100000 * .8 + 450000 * .05 + 1000 * 3.1) / 1e6);
+near(estimateAgentApiCost('minimax', 'minimax/MiniMax-M3#thinking', minimaxUsage), (21937 * .3 + 66048 * .06 + 179 * 1.2) / 1e6);
+near(estimateAgentApiCost('minimax', 'minimax/MiniMax-M3.1-Flash', minimaxUsage), (21937 * .15 + 66048 * .015 + 179 * .6) / 1e6);
+assert.equal(estimateAgentApiCost('minimax', 'm:minimax:MiniMax-M9:v:', minimaxUsage), null, 'unknown models stay unpriced');
+assert.equal(estimateAgentApiCost('minimax', 'minimax/MiniMax-M9#thinking', minimaxUsage), null, 'unknown models stay unpriced');
 // Google Gemini Developer API models (used by Antigravity, Bubble, Pi, OpenCode):
 // uncached input and cached reads are reported separately on Antigravity.
 const agyUsage = { input_tokens: 100_000, output_tokens: 2_000, cache_read_input_tokens: 500_000, cache_creation_input_tokens: 0 };

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { MinimaxModelConfig } from '../types';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
+import { formatMinimaxModelName, matchMinimaxModelId } from '../../shared/minimax-model';
 
 const FALLBACK_CONFIG: MinimaxModelConfig = {
   defaultModel: null,
@@ -49,17 +50,15 @@ function saveCachedConfig(config: MinimaxModelConfig): void {
 }
 
 /**
- * Readable name for an mcode select value (`m:<provider>:<model>:v:<variant>`)
- * the catalog does not list (yet): the model id plus its variant, the way mcode
- * names a model without a display name.
+ * Readable name for an mcode model id. An id in the spelling of another mcode
+ * version (a session started before an update) takes the label of the catalog
+ * entry for the same model; one the catalog does not list (yet) reads as the
+ * model id plus its variant, the way mcode names a model without a display name.
  */
 export function formatMinimaxModelLabel(value: string, config?: MinimaxModelConfig): string {
-  const listed = config?.availableModels.find((model) => model.id === value)?.label;
-  if (listed) return listed;
-  const [prefix, , model, kind, variant] = value.split(':');
-  if (prefix !== 'm' || !model) return value;
-  const name = decodeURIComponent(model);
-  return kind === 'v' && variant ? `${name} · ${decodeURIComponent(variant)}` : name;
+  const models = config?.availableModels ?? [];
+  const listed = matchMinimaxModelId(value, models.map((model) => model.id));
+  return models.find((model) => model.id === listed)?.label || formatMinimaxModelName(value);
 }
 
 export function useMinimaxModelConfig() {

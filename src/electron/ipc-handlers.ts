@@ -273,6 +273,7 @@ import {
   getMinimaxModelConfig,
   getMinimaxRuntimeStatus,
   getMinimaxThinkingEfforts,
+  minimaxNamesItsSessions,
 } from './libs/minimax-cli';
 import { normalizeMinimaxPermissionMode, normalizeMinimaxThinkingEffort } from './libs/provider/minimax-acp-adapter';
 import {
@@ -6455,15 +6456,16 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     };
   });
 
-  // Fork a codex/opencode/kimi conversation: fork the provider-side thread
-  // through the adapter (codex `thread/fork`, opencode `session.fork`, kimi
-  // server `:fork`), then mirror the Aegis session row and transcript so both
-  // branches continue independently. The kimi server fork carries the full
-  // conversation history itself (probed), so the local transcript copy is
-  // display-only — nothing is ever re-submitted into the fork.
+  // Fork a codex/opencode/kimi/minimax conversation: fork the provider-side
+  // thread through the adapter (codex `thread/fork`, opencode `session.fork`,
+  // kimi server `:fork`, MiniMax Code ACP `session/fork`), then mirror the
+  // Aegis session row and transcript so both branches continue independently.
+  // The provider-side fork carries the full conversation history itself
+  // (probed for kimi and mcode), so the local transcript copy is display-only
+  // — nothing is ever re-submitted into the fork.
   async function forkProviderThreadSession(
     source: import('./types').SessionRow,
-    provider: 'codex' | 'opencode' | 'kimi',
+    provider: 'codex' | 'opencode' | 'kimi' | 'minimax',
     options?: { hiddenFromThreads?: boolean; copyHistory?: boolean }
   ): Promise<{ ok: true; session: SessionInfo } | { ok: false; message: string }> {
     const providerThreadId =
@@ -6471,7 +6473,9 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         ? source.codex_session_id
         : provider === 'opencode'
           ? source.opencode_session_id
-          : source.kimi_session_id;
+          : provider === 'minimax'
+            ? source.minimax_session_id
+            : source.kimi_session_id;
     if (!providerThreadId) {
       return {
         ok: false as const,
@@ -6535,6 +6539,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       // Stored verbatim including the `server:` provenance prefix the facade
       // stamps — resume routing depends on it.
       sessions.updateKimiSessionId(fork.id, forkedThreadId);
+    } else if (provider === 'minimax') {
+      sessions.updateMinimaxSessionId(fork.id, forkedThreadId);
+      // The fork starts in the mode its source runs in.
+      sessions.updateSessionAgentPermissionMode(fork.id, 'minimax', normalizeMinimaxPermissionMode(source.minimax_permission_mode) ?? null);
     } else {
       sessions.updateOpencodeSessionId(fork.id, forkedThreadId);
     }
@@ -6565,7 +6573,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         return { ok: false as const, message: 'Session not found.' };
       }
       const sourceProvider = (source.provider || 'claude') as AgentProvider;
-      if (sourceProvider === 'codex' || sourceProvider === 'opencode' || sourceProvider === 'kimi') {
+      if (sourceProvider === 'codex' || sourceProvider === 'opencode' || sourceProvider === 'kimi' || sourceProvider === 'minimax') {
         // `await` matters: a bare `return` would let adapter rejections skip
         // this function's catch and surface as an unhandled renderer
         // rejection instead of the {ok:false} toast.
@@ -6574,7 +6582,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       if (sourceProvider !== 'claude') {
         return {
           ok: false as const,
-          message: 'Forking is only supported for Claude, Codex, OpenCode, and Kimi sessions.',
+          message: 'Forking is only supported for Claude, Codex, OpenCode, Kimi, and MiniMax Code sessions.',
         };
       }
       // The app doesn't always persist claude_session_id (it can resume by
@@ -10417,7 +10425,7 @@ async function waitForRunnerHandle(sessionId: string, timeoutMs = 15_000): Promi
 
 /**
  * Tasks still carrying their first-sentence title, for agents that title
- * their own session (Antigravity): that title replaces this one, once.
+ * their own session (Antigravity, MiniMax Code): that title replaces this one, once.
  */
 const agentTitlePlaceholders = new Map<string, string>();
 
@@ -10782,7 +10790,11 @@ async function startSession(
   // Antigravity names its own sessions over ACP (`session_info_update`), so
   // skipping a separate naming one-shot avoids spawning an extra agy process
   // and spending extra quota; human-driven-only providers also skip one-shots.
-  const namedByOneShot = namesItself && chosenProvider !== 'antigravity' && !isHumanDrivenOnlyProvider(chosenProvider);
+  // MiniMax Code does the same from mcode 0.7.8 (an older one gets the
+  // one-shot): its one-shot would also stay in mcode's own session list,
+  // which has no way to delete a session over ACP.
+  const titlesOwnSession = chosenProvider === 'antigravity' || (chosenProvider === 'minimax' && minimaxNamesItsSessions());
+  const namedByOneShot = namesItself && !titlesOwnSession && !isHumanDrivenOnlyProvider(chosenProvider);
   const session = sessions.createSession({
     title: (namesItself && generateSessionTitleLocally(sourcePrompt)) || title,
     cwd: sessionCwd,

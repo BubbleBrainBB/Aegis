@@ -23,6 +23,7 @@ import { resolveDevinThoughtLevel, savePreferredDevinThoughtLevel } from '../uti
 import { useMimoModelConfig } from './useMimoModelConfig';
 import { resolveMimoReasoningEffort, savePreferredMimoReasoningEffort } from '../utils/mimo-reasoning';
 import { formatMinimaxModelLabel, useMinimaxModelConfig } from './useMinimaxModelConfig';
+import { formatMinimaxModelPath, matchMinimaxModelId } from '../../shared/minimax-model';
 import { useMinimaxThinkingEfforts } from './useMinimaxThinkingEfforts';
 import { resolveMinimaxThinkingEffort, savePreferredMinimaxThinkingEffort } from '../utils/minimax-reasoning';
 import { formatAntigravityModelLabel, useAntigravityModelConfig } from './useAntigravityModelConfig';
@@ -564,14 +565,6 @@ function resolveConfiguredMimoModel(
   );
 }
 
-/** `m:<provider>:<model>:v:<variant>` (mcode's select value) → `provider/model#variant`. */
-function formatMinimaxModelId(id: string): string {
-  const [prefix, provider, model, kind, variant] = id.split(':');
-  if (prefix !== 'm' || !provider || !model) return id;
-  const base = `${decodeURIComponent(provider)}/${decodeURIComponent(model)}`;
-  return kind === 'v' && variant ? `${base}#${decodeURIComponent(variant)}` : base;
-}
-
 // MiniMax Code's catalog is its ACP session's model select (the values mcode
 // accepts, its labels); nothing is hardcoded here.
 function buildMinimaxModelOptions(config: ReturnType<typeof useMinimaxModelConfig>): ComposerModelOption[] {
@@ -588,7 +581,7 @@ function buildMinimaxModelOptions(config: ReturnType<typeof useMinimaxModelConfi
       key: `minimax:${id}`,
       value: id,
       label: model?.label || id,
-      details: formatMinimaxModelId(id),
+      details: formatMinimaxModelPath(id),
     };
   });
   return [defaultOption, ...explicitOptions];
@@ -632,12 +625,11 @@ function resolveConfiguredMinimaxModel(
   requestedModel: string | null | undefined,
   config: ReturnType<typeof useMinimaxModelConfig>
 ): string | null {
-  return resolveListedOrPendingModel(
-    requestedModel,
-    loadPreferredMinimaxModel(),
-    config.defaultModel,
-    buildMinimaxModelOptions(config).map((option) => option.value)
-  );
+  // A choice saved under another mcode version's spelling of the id is the
+  // catalog entry for the same model.
+  const options = buildMinimaxModelOptions(config).map((option) => option.value);
+  const listed = (model: string | null | undefined) => matchMinimaxModelId(model, options) ?? model;
+  return resolveListedOrPendingModel(listed(requestedModel), listed(loadPreferredMinimaxModel()), config.defaultModel, options);
 }
 
 function buildOpencodeComposerModelOptions(config: ReturnType<typeof useOpencodeModelConfig>): ComposerModelOption[] {

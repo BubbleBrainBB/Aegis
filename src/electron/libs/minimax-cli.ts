@@ -4,6 +4,8 @@ import { homedir, tmpdir } from 'os';
 import path from 'path';
 import type { MinimaxModelConfig, MinimaxRuntimeStatus, MinimaxThinkingEfforts } from '../../shared/types';
 import { AcpJsonRpcClient } from './provider/acp-json-rpc-client';
+import { aegisAcpClientInfo } from './provider/acp-client-info';
+import { matchMinimaxModelId } from '../../shared/minimax-model';
 
 // The official installer puts the launcher here (MCODE_INSTALL_DIR overrides
 // the install root); npm installs land on PATH instead.
@@ -106,7 +108,6 @@ export function buildMinimaxLoginCommand(binaryPath: string | null): string {
   return `${binaryPath || 'mcode'} login`;
 }
 
-const ACP_CLIENT_INFO = { name: 'aegis', title: 'Aegis', version: '0.0.32' };
 /** JSON-RPC code of ACP's authRequired error (`mcode` throws it from session/new). */
 const ACP_AUTH_REQUIRED = -32000;
 
@@ -119,7 +120,32 @@ function isAuthRequiredError(error: unknown): boolean {
 
 const STATUS_CACHE_TTL_MS = 10_000;
 let statusCache: { status: MinimaxRuntimeStatus; fetchedAt: number } | null = null;
+/** The mcode version the last status read saw: a different one means mcode was updated. */
+let catalogCliVersion: string | null = null;
 let statusInflight: Promise<MinimaxRuntimeStatus> | null = null;
+
+/** `a` >= `b` for dotted numeric versions (`0.8.4`); false when either is unreadable. */
+export function isMinimaxVersionAtLeast(version: string | null | undefined, minimum: string): boolean {
+  const parse = (value: string | null | undefined) => /^(\d+)\.(\d+)\.(\d+)/.exec(value?.trim() ?? '')?.slice(1).map(Number);
+  const have = parse(version);
+  const want = parse(minimum);
+  if (!have || !want) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (have[index] !== want[index]) return have[index] > want[index];
+  }
+  return true;
+}
+
+/**
+ * mcode names its own sessions and reports the name over ACP
+ * (`session_info_update.title`, verified on 0.8.4; the changelog dates session
+ * naming in the interface language to 0.7.8). Answered from the last status
+ * read, without spawning anything: unknown counts as no.
+ */
+export const MINIMAX_SESSION_TITLE_MIN_VERSION = '0.7.8';
+export function minimaxNamesItsSessions(): boolean {
+  return isMinimaxVersionAtLeast(statusCache?.status.cliVersion, MINIMAX_SESSION_TITLE_MIN_VERSION);
+}
 
 /** No stored credentials: ask the agent itself, which refuses session/new until signed in. */
 async function probeMinimaxAuth(): Promise<MinimaxRuntimeStatus['authState']> {
@@ -176,6 +202,10 @@ async function computeMinimaxRuntimeStatus(): Promise<MinimaxRuntimeStatus> {
       .then((output) => output.includes('Agent Client Protocol'))
       .catch(() => false),
   ]);
+  // An updated mcode may name its models differently (0.8.3 did): what was
+  // read from the old one is not offered by the new.
+  if (cliVersion && catalogCliVersion && cliVersion !== catalogCliVersion) invalidateMinimaxCatalog();
+  if (cliVersion) catalogCliVersion = cliVersion;
   const authState: MinimaxRuntimeStatus['authState'] = !acpAvailable
     ? 'error'
     : hasMinimaxStoredCredentials()
@@ -287,6 +317,50 @@ export function parseMinimaxThinkingEfforts(
   return { levels, defaultLevel: levels.some((level) => level.id === current) ? current : null };
 }
 
+type MinimaxEffortLevels = Pick<MinimaxThinkingEfforts, 'levels' | 'defaultLevel'>;
+
+/** mcode names an effort by its id with a capital (its own select does the same). */
+function effortLabel(id: string): string {
+  return id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+/**
+ * The `models` catalog mcode 0.8.3+ returns with a session: every model the
+ * account may select, under mcode's name, with its thinking efforts in
+ * `_meta["minimax-code/model"].thinking` (none listed = no effort control).
+ * Null from an older mcode, whose models are then tried one by one.
+ */
+export function parseMinimaxAcpModelCatalog(
+  models: unknown
+): (Pick<MinimaxModelConfig, 'defaultModel' | 'availableModels'> & { efforts: Map<string, MinimaxEffortLevels> }) | null {
+  const record = getRecord(models);
+  if (!record || !Array.isArray(record.availableModels)) return null;
+  const availableModels: MinimaxModelConfig['availableModels'] = [];
+  const efforts = new Map<string, MinimaxEffortLevels>();
+  for (const entry of record.availableModels) {
+    const model = getRecord(entry);
+    const id = typeof model?.modelId === 'string' ? model.modelId.trim() : '';
+    if (!id || efforts.has(id)) continue;
+    const label = typeof model?.name === 'string' && model.name.trim() ? model.name.trim() : id;
+    availableModels.push({ id, label });
+    const thinking = getRecord(getRecord(getRecord(model?._meta)?.['minimax-code/model'])?.thinking);
+    const levels: MinimaxEffortLevels['levels'] = [];
+    for (const option of Array.isArray(thinking?.effortOptions) ? thinking.effortOptions : []) {
+      const effort = typeof option === 'string' ? option.trim() : '';
+      if (effort && !levels.some((level) => level.id === effort)) levels.push({ id: effort, label: effortLabel(effort) });
+    }
+    const preset = typeof thinking?.defaultEffort === 'string' ? thinking.defaultEffort.trim() : '';
+    efforts.set(id, { levels, defaultLevel: levels.some((level) => level.id === preset) ? preset : null });
+  }
+  if (availableModels.length === 0) return null;
+  const current = typeof record.currentModelId === 'string' ? record.currentModelId.trim() : '';
+  return {
+    defaultModel: availableModels.some((model) => model.id === current) ? current : null,
+    availableModels,
+    efforts,
+  };
+}
+
 const PROBE_OPERATION_TIMEOUT_MS = 30_000;
 const PROBE_IDLE_MS = 45_000;
 
@@ -295,14 +369,19 @@ interface ProbeHandle {
   sessionId: string;
   /** configOptions of the fresh session: the account's default model + its efforts. */
   initialConfig: unknown;
+  /** The session's `models` catalog (mcode 0.8.3+); absent before. */
+  models: unknown;
 }
 
 /**
  * The catalog and per-model efforts come from an ACP session itself: a
  * throwaway session in an empty directory, kept briefly for follow-up reads,
- * then closed. mcode 0.6.12 advertises model values it then rejects
- * (`Invalid model reasoning` for a thinking-only model's plain variant), so
- * every advertised value is tried here and only accepted ones are offered.
+ * then closed. mcode 0.8.3+ returns the whole catalog with the session
+ * (`models`), efforts included. Before that there is only the `model` select,
+ * and mcode 0.6.12 advertises values it then rejects (`Invalid model
+ * reasoning` for a thinking-only model's plain variant), so every advertised
+ * value is tried and only accepted ones are offered. From 0.7.10 a session
+ * that is never prompted is not stored, so the probe leaves nothing behind.
  */
 class MinimaxProbeSession {
   private handle: Promise<ProbeHandle> | null = null;
@@ -355,13 +434,18 @@ class MinimaxProbeSession {
         (request) => rpc.respond(request.id, undefined, { code: -32601, message: 'Aegis model probe does not service requests.' }),
         () => {}
       );
-      await rpc.request('initialize', { protocolVersion: 1, clientInfo: ACP_CLIENT_INFO, clientCapabilities: {} });
+      await rpc.request('initialize', { protocolVersion: 1, clientInfo: aegisAcpClientInfo(), clientCapabilities: {} });
       const session = getRecord(await rpc.request('session/new', { cwd, mcpServers: [] }));
       const sessionId = typeof session?.sessionId === 'string' ? session.sessionId : '';
       if (!sessionId) throw new Error('MiniMax Code ACP did not return a sessionId.');
-      return { rpc, sessionId, initialConfig: session?.configOptions };
+      return { rpc, sessionId, initialConfig: session?.configOptions, models: session?.models };
     })();
     return this.handle;
+  }
+
+  /** Ends the probe now; the next read starts a new one. */
+  dispose(): void {
+    this.close();
   }
 
   private close(): void {
@@ -390,12 +474,41 @@ class MinimaxProbeSession {
 
 const probeSession = new MinimaxProbeSession();
 
-const effortsCache = new Map<string, Pick<MinimaxThinkingEfforts, 'levels' | 'defaultLevel'> & { fetchedAt: number }>();
+const effortsCache = new Map<string, MinimaxEffortLevels & { fetchedAt: number }>();
+/** Bumped when the catalog is dropped, so a read begun before it is not kept. */
+let catalogGeneration = 0;
+
+/** Drops the catalog, the efforts and the probe session: the next read asks mcode again. */
+export function invalidateMinimaxCatalog(): void {
+  catalogGeneration += 1;
+  modelsCache = null;
+  modelsInflight = null;
+  effortsCache.clear();
+  probeSession.dispose();
+}
 
 async function fetchMinimaxModelConfig(): Promise<MinimaxModelConfig> {
   const empty: MinimaxModelConfig = { defaultModel: null, options: [], availableModels: [] };
   try {
-    return await probeSession.run(async ({ rpc, sessionId, initialConfig }) => {
+    return await probeSession.run(async ({ rpc, sessionId, initialConfig, models }) => {
+      const catalog = parseMinimaxAcpModelCatalog(models);
+      if (catalog) {
+        const fetchedAt = Date.now();
+        for (const [id, levels] of catalog.efforts) effortsCache.set(id, { ...levels, fetchedAt });
+        // The fresh session is on the account's default model, at the effort
+        // the person last chose for it: that, not the model's preset, is its default.
+        const current = parseMinimaxThinkingEfforts(initialConfig);
+        const defaultModel = catalog.defaultModel ?? parseMinimaxAcpModelOptions(initialConfig).defaultModel;
+        const own = defaultModel ? catalog.efforts.get(defaultModel) : undefined;
+        if (defaultModel && own && current.defaultLevel && own.levels.some((level) => level.id === current.defaultLevel)) {
+          effortsCache.set(defaultModel, { levels: own.levels, defaultLevel: current.defaultLevel, fetchedAt });
+        }
+        return {
+          defaultModel: defaultModel && catalog.efforts.has(defaultModel) ? defaultModel : catalog.availableModels[0]?.id ?? null,
+          availableModels: catalog.availableModels,
+          options: catalog.availableModels.map((model) => model.id),
+        };
+      }
       const parsed = parseMinimaxAcpModelOptions(initialConfig);
       const accepted: MinimaxModelConfig['availableModels'] = [];
       for (const model of parsed.availableModels) {
@@ -432,17 +545,19 @@ export async function getMinimaxModelConfig(): Promise<MinimaxModelConfig> {
   if (modelsInflight) {
     return modelsInflight;
   }
-  modelsInflight = fetchMinimaxModelConfig()
+  const generation = catalogGeneration;
+  const inflight = fetchMinimaxModelConfig()
     .then((config) => {
-      if (config.availableModels.length > 0) {
+      if (config.availableModels.length > 0 && generation === catalogGeneration) {
         modelsCache = { config, fetchedAt: Date.now() };
       }
       return config;
     })
     .finally(() => {
-      modelsInflight = null;
+      if (modelsInflight === inflight) modelsInflight = null;
     });
-  return modelsInflight;
+  modelsInflight = inflight;
+  return inflight;
 }
 
 /**
@@ -451,8 +566,10 @@ export async function getMinimaxModelConfig(): Promise<MinimaxModelConfig> {
  */
 export async function getMinimaxThinkingEfforts(model: string | null | undefined): Promise<MinimaxThinkingEfforts> {
   const config = await getMinimaxModelConfig();
-  const resolved = model?.trim() || config.defaultModel;
-  if (!resolved) return { model: null, levels: [], defaultLevel: null };
+  const requested = model?.trim() || config.defaultModel;
+  if (!requested) return { model: null, levels: [], defaultLevel: null };
+  // A session started under another mcode version spells its model the other way.
+  const resolved = matchMinimaxModelId(requested, config.options) ?? requested;
   const cached = effortsCache.get(resolved);
   if (cached && Date.now() - cached.fetchedAt < MODELS_CACHE_TTL_MS) {
     return { model: resolved, levels: cached.levels, defaultLevel: cached.defaultLevel };

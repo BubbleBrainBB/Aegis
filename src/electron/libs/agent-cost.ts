@@ -1,6 +1,7 @@
 import type { AgentProvider, ProviderCostDetails, Usage, UsageCostByType } from '../../shared/types';
 import { estimateCodexUsageCost, estimateCodexUsageCostParts, getCodexPriceEntry } from './codex-pricing';
 import { estimateDeepseekUsageCost, getDeepseekPrice } from './deepseek-pricing';
+import { minimaxModelName } from '../../shared/minimax-model';
 
 export const validUsd = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -80,8 +81,10 @@ const CLAUDE_LONG_PROMPT: Record<string, { tokens: number; rates: [number, numbe
  * Mainland rates (https://platform.minimaxi.com/docs/pricing/overview) are the
  * same list in CNY at 7x. Thinking and non-thinking bill alike; no cache-write
  * tier is listed, so written tokens bill as input. M3 doubles every rate once
- * a request's input (cache hits included) exceeds 512K tokens. */
+ * a request's input (cache hits included) exceeds 512K tokens. M4 (added
+ * 2026-12-06 from the same page) lists one flat rate. */
 const MINIMAX_PRICES: Record<string, { rates: [number, number, number]; longContext?: [number, number, number] }> = {
+  'minimax-m4': { rates: [0.8, 0.05, 3.1] },
   'minimax-m3': { rates: [0.3, 0.06, 1.2], longContext: [0.6, 0.12, 2.4] },
   'minimax-m3.1-flash': { rates: [0.15, 0.015, 0.6] },
 };
@@ -145,9 +148,11 @@ const devinApiModelId = (id: string) => id.replace(DEVIN_LEVEL_SUFFIX, '').repla
  */
 function pricedModelId(provider: AgentProvider, model: string): string {
   const qualifiedModel = model.trim().toLowerCase();
-  // MiniMax Code records its select value, `m:<provider>:<model>:v:<variant>`.
+  // MiniMax Code records its select value: `m:<provider>:<model>:v:<variant>`
+  // up to mcode 0.8.2, `<provider>/<model>[#<variant>]` from 0.8.3.
   const mcodeModel = /^m:[^:]+:([^:]+):[uv]\b/.exec(qualifiedModel)?.[1];
-  const rawId = mcodeModel ? decodeURIComponent(mcodeModel) : qualifiedModel.split(/[/:]/).pop() || '';
+  const mcodePath = !mcodeModel && provider === 'minimax' ? minimaxModelName(qualifiedModel) : null;
+  const rawId = mcodeModel ? decodeURIComponent(mcodeModel) : (mcodePath ?? qualifiedModel).split(/[/:]/).pop() || '';
   const kimiModel = provider === 'kimi' || /^(kimi-code|kimi-for-coding|moonshot(?:-cn|-ai)?)[/:]/.test(qualifiedModel);
   if (provider === 'devin') return devinApiModelId(rawId);
   return kimiModel ? kimiApiModelId(rawId) : rawId;

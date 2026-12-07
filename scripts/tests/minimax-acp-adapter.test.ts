@@ -13,6 +13,16 @@ import path from 'node:path';
  * - prompt results carry no usage; tokens live in the session's messages.jsonl;
  * - steering is the `mcode/session/steer` extension;
  * - questions and plan reviews are form elicitations with `<key>__other` fields.
+ * With FAKE_MCODE_V08=1 it behaves as observed on mcode 0.8.4 instead:
+ * - models are `<provider>/<model>[#<variant>]`, listed with their efforts in
+ *   the session's `models`; the old `m:…` spelling is still taken as input;
+ * - prompt results carry `usage` and `_meta["minimax-code/turn"]`;
+ * - the session's title follows the first reply as a session_info_update;
+ * - a `task` call runs a subagent session, listed in
+ *   `mcode/session/delegation_update` and read with
+ *   `mcode/session/delegation/transcript`;
+ * - a replaced model is announced as a chunk of the answer;
+ * - session/fork returns a new session.
  */
 
 const dir = mkdtempSync(path.join(tmpdir(), 'minimax-acp-test-'));
@@ -20,6 +30,11 @@ const dataDir = path.join(dir, 'data');
 const logPath = path.join(dir, 'calls.jsonl');
 const fakeAgentPath = path.join(dir, 'mcode');
 
+/** mcode 0.8.3+ ids for the same models, and one that older mcode did not have. */
+const NEW_M4 = 'minimax/MiniMax-M4';
+const NEW_FLASH = 'minimax/MiniMax-M3.1-Flash';
+const NEW_M3 = 'minimax/MiniMax-M3#none-thinking';
+const NEW_M3_THINKING = 'minimax/MiniMax-M3#thinking';
 const FLASH = 'm:minimax:MiniMax-M3.1-Flash:v:thinking';
 const FLASH_PLAIN = 'm:minimax:MiniMax-M3.1-Flash:v:';
 const M3 = 'm:minimax:MiniMax-M3:v:';
@@ -80,6 +95,142 @@ function toolCall(sid, id, name, kind, rawInput, rawOutput) {
   update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', rawInput, rawOutput: { content: [{ type: 'text', text: rawOutput }] }, content: [{ type: 'content', content: { type: 'text', text: 'PREVIEW, NOT OUTPUT' } }] });
 }
 
+// ── mcode 0.8.4 ──────────────────────────────────────────────────────────
+const V08 = process.env.FAKE_MCODE_V08 === '1';
+const V08_EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+const V08_MODELS = [
+  { id: ${JSON.stringify(NEW_M4)}, name: 'M4', model: 'MiniMax-M4', variant: 'thinking', efforts: V08_EFFORTS, mode: 'forced_on' },
+  { id: ${JSON.stringify(NEW_FLASH)}, name: 'M3.1-Flash', model: 'MiniMax-M3.1-Flash', variant: 'thinking', efforts: V08_EFFORTS, mode: 'forced_on' },
+  { id: ${JSON.stringify(NEW_M3)}, name: 'M3', model: 'MiniMax-M3', variant: '', efforts: [], mode: 'switchable' },
+  { id: ${JSON.stringify(NEW_M3_THINKING)}, name: 'M3 · thinking', model: 'MiniMax-M3', variant: 'thinking', efforts: [], mode: 'switchable' },
+];
+// The old spelling is still taken as input; a thinking-only model's plain variant never was.
+const V08_LEGACY = { ${JSON.stringify(M3)}: ${JSON.stringify(NEW_M3)}, 'm:minimax:MiniMax-M3:v:thinking': ${JSON.stringify(NEW_M3_THINKING)}, ${JSON.stringify(FLASH)}: ${JSON.stringify(NEW_FLASH)} };
+// The person's own model is M4, last used at xhigh.
+const v08 = { model: ${JSON.stringify(NEW_M4)}, effort: 'xhigh', permission: 'bypassPermissions', mode: 'default' };
+const v08Entry = () => V08_MODELS.find((entry) => entry.id === v08.model);
+const v08Models = () => ({
+  currentModelId: v08.model,
+  availableModels: V08_MODELS.map((entry) => ({
+    modelId: entry.id,
+    name: entry.name,
+    _meta: { 'minimax-code/model': { providerId: 'minimax', modelId: entry.model, variant: entry.variant, thinking: { mode: entry.mode, ...(entry.efforts.length ? { defaultEffort: 'default', effortOptions: entry.efforts } : {}) } } },
+  })),
+});
+const v08Config = () => [
+  { id: 'permissionMode', category: '_permission', type: 'select', currentValue: v08.permission, options: ['default', 'auto', 'bypassPermissions'].map((value) => ({ value, name: value })) },
+  { id: 'model', category: 'model', type: 'select', currentValue: v08.model, options: V08_MODELS.map((entry) => ({ value: entry.id, name: entry.name })) },
+  ...(v08Entry().efforts.length ? [{ id: 'thinkingEffort', category: 'thought_level', type: 'select', currentValue: v08.effort, options: V08_EFFORTS.map((value) => ({ value, name: value })) }] : []),
+];
+const v08Session = () => ({ modes: { currentModeId: v08.mode, availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] }, models: v08Models(), configOptions: v08Config() });
+const v08Result = (usage, model = 'MiniMax-M3.1-Flash', incomplete = false) => ({
+  stopReason: 'end_turn',
+  ...(usage ? { usage: { totalTokens: usage.input + usage.output + (usage.cacheRead || 0), inputTokens: usage.input, outputTokens: usage.output, ...(usage.cacheRead ? { cachedReadTokens: usage.cacheRead } : {}) } } : {}),
+  _meta: { 'minimax-code/turn': { turnId: 'turn-v08', model: { providerId: 'minimax', modelId: model, variant: 'thinking' }, durationMs: 5, usageIncomplete: incomplete } },
+});
+const transcripts = {};
+const delegation = (sid, members) => send({ method: 'mcode/session/delegation_update', params: { sessionId: sid, snapshot: { schemaVersion: 1, rootSessionId: sid, members } } });
+async function handleV08(id, method, params) {
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { list: {}, fork: {}, resume: {}, close: {} } }, agentInfo: { name: 'minimax-code', version: '0.8.4' }, _meta: { 'minimax-code/extensions': { version: 1, methods: ['mcode/session/steer', 'mcode/session/delegation/get', 'mcode/session/delegation/transcript'], notifications: ['mcode/session/delegation_update'] } } } });
+  } else if (method === 'session/new') {
+    commands(NEW_SESSION_ID);
+    send({ id, result: { sessionId: NEW_SESSION_ID, ...v08Session() } });
+  } else if (method === 'session/resume') {
+    send({ id, result: v08Session() });
+  } else if (method === 'session/fork') {
+    send({ id, result: { sessionId: 'mvs_fork_of_' + params.sessionId, ...v08Session() } });
+  } else if (method === 'session/set_config_option' && params.configId === 'model') {
+    const next = V08_MODELS.find((entry) => entry.id === params.value)?.id || V08_LEGACY[params.value];
+    if (!next) {
+      send({ id, error: { code: -32602, message: 'Invalid params: Model selection is not advertised.' } });
+      return true;
+    }
+    v08.model = next;
+    v08.effort = next === ${JSON.stringify(NEW_M4)} ? 'xhigh' : 'default';
+    send({ id, result: { configOptions: v08Config() } });
+  } else if (method === 'session/set_config_option') {
+    if (params.configId === 'thinkingEffort') v08.effort = params.value;
+    if (params.configId === 'permissionMode') v08.permission = params.value;
+    send({ id, result: { configOptions: v08Config() } });
+  } else if (method === 'mcode/session/delegation/transcript') {
+    send({ id, result: { targetSessionId: params.targetSessionId, updates: transcripts[params.targetSessionId] || [], hasMore: false } });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('DELEGATE')) {
+    const sid = params.sessionId;
+    const child = 'mvs_child_' + sid;
+    const rawInput = { description: 'List files', prompt: 'List the files here.', agent_name: 'explore' };
+    const member = { sessionId: child, parentSessionId: sid, agentName: 'explore', task: 'List files', status: 'running', createdAtMs: Date.now(), updatedAtMs: Date.now() };
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_task', title: 'task', name: 'task', kind: 'other' });
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_task', status: 'in_progress', rawInput });
+    transcripts[child] = [
+      { sessionUpdate: 'user_message_chunk', messageId: 'u1', content: { type: 'text', text: 'List the files here.' } },
+      { sessionUpdate: 'agent_thought_chunk', messageId: 'a1', content: { type: 'text', text: 'Glob first.' } },
+      { sessionUpdate: 'agent_message_chunk', messageId: 'a1', content: { type: 'text', text: 'Looking.' } },
+      { sessionUpdate: 'tool_call', toolCallId: 'call_glob', title: 'glob', name: 'glob', kind: 'other', status: 'completed', rawInput: { pattern: '*' }, rawOutput: { content: [{ type: 'text', text: 'a.txt' }] } },
+    ];
+    delegation(sid, [member]);
+    // mcode resends the list unchanged.
+    delegation(sid, [member]);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    transcripts[child].push({ sessionUpdate: 'agent_message_chunk', messageId: 'a2', content: { type: 'text', text: 'One file.' } });
+    recordUsage(child, [{ input: 300, output: 30, cacheRead: 0, cacheWrite: 0, totalTokens: 330, cost: { total: 0 } }]);
+    delegation(sid, [{ ...member, status: 'completed' }]);
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_task', status: 'completed', rawInput, rawOutput: { content: [{ type: 'text', text: 'One file.' }], details: { sub_session_id: child } } });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'It found one file.' } });
+    recordUsage(sid, [{ input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 100, output: 10 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('REPLACED')) {
+    const sid = params.sessionId;
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Model replacement: requested minimax/MiniMax-M4, served by minimax/MiniMax-M3.1-Flash (fallback: capacity).' } });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Answer.' } });
+    recordUsage(sid, [{ input: 20, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 22, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 20, output: 2 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('PLANLATE')) {
+    // 0.8.4 asks for the review first and sends the plan right after; here no plan_removed follows.
+    const sid = params.sessionId;
+    const review = ask('elicitation/create', {
+      mode: 'form',
+      sessionId: sid,
+      message: 'Review implementation plan',
+      requestedSchema: { type: 'object', properties: { 'plan-review': { type: 'string', title: 'Approve this plan and start implementation?', oneOf: [{ const: 'approve', title: 'Approve' }] }, 'plan-review__other': { type: 'string', title: 'Approve this plan and start implementation? — Other' } } },
+    });
+    update(sid, { sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'plan-late', content: '# Late plan' } });
+    log({ method: 'elicitation_response', params: await review });
+    recordUsage(sid, [{ input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 5, output: 1 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('ASKPLAIN')) {
+    const sid = params.sessionId;
+    const reply = await ask('elicitation/create', { mode: 'form', sessionId: sid, message: '', requestedSchema: { type: 'object', properties: { pick: { type: 'string', title: 'Pick one', oneOf: [{ const: 'a', title: 'A' }] } } } });
+    log({ method: 'elicitation_response', params: reply });
+    recordUsage(sid, [{ input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 5, output: 1 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('NOLOG')) {
+    // The response reports the turn; its log line never lands.
+    send({ id, result: v08Result({ input: 1000, output: 100, cacheRead: 5000 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('TRAIL')) {
+    // The log holds the turn's first request only when the response is read.
+    recordUsage(params.sessionId, [{ input: 600, output: 60, cacheRead: 0, cacheWrite: 0, totalTokens: 660, cost: { total: 0 } }], 'toolUse');
+    send({ id, result: v08Result({ input: 1000, output: 100 }) });
+  } else if (method === 'session/prompt' && String(params.prompt?.[0]?.text).startsWith('INCOMPLETE')) {
+    // mcode marks its own figures incomplete: the log is the source.
+    recordUsage(params.sessionId, [{ input: 70, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 77, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 1, output: 1 }, 'MiniMax-M3.1-Flash', true) });
+  } else if (method === 'session/prompt') {
+    const sid = params.sessionId;
+    // A member from an earlier run of this session, listed again with every turn.
+    if (sid === 'mvs_with_history') delegation(sid, [{ sessionId: 'mvs_old_child', parentSessionId: sid, agentName: 'explore', task: 'Earlier work', status: 'completed', createdAtMs: 1000, updatedAtMs: 2000 }]);
+    update(sid, { sessionUpdate: 'session_info_update', updatedAt: new Date().toISOString() });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } });
+    recordUsage(sid, [{ input: 21727, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 21730, cost: { total: 0 } }]);
+    send({ id, result: v08Result({ input: 21727, output: 3 }) });
+    // The title follows the response.
+    setTimeout(() => update(sid, { sessionUpdate: 'session_info_update', title: 'Reply with exactly OK', updatedAt: new Date().toISOString() }), 60);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 async function handle(message) {
   if (message.id !== undefined && !message.method) {
     const resolve = pending.get(message.id);
@@ -89,6 +240,7 @@ async function handle(message) {
   }
   const { id, method, params } = message;
   log({ method, params });
+  if (V08 && (await handleV08(id, method, params))) return;
   if (method === 'initialize') {
     if (SLOW_INIT) await new Promise((resolve) => setTimeout(resolve, 1500));
     if (FAIL_INIT) {
@@ -399,7 +551,13 @@ async function main(): Promise<void> {
       [['initialize', ''], ['session/new', ''], ['session/set_config_option', 'model'], ['session/set_config_option', 'permissionMode']],
       'already in the default mode: no set_mode; M3 has no effort select'
     );
-    assert.deepEqual(calls[0].params.clientCapabilities, { elicitation: { form: {} }, plan: {} }, 'no fs/terminal; forms for questions; plan markdown');
+    assert.deepEqual(
+      calls[0].params.clientCapabilities,
+      { elicitation: { form: {} }, plan: {}, _meta: { 'minimax-code/extensions': true } },
+      "no fs/terminal; forms for questions; plan markdown; mcode's extension notifications"
+    );
+    assert.equal((calls[0].params.clientInfo as { name: string }).name, 'aegis');
+    assert.notEqual((calls[0].params.clientInfo as { version: string }).version, '0.0.32', "the client version is the app's, not a constant");
     const mcpServers = calls[1].params.mcpServers as Array<{ type: string; name: string }>;
     assert.equal(mcpServers[0]?.name, 'aegis-sessions', 'chat sessions get the Aegis session MCP server');
     assert.equal(mcpServers[0]?.type, 'http');
@@ -563,8 +721,12 @@ async function main(): Promise<void> {
       assert.equal((event.input as { questions: Array<{ header?: string }> }).questions[0].header, 'Review the plan', "mcode's own review message heads the card");
       void adapter.respondToRequest('t1', event.requestId as string, { behavior: 'allow', updatedInput: { answers: { 'Start implementing?': 'Approve' } } });
     };
+    const askedAt = Date.now();
     await withTimeout(adapter.sendTurn({ threadId: 't1', prompt: 'PLAN it' } as never), 'plan review turn');
     assert.deepEqual(readCalls().find((call) => call.method === 'elicitation_response')?.params, { action: 'accept', content: { decision: 'approve' } });
+    // mcode 0.8.4 strands the approved plan's follow-up turn when the answer
+    // beats the end of the turn that asked: an instant answer is held back.
+    assert.ok(Date.now() - askedAt >= 1000, 'an instant answer to a plan review waits for the asking turn to end');
   }
 
   // ── A send queued behind a turn keeps one result for the batch ───────────
@@ -976,6 +1138,287 @@ async function main(): Promise<void> {
       console.warn = warn;
     }
   }
+
+  // ── Model ids in both spellings ───────────────────────────────────────────
+  {
+    const models = await import('../../src/shared/minimax-model');
+    assert.deepEqual(models.parseMinimaxModelId(FLASH), { providerId: 'minimax', modelId: 'MiniMax-M3.1-Flash', variant: 'thinking' });
+    assert.deepEqual(models.parseMinimaxModelId(M3), { providerId: 'minimax', modelId: 'MiniMax-M3', variant: '' });
+    assert.deepEqual(models.parseMinimaxModelId('m:my%20relay:gpt-x:u'), { providerId: 'my relay', modelId: 'gpt-x' });
+    assert.deepEqual(models.parseMinimaxModelId(NEW_M4), { providerId: 'minimax', modelId: 'MiniMax-M4' });
+    assert.deepEqual(models.parseMinimaxModelId(NEW_M3), { providerId: 'minimax', modelId: 'MiniMax-M3', variant: '' });
+    assert.deepEqual(models.parseMinimaxModelId(NEW_M3_THINKING), { providerId: 'minimax', modelId: 'MiniMax-M3', variant: 'thinking' });
+    assert.deepEqual(
+      models.parseMinimaxModelId('openrouter/anthropic/claude-x#high'),
+      { providerId: 'openrouter', modelId: 'anthropic/claude-x', variant: 'high' },
+      "a custom provider's model id may hold a slash of its own"
+    );
+    assert.equal(models.parseMinimaxModelId('MiniMax-M4'), null, 'a bare name is neither spelling');
+    assert.equal(models.parseMinimaxModelId('m:broken'), null);
+
+    const offered = [NEW_M4, NEW_FLASH, NEW_M3, NEW_M3_THINKING];
+    assert.equal(models.matchMinimaxModelId(M3, offered), NEW_M3);
+    assert.equal(models.matchMinimaxModelId('m:minimax:MiniMax-M3:v:thinking', offered), NEW_M3_THINKING);
+    assert.equal(models.matchMinimaxModelId(FLASH, offered), NEW_FLASH, 'an always-thinking model is listed once, without its variant');
+    assert.equal(models.matchMinimaxModelId(NEW_M4, offered), NEW_M4);
+    assert.equal(models.matchMinimaxModelId('m:minimax:Gone:v:', offered), null);
+    assert.equal(models.matchMinimaxModelId('', offered), null);
+    // …and the other way, should mcode be put back to an older version.
+    const older = [FLASH_PLAIN, FLASH, M3, 'm:minimax:MiniMax-M3:v:thinking'];
+    assert.equal(models.matchMinimaxModelId(NEW_M3, older), M3);
+    assert.equal(models.matchMinimaxModelId(NEW_M3_THINKING, older), 'm:minimax:MiniMax-M3:v:thinking');
+    assert.equal(models.matchMinimaxModelId(NEW_FLASH, older), FLASH, 'the entry mcode accepts, not the plain one it refuses');
+    // A list that holds one variant of a model (saved choices) does not stand for the other.
+    assert.equal(models.matchMinimaxModelId(NEW_M3, [NEW_M3_THINKING]), null, 'two named variants are the same only if they are');
+    assert.equal(models.matchMinimaxModelId(M3, [NEW_M3_THINKING]), null);
+    assert.equal(models.matchMinimaxModelId(NEW_FLASH, [FLASH]), FLASH);
+    assert.equal(models.matchMinimaxModelId('m:minimax:MiniMax-M3:u', offered), null, 'an old id without a variant does not pick one of several');
+
+    assert.equal(models.minimaxModelName(NEW_M3_THINKING), 'MiniMax-M3');
+    assert.equal(models.minimaxModelName(FLASH), 'MiniMax-M3.1-Flash');
+    assert.equal(models.formatMinimaxModelPath(FLASH), 'minimax/MiniMax-M3.1-Flash#thinking');
+    assert.equal(models.formatMinimaxModelPath(M3), 'minimax/MiniMax-M3');
+    assert.equal(models.formatMinimaxModelName(NEW_M3_THINKING), 'MiniMax-M3 · thinking');
+    assert.equal(models.formatMinimaxModelName('something else'), 'something else');
+
+    // The composer names a model by its catalog entry, whichever way its id is spelled.
+    const picker = await import('../../src/ui/hooks/useMinimaxModelConfig');
+    const listed = { defaultModel: NEW_M4, options: [NEW_FLASH, NEW_M3_THINKING], availableModels: [{ id: NEW_FLASH, label: 'M3.1-Flash' }, { id: NEW_M3_THINKING, label: 'M3 · thinking' }] };
+    assert.equal(picker.formatMinimaxModelLabel(FLASH, listed), 'M3.1-Flash', "a session from before the update shows the catalog's name");
+    assert.equal(picker.formatMinimaxModelLabel(NEW_M3_THINKING, listed), 'M3 · thinking');
+    assert.equal(picker.formatMinimaxModelLabel(M3, listed), 'MiniMax-M3', 'a variant the catalog does not list is not given another variant’s name');
+    assert.equal(picker.formatMinimaxModelLabel('minimax/MiniMax-M9#x'), 'MiniMax-M9 · x');
+
+    // Usage is priced and counted under the model's own name, in either spelling.
+    const cost = await import('../../src/electron/libs/agent-cost');
+    const tokens = { input_tokens: 100_000, output_tokens: 10_000, cache_read_input_tokens: 200_000 };
+    const m4Usd = (100_000 * 0.8 + 200_000 * 0.05 + 10_000 * 3.1) / 1e6;
+    const m3Usd = (100_000 * 0.3 + 200_000 * 0.06 + 10_000 * 1.2) / 1e6;
+    assert.ok(Math.abs((cost.estimateAgentApiCost('minimax', NEW_M4, tokens) ?? 0) - m4Usd) < 1e-12, 'MiniMax-M4 at its list price');
+    assert.ok(Math.abs((cost.estimateAgentApiCost('minimax', 'MiniMax-M4', tokens) ?? 0) - m4Usd) < 1e-12);
+    assert.ok(Math.abs((cost.estimateAgentApiCost('minimax', NEW_M3_THINKING, tokens) ?? 0) - m3Usd) < 1e-12);
+    assert.ok(Math.abs((cost.estimateAgentApiCost('minimax', M3, tokens) ?? 0) - m3Usd) < 1e-12);
+
+    assert.equal(cli.isMinimaxVersionAtLeast('0.8.4', '0.7.8'), true);
+    assert.equal(cli.isMinimaxVersionAtLeast('0.7.8', '0.7.8'), true);
+    assert.equal(cli.isMinimaxVersionAtLeast('0.10.0', '0.9.9'), true, 'numbers, not text');
+    assert.equal(cli.isMinimaxVersionAtLeast('0.6.12', '0.7.8'), false);
+    assert.equal(cli.isMinimaxVersionAtLeast(null, '0.7.8'), false, 'an unknown version is not assumed new enough');
+
+    assert.equal(adapterModule.parseMinimaxPromptUsage({ stopReason: 'end_turn' }), null, 'an older mcode reports no usage');
+    assert.equal(
+      adapterModule.parseMinimaxPromptUsage({ usage: { inputTokens: 1, outputTokens: 1 }, _meta: { 'minimax-code/turn': { usageIncomplete: true } } }),
+      null,
+      'figures mcode calls incomplete are not taken'
+    );
+    assert.deepEqual(
+      adapterModule.parseMinimaxPromptUsage({
+        usage: { totalTokens: 44356, inputTokens: 22088, outputTokens: 252, cachedReadTokens: 22016 },
+        _meta: { 'minimax-code/turn': { model: { providerId: 'minimax', modelId: 'MiniMax-M3.1-Flash', variant: 'thinking' }, usageIncomplete: false } },
+      }),
+      { inputTokens: 22088, outputTokens: 252, cacheReadTokens: 22016, cacheWriteTokens: 0, totalTokens: 44356, model: 'MiniMax-M3.1-Flash', providerId: 'minimax' }
+    );
+    assert.equal(adapterModule.minimaxToolInput('Task', { description: 'd', agent_name: 'explore' }).subagent_type, 'explore', 'the trace names the subagent');
+
+    // The response's figures against the log's.
+    const line = (input: number, output: number) =>
+      JSON.stringify({ message: { role: 'assistant', provider: 'minimax', model: 'MiniMax-M3.1-Flash', timestamp: 1, stopReason: 'stop', usage: { input, output, totalTokens: input + output, cost: { total: 0 } } } });
+    const logged = adapterModule.sumMinimaxTurnUsage([line(600, 60), line(500, 50)].join('\n'), 0);
+    const report = (inputTokens: number, outputTokens: number) =>
+      ({ inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: inputTokens + outputTokens, model: 'MiniMax-M3.1-Flash', providerId: 'minimax' });
+    assert.equal(adapterModule.resolveMinimaxTurnUsage(null, logged), logged, 'no report: the log');
+    assert.equal(adapterModule.resolveMinimaxTurnUsage(report(1100, 110), logged), logged, 'the same tokens: the log, priced request by request');
+    assert.equal(
+      adapterModule.resolveMinimaxTurnUsage(report(600, 60), logged),
+      logged,
+      'a request mcode made without counting it to the turn was still spent'
+    );
+    const ahead = adapterModule.resolveMinimaxTurnUsage(report(2000, 200), logged);
+    assert.deepEqual([ahead?.inputTokens, ahead?.outputTokens, ahead?.cost.estimatedCount], [2000, 200, 3], 'a trailing log: the reported tokens, the rest priced as one request');
+    const custom = adapterModule.resolveMinimaxTurnUsage({ ...report(10, 1), providerId: 'my-relay' }, null);
+    assert.deepEqual([custom?.inputTokens, custom?.cost.unpricedCount], [10, 1], "a custom provider's model is never priced as MiniMax's");
+  }
+
+  // ── mcode 0.8.4: the catalog comes with the session ───────────────────────
+  process.env.FAKE_MCODE_V08 = '1';
+  cli.invalidateMinimaxCatalog();
+  const until = async (ready: () => boolean, label: string): Promise<void> => {
+    const deadline = Date.now() + 5000;
+    while (!ready()) {
+      if (Date.now() > deadline) throw new Error(`${label} did not happen`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  {
+    resetCalls();
+    const catalog = await cli.getMinimaxModelConfig();
+    assert.deepEqual(catalog.options, [NEW_M4, NEW_FLASH, NEW_M3, NEW_M3_THINKING]);
+    assert.equal(catalog.defaultModel, NEW_M4);
+    assert.deepEqual(catalog.availableModels.map((model) => model.label), ['M4', 'M3.1-Flash', 'M3', 'M3 · thinking']);
+    const m4 = await cli.getMinimaxThinkingEfforts(NEW_M4);
+    assert.deepEqual(m4.levels, ['default', 'low', 'medium', 'high', 'xhigh', 'max'].map((id) => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1) })));
+    assert.equal(m4.defaultLevel, 'xhigh', "the account's own model defaults to the effort last used on it");
+    assert.equal((await cli.getMinimaxThinkingEfforts(null)).model, NEW_M4);
+    assert.equal((await cli.getMinimaxThinkingEfforts(NEW_FLASH)).defaultLevel, 'default', "another model defaults to its preset");
+    assert.deepEqual((await cli.getMinimaxThinkingEfforts(NEW_M3_THINKING)).levels, [], 'M3 has no effort control');
+    assert.equal((await cli.getMinimaxThinkingEfforts(FLASH)).model, NEW_FLASH, 'an id from before the update reads as the same model');
+    assert.deepEqual(readCalls().map((call) => call.method), ['initialize', 'session/new'], 'no model is tried: the catalog says it all');
+  }
+
+  // ── mcode 0.8.4: a session ────────────────────────────────────────────────
+  {
+    const v08 = new MinimaxAcpAdapter({ readDefaultModel: async () => NEW_M4 });
+    const seen: Event[] = [];
+    let reply: (event: Event) => void = () => {};
+    v08.events.on('event', (event: Event) => {
+      seen.push(event);
+      if (event.type === 'permission_request') reply(event);
+    });
+    type Result = { subtype: string; model: string; total_cost_usd: number; costSource: string; costDetails: { estimatedCount: number }; usage: Record<string, number> };
+    const resultOf = () => messagesOf(seen).find((message) => message.type === 'result') as Result | undefined;
+    const turn = async (threadId: string, prompt: string, model: string): Promise<Result> => {
+      seen.length = 0;
+      await withTimeout(v08.sendTurn({ threadId, prompt, model, minimaxPermissionMode: 'default' } as never), `0.8.4 turn ${prompt}`, 15_000);
+      const result = resultOf();
+      assert.ok(result, `${prompt} reports a result`);
+      return result;
+    };
+    const flashUsd = (input: number, output: number, cacheRead = 0) => (input * 0.15 + cacheRead * 0.015 + output * 0.6) / 1e6;
+
+    resetCalls();
+    const session = await v08.startSession({ threadId: 'v1', cwd: dir, prompt: '', model: M3, minimaxPermissionMode: 'default' } as never);
+    assert.equal(session.model, NEW_M3, 'a model saved under the old spelling is the same model under the new');
+    assert.equal(
+      readCalls().find((call) => call.method === 'session/set_config_option' && call.params.configId === 'model')?.params.value,
+      NEW_M3,
+      'and is asked for by the id this mcode offers'
+    );
+
+    // Usage from the prompt response; the title a moment after it.
+    resetCalls();
+    seen.length = 0;
+    await withTimeout(
+      v08.sendTurn({ threadId: 'v1', prompt: 'hi', model: FLASH, minimaxThinkingEffort: 'low', minimaxPermissionMode: 'default' } as never),
+      '0.8.4 first turn'
+    );
+    assert.deepEqual(
+      readCalls().filter((call) => call.method === 'session/set_config_option').map((call) => [call.params.configId, call.params.value]),
+      [['model', NEW_FLASH], ['thinkingEffort', 'low']]
+    );
+    const first = resultOf();
+    assert.deepEqual(first?.usage, { input_tokens: 21727, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 21730 });
+    assert.ok(Math.abs((first?.total_cost_usd ?? 0) - flashUsd(21727, 3)) < 1e-12);
+    assert.equal(first?.model, NEW_FLASH);
+    await until(() => seen.some((event) => event.type === 'session_title'), 'the session title');
+    assert.deepEqual(
+      seen.filter((event) => event.type === 'session_title').map((event) => [event.provider, event.title]),
+      [['minimax', 'Reply with exactly OK']],
+      'mcode names the session after its first reply'
+    );
+
+    // The response reports the turn; the log never does.
+    const noLog = await turn('v1', 'NOLOG', FLASH);
+    assert.deepEqual(noLog.usage, { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0, total_tokens: 6100 });
+    assert.ok(Math.abs(noLog.total_cost_usd - flashUsd(1000, 100, 5000)) < 1e-12, 'priced as one request when the log has none');
+    assert.equal(noLog.costSource, 'estimated');
+
+    // The log trails the response: its request keeps its price, the rest is priced as one.
+    const trailing = await turn('v1', 'TRAIL', FLASH);
+    assert.deepEqual(trailing.usage, { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 1100 });
+    assert.ok(Math.abs(trailing.total_cost_usd - flashUsd(1000, 100)) < 1e-12);
+    assert.equal(trailing.costDetails.estimatedCount, 2);
+
+    // Figures mcode calls incomplete: the log is the source, as on an older mcode.
+    const incomplete = await turn('v1', 'INCOMPLETE', FLASH);
+    assert.deepEqual(incomplete.usage, { input_tokens: 70, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 77 });
+
+    // A subagent: its transcript under the Task card, its usage in the turn's.
+    resetCalls();
+    const delegated = await turn('v1', 'DELEGATE', FLASH);
+    const nestedOf = () => messagesOf(seen).filter((message) => message.parentToolUseId === 'call_task');
+    const nestedBlocks = () => nestedOf().flatMap((message) => ((message.message as { content?: Block[] })?.content || []));
+    await until(() => nestedBlocks().some((block) => block.text === 'One file.'), "the subagent's last message");
+    const latest = new Map<string, Record<string, unknown>>();
+    for (const message of nestedOf()) latest.set(message.uuid as string, message);
+    const ordered = [...latest.values()].sort((left, right) => (left.createdAt as number) - (right.createdAt as number));
+    assert.deepEqual(
+      ordered.flatMap((message) => ((message.message as { content: Block[] }).content)).map((block) => [block.type, block.thinking ?? block.text ?? block.name ?? block.content]),
+      [['thinking', 'Glob first.'], ['text', 'Looking.'], ['tool_use', 'Glob'], ['tool_result', 'a.txt'], ['text', 'One file.']],
+      "the subagent's own steps, in order, without the task it was given"
+    );
+    assert.equal(nestedBlocks().find((block) => block.type === 'tool_use')?.id, 'mvs_child_mvs_fresh:call_glob', "a subagent's call ids are kept apart from the session's");
+    assert.equal(new Set(nestedOf().map((message) => message.uuid)).size, nestedOf().length, 'nothing is shown twice');
+    assert.equal(
+      (contentBlocks(seen, 'tool_use').filter((block) => block.id === 'call_task').at(-1)?.input as { subagent_type?: string }).subagent_type,
+      'explore'
+    );
+    assert.deepEqual(
+      delegated.usage,
+      { input_tokens: 400, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 440 },
+      'what the subagent spent is in its own session, and counts'
+    );
+    assert.ok(Math.abs(delegated.total_cost_usd - flashUsd(400, 40)) < 1e-12);
+    const reads = readCalls().filter((call) => call.method === 'mcode/session/delegation/transcript');
+    assert.ok(reads.length >= 2 && reads.length <= 4, `the transcript is read when it starts and when it ends, not on every list (${reads.length})`);
+    assert.deepEqual(reads[0].params, { sessionId: 'mvs_fresh', targetSessionId: 'mvs_child_mvs_fresh', limit: 100 });
+    const next = await turn('v1', 'hi', FLASH);
+    assert.equal(next.usage.input_tokens, 21727, "a subagent's usage is counted once");
+
+    // A replaced model: a note of its own, and the usage under the model that answered.
+    const replaced = await turn('v1', 'REPLACED', NEW_M4);
+    assert.deepEqual(
+      contentBlocks(seen, 'text').map((block) => block.text),
+      ['Model replacement: requested minimax/MiniMax-M4, served by minimax/MiniMax-M3.1-Flash (fallback: capacity).', 'Answer.'],
+      'the notice does not run into the answer'
+    );
+    assert.equal(replaced.model, 'minimax/MiniMax-M3.1-Flash');
+    assert.ok(Math.abs(replaced.total_cost_usd - flashUsd(20, 2)) < 1e-12);
+    assert.equal((await turn('v1', 'hi', FLASH)).model, NEW_FLASH, 'the next turn is the session model again');
+
+    // 0.8.4 asks for a plan's review before it sends the plan: still a plan
+    // review (held like one), and the plan marks no later question as one.
+    resetCalls();
+    const asked: Array<{ header?: string }> = [];
+    reply = (event) => {
+      const question = (event.input as { questions: Array<{ question: string; header?: string; options: Array<{ label: string }> }> }).questions[0];
+      asked.push({ header: question.header });
+      void v08.respondToRequest('v1', event.requestId as string, { behavior: 'allow', updatedInput: { answers: { [question.question]: question.options[0].label } } });
+    };
+    let startedAt = Date.now();
+    await turn('v1', 'PLANLATE', FLASH);
+    assert.ok(Date.now() - startedAt >= 1000, 'a review that comes before its plan is still held back');
+    assert.deepEqual(readCalls().find((call) => call.method === 'elicitation_response')?.params, { action: 'accept', content: { 'plan-review': 'approve' } });
+    assert.deepEqual(messagesOf(seen).filter((message) => message.type === 'proposed_plan').map((plan) => plan.planMarkdown), ['# Late plan']);
+    startedAt = Date.now();
+    await turn('v1', 'ASKPLAIN', FLASH);
+    assert.equal(asked.at(-1)?.header, undefined, "a later question is not headed as the earlier plan's approval");
+    assert.ok(Date.now() - startedAt < 1000, 'nor held back like one');
+    reply = () => {};
+
+    // Fork: a new session, made by a process of its own.
+    resetCalls();
+    assert.equal(v08.capabilities.forkThread, true);
+    assert.equal(await v08.forkThread({ cwd: dir, providerThreadId: 'mvs_fresh' }), 'mvs_fork_of_mvs_fresh');
+    assert.deepEqual(
+      readCalls().map((call) => [call.method, call.params.sessionId ?? '']),
+      [['initialize', ''], ['session/fork', 'mvs_fresh'], ['session/close', 'mvs_fork_of_mvs_fresh']]
+    );
+    await v08.stopSession('v1');
+
+    // A resumed session lists the subagents of its earlier turns: already counted.
+    const oldChildDir = path.join(dataDir, 'v2', 'sessions', '2026', '10', '20', `06-21-49-369-session_${Buffer.from('mvs_old_child').toString('base64url')}`);
+    mkdirSync(oldChildDir, { recursive: true });
+    writeFileSync(
+      path.join(oldChildDir, 'messages.jsonl'),
+      `${JSON.stringify({ message: { role: 'assistant', provider: 'minimax', model: 'MiniMax-M3.1-Flash', timestamp: 1500, stopReason: 'stop', usage: { input: 9999, output: 99, totalTokens: 10098, cost: { total: 0 } } } })}\n`
+    );
+    await v08.startSession({ threadId: 'v2', cwd: dir, prompt: '', resumeSessionId: 'mvs_with_history', minimaxPermissionMode: 'default' } as never);
+    const resumed = await turn('v2', 'hi', NEW_FLASH);
+    assert.equal(resumed.usage.input_tokens, 21727, "an earlier turn's subagent is not counted again");
+    assert.equal(messagesOf(seen).some((message) => message.parentToolUseId), false);
+    await v08.stopSession('v2');
+  }
+  delete process.env.FAKE_MCODE_V08;
 
   console.log('minimax-acp-adapter: ok');
 }
