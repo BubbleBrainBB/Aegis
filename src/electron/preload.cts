@@ -277,6 +277,7 @@ contextBridge.exposeInMainWorld('electron', {
     history: (pageId: string) => ipcRenderer.invoke('page-history', pageId),
     files: (pageId: string) => ipcRenderer.invoke('page-files', pageId),
     setFocus: (sessionId: string, pageId: string | null) => ipcRenderer.invoke('page-focus', sessionId, pageId),
+    grantCommentWrites: (sessionId: string, pageId: string) => ipcRenderer.invoke('page-comment-grant', sessionId, pageId),
     exportMarkdown: (pageId: string) => ipcRenderer.invoke('page-export', pageId),
     comments: (pageId: string) => ipcRenderer.invoke('page-comments', pageId),
     addComment: (pageId: string, draft: unknown) => ipcRenderer.invoke('page-comment-add', pageId, draft),

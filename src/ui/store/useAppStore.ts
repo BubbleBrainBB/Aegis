@@ -2806,6 +2806,7 @@ export const useAppStore = create<Store>()(
           ...(request.submit ? { submit: true } : {}),
           ...(request.submit && request.effectivePrompt ? { effectivePrompt: request.effectivePrompt } : {}),
           ...(request.submit && request.design ? { design: request.design } : {}),
+          ...(request.submit && request.startDraft ? { startDraft: true } : {}),
           source: request.source,
           nonce: Date.now(),
         },

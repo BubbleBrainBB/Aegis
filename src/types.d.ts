@@ -197,6 +197,8 @@ declare global {
       files: (pageId: string) => Promise<{ cwd: string; filePath: string } | null>;
       /** Says which page a conversation floats over in Pages, so its agent is told with each message; null when none. */
       setFocus: (sessionId: string, pageId: string | null) => Promise<void>;
+      /** The person sent the conversation a comment on the page: changing it and replying there need no approval in that conversation. */
+      grantCommentWrites: (sessionId: string, pageId: string) => Promise<void>;
       /** Asks where, then saves the page there as a Markdown file. `ok` false without an error when the person backed out. */
       exportMarkdown: (pageId: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
       /** The states a page was in before someone else changed it, latest first. */

@@ -800,6 +800,8 @@ export interface ChatInjectionRequest {
   effectivePrompt?: string;
   /** With submit: the design comment thread this message was sent from. */
   design?: import('../shared/types').DesignPromptRef;
+  /** With submit: a conversation not started yet is started with `text` as its first message. Without it such a conversation takes nothing. */
+  startDraft?: boolean;
   nonce: number;
   source?: string;
 }

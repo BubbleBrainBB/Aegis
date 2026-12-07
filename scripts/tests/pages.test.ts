@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
-import { forgetPageFocus, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
+import { forgetPageFocus, grantCommentWrites, isGrantedCommentWrite, moveCommentGrants, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
 import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
 import { describePageEdited, pageAncestors, pageFamilyRows, pageTreeRows, recentPages } from '../../src/ui/utils/page-tree';
 import { isRemotePageImage, pagePreviewBlocks } from '../../src/ui/utils/page-preview';
@@ -749,6 +749,33 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     setPageFocus('session-1', null);
     forgetPageFocus('session-1');
     assert.equal(pageContextText(null, store), '');
+  }],
+  ['comments: a conversation sent a comment on a page changes it and replies there without asking, and nothing else', () => {
+    const page = 'pg_0000000000c1';
+    const other = 'pg_0000000000c2';
+    const update = (pageId: string) => ({ pageId, expectedRevision: 1, edits: [{ find: 'a', replace: 'b' }] });
+    assert.equal(isGrantedCommentWrite('draft-c', 'mcp__aegis-sessions__page_update', update(page)), false, 'before any comment, a change asks');
+    grantCommentWrites('draft-c', page);
+    grantCommentWrites('draft-c', 'not-a-page');
+    // The draft is sent and lives on under another id: what it was granted goes with it.
+    moveCommentGrants('draft-c', 'session-c');
+    assert.equal(isGrantedCommentWrite('draft-c', 'page_update', update(page)), false);
+    assert.equal(isGrantedCommentWrite('session-c', 'mcp__aegis-sessions__page_update', update(page)), true, 'a change to that page');
+    assert.equal(isGrantedCommentWrite('session-c', 'mcp_aegis-design_page_reply', { pageId: page, commentId: 'cm_000000000001', text: 'Done.' }), true, 'a reply on it');
+    // Agents that ask with a card of their own: the tool and its arguments are in it.
+    assert.equal(isGrantedCommentWrite('session-c', 'Reply to page comment', { kind: 'acp-permission', toolName: 'page_reply', toolCall: { rawInput: { pageId: page, commentId: 'cm_000000000001', text: 'x' } } }), true);
+    assert.equal(isGrantedCommentWrite('session-c', 'mcp__aegis-sessions__page_update', { kind: 'acp-permission', toolCall: { rawInput: update(other) } }), false);
+    // Another page, a new page, another conversation, another tool: they still ask.
+    assert.equal(isGrantedCommentWrite('session-c', 'page_update', update(other)), false, 'another page');
+    assert.equal(isGrantedCommentWrite('session-c', 'page_create', { title: 'New', pageId: page }), false, 'a new page');
+    assert.equal(isGrantedCommentWrite('session-d', 'page_update', update(page)), false, 'another conversation');
+    assert.equal(isGrantedCommentWrite('session-c', 'Bash', { pageId: page, command: 'rm -rf /' }), false, 'no page tool');
+    assert.equal(isGrantedCommentWrite('session-c', 'aegis-other_page_update', update(page)), true, 'a page tool from any of the app\'s own servers');
+    assert.equal(isGrantedCommentWrite('session-c', 'evil_page_update', update(page)), false, 'a look-alike from another server');
+    assert.equal(isGrantedCommentWrite(null, 'page_update', update(page)), false);
+    // Forgotten with the conversation.
+    forgetPageFocus('session-c');
+    assert.equal(isGrantedCommentWrite('session-c', 'page_update', update(page)), false);
   }],
   ['chat: a turn\'s row names each page it made or changed, once, and none it only read or failed on', () => {
     const use = (id: string, name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id, name, input });

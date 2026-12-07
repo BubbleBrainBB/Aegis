@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PageComment, PageInfo } from '../../../shared/pages';
 import { ensurePagesLoaded, usePageStore } from '../../store/usePageStore';
-import type { CodexModelConfig } from '../../types';
+import type { AgentProvider, CodexModelConfig } from '../../types';
 import { MainSheet } from '../MainSheet';
 import { AllPages } from './AllPages';
-import { PageAgentDock, askInPageDock } from './PageAgentDock';
+import { PageAgentDock, askInPageDock, sendCommentInPageDock } from './PageAgentDock';
 import { PageEditor } from './PageEditor';
 import './pages.css';
 
@@ -24,6 +24,12 @@ export function PagesView({ codexModelConfig }: { codexModelConfig: CodexModelCo
   const loaded = usePageStore((state) => state.loaded);
   const activePageId = usePageStore((state) => state.activePageId);
   const page = useMemo(() => pages.find((entry) => entry.id === activePageId) ?? null, [pages, activePageId]);
+  /** Comments handed to an agent go to the conversation that floats over the page. */
+  const dockSession = usePageStore((state) => (activePageId ? state.dockSessions[activePageId] : undefined)) ?? null;
+  const commentTarget = useMemo(
+    () => (page ? { sessionId: dockSession, pick: true, send: (comment: PageComment, provider: AgentProvider | null) => sendCommentInPageDock(page, comment, provider) } : undefined),
+    [dockSession, page],
+  );
   const [scrolled, setScrolled] = useState(false);
   /** Where the open page puts its name and its controls. */
   const [titleHost, setTitleHost] = useState<HTMLDivElement | null>(null);
@@ -69,6 +75,7 @@ export function PagesView({ codexModelConfig }: { codexModelConfig: CodexModelCo
             titleHost={titleHost}
             toolbarHost={toolbarHost}
             onAsk={(about: { passage?: string; comment?: PageComment }) => askInPageDock(page, about)}
+            commentTarget={commentTarget}
           >
             <PageAgentDock page={page} codexModelConfig={codexModelConfig} />
           </PageEditor>

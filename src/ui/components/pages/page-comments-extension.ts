@@ -9,32 +9,44 @@ export interface PageCommentAnchor {
   prefix: string;
 }
 
-/** The open threads whose passages an editor marks. */
+/** The id the passage of a comment being written is marked under. */
+export const PAGE_COMMENT_DRAFT = 'draft';
+
+/** The open threads whose passages an editor marks, and the passage of a comment being written. */
 export const setPageComments = StateEffect.define<PageCommentAnchor[]>();
+/** The thread whose passage stands out: the one its card is open for. */
+export const setPageCommentActive = StateEffect.define<string | null>();
 
 const openFacet = Facet.define<(commentId: string) => void, ((commentId: string) => void) | null>({ combine: (values) => values[0] ?? null });
 
 interface CommentsValue {
   anchors: PageCommentAnchor[];
+  active: string | null;
   decorations: DecorationSet;
 }
 
-function build(state: EditorState, anchors: PageCommentAnchor[]): CommentsValue {
-  if (!anchors.length) return { anchors, decorations: Decoration.none };
+function build(state: EditorState, anchors: PageCommentAnchor[], active: string | null): CommentsValue {
+  if (!anchors.length) return { anchors, active, decorations: Decoration.none };
   const text = state.doc.toString();
   const ranges = anchors.flatMap((anchor) => {
     const found = locatePageQuote(text, anchor.quote, anchor.prefix);
-    return found ? [Decoration.mark({ class: 'aegis-page-commented', attributes: { 'data-page-comment': anchor.id } }).range(found.from, found.to)] : [];
+    const current = anchor.id === active || anchor.id === PAGE_COMMENT_DRAFT;
+    return found
+      ? [Decoration.mark({ class: current ? 'aegis-page-commented is-active' : 'aegis-page-commented', attributes: { 'data-page-comment': anchor.id } }).range(found.from, found.to)]
+      : [];
   });
-  return { anchors, decorations: Decoration.set(ranges, true) };
+  return { anchors, active, decorations: Decoration.set(ranges, true) };
 }
 
 const commentsField = StateField.define<CommentsValue>({
-  create: () => ({ anchors: [], decorations: Decoration.none }),
+  create: () => ({ anchors: [], active: null, decorations: Decoration.none }),
   update(value, transaction) {
-    let anchors = value.anchors;
-    for (const effect of transaction.effects) if (effect.is(setPageComments)) anchors = effect.value;
-    return anchors === value.anchors && !transaction.docChanged ? value : build(transaction.state, anchors);
+    let { anchors, active } = value;
+    for (const effect of transaction.effects) {
+      if (effect.is(setPageComments)) anchors = effect.value;
+      if (effect.is(setPageCommentActive)) active = effect.value;
+    }
+    return anchors === value.anchors && active === value.active && !transaction.docChanged ? value : build(transaction.state, anchors, active);
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
@@ -55,7 +67,7 @@ export function pageComments(onOpen: (commentId: string) => void): Extension {
         const marked = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-page-comment]') : null;
         const id = marked?.dataset.pageComment;
         // A click that selects text is not a click on the comment.
-        if (!id || !view.state.selection.main.empty) return false;
+        if (!id || id === PAGE_COMMENT_DRAFT || !view.state.selection.main.empty) return false;
         view.state.facet(openFacet)?.(id);
         return false;
       },

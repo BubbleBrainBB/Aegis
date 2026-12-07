@@ -11,6 +11,7 @@ import { designToolNameOf } from '../../shared/design-tools';
 import { isPageReadTool, isPageWriteTool, pageWriteScope } from '../../shared/pages';
 import { getPageStore } from './pages';
 import { pageWriteTarget } from './pages/tools';
+import { isGrantedCommentWrite } from './pages/focus';
 import { WidgetDraftTracker, trackMessagesStreamEvent } from './widget-draft';
 import { toClaudeContentBlocks } from './claude-message-content';
 import type {
@@ -1291,6 +1292,12 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
                 behavior: 'deny' as const,
                 message: `${toolName} requires permission, and this session is in Don't Ask mode.`,
               };
+            }
+
+            // The person sent this conversation a comment on the page: changing it and replying
+            // there go ahead in a mode that would ask (the change still waits in the page for them to accept).
+            if (isGrantedCommentWrite(session.id, toolName, updatedInput)) {
+              return { behavior: 'allow' as const, updatedInput };
             }
 
             const approvalKey = buildClaudeToolApprovalKey(toolName, updatedInput);

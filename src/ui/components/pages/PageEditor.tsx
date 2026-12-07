@@ -18,10 +18,14 @@ import {
   type PageHistoryEntry,
   type PageInfo,
 } from '../../../shared/pages';
+import { useAgentReadiness } from '../../hooks/useAgentReadiness';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
+import { useAppStore } from '../../store/useAppStore';
 import { usePageStore } from '../../store/usePageStore';
+import type { AgentProvider } from '../../types';
 import { askAgentAboutPage, copyPageLink, removePageWithConfirm } from '../../utils/page-actions';
 import { describePageEdited } from '../../utils/page-tree';
+import { loadPreferredProvider } from '../../utils/provider';
 import { PROVIDERS } from '../../utils/provider-catalog';
 import { Download, History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
 import { ProjectMarkdownEditor, type MarkdownEditorNoteLink } from '../ProjectMarkdownEditor';
@@ -36,8 +40,10 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { PageComments } from './PageComments';
-import { pageCommentRange, pageComments, setPageComments } from './page-comments-extension';
+import { usePageDockShowsChat } from './PageAgentDock';
+import { PageCommentCards, type CommentCardsMode } from './PageCommentCards';
+import { PageComments, type PageCommentsApi } from './PageComments';
+import { PAGE_COMMENT_DRAFT, pageCommentRange, pageComments, setPageCommentActive, setPageComments } from './page-comments-extension';
 import { usePageEditorMenus, type PagePassage } from './page-editor-menus';
 import { pageBlockDrag } from './page-block-drag-extension';
 import { pagePlaceholder } from './page-placeholder-extension';
@@ -58,6 +64,19 @@ const SMALL_BUTTON =
   'no-drag inline-flex h-[26px] flex-shrink-0 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-tertiary)]';
 const SMALL_BUTTON_PRIMARY =
   'no-drag inline-flex h-[26px] flex-shrink-0 items-center gap-1 rounded-md border border-[var(--text-primary)] bg-[var(--text-primary)] px-2.5 text-[12px] font-medium text-[var(--bg-primary)] transition-opacity hover:opacity-90';
+
+/** The text's column is at least this wide where comment cards stand in the margin beside it. */
+const COMMENT_MARGIN_MIN_WIDTH = 900;
+/** How long a comment sent to an agent shows it at work before its conversation is seen to run. */
+const COMMENT_ASK_GRACE_MS = 20_000;
+
+/** The conversation a page's comments are sent to an agent in. */
+export interface PageCommentTarget {
+  sessionId: string | null;
+  /** Whether another agent than that conversation's can be picked. */
+  pick: boolean;
+  send: (comment: PageComment, provider: AgentProvider | null) => void;
+}
 
 /** Who wrote something, as a label: an agent by its name, the person as "You". */
 export function pageEditorLabel(editedBy: string | null): string {
@@ -84,6 +103,7 @@ export function PageEditor({
   titleHost,
   toolbarHost,
   onAsk,
+  commentTarget,
   children,
 }: {
   page: PageInfo;
@@ -93,6 +113,8 @@ export function PageEditor({
   toolbarHost?: HTMLElement | null;
   /** Hands the page, a passage of it or a comment on it to an agent; by default a new task with the page beside it. */
   onAsk?: (about: { passage?: string; comment?: PageComment }) => void;
+  /** Where a comment is sent when it is handed to an agent; without it comments are the person's own notes. */
+  commentTarget?: PageCommentTarget;
   /** Drawn over the text, inside its column: the conversation that floats there in Pages. */
   children?: ReactNode;
 }) {
@@ -117,6 +139,14 @@ export function PageEditor({
   /** The passage of a comment being written. */
   const [commentDraft, setCommentDraft] = useState<(PagePassage & { prefix: string }) | null>(null);
   const [activeComment, setActiveComment] = useState<string | null>(null);
+  /** What scrolls with the text; the comment cards are laid over it. */
+  const [cardsHost, setCardsHost] = useState<HTMLElement | null>(null);
+  /** Whether the text's column is wide enough for comment cards beside it. */
+  const [roomy, setRoomy] = useState(false);
+  /** The agent picked for comments instead of the conversation's own. */
+  const [pickedAgent, setPickedAgent] = useState<AgentProvider | null>(null);
+  const commentSend = usePageStore((state) => state.commentSend);
+  const commentAsks = usePageStore((state) => state.commentAsks);
   const [earlier, setEarlier] = useState<PageEarlierState | null>(null);
   /** The page as the store last had it. */
   const storedRef = useRef<PageDocument | null>(null);
@@ -129,6 +159,16 @@ export function PageEditor({
   const timerRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
+  /** Told whenever the editor laid its text out anew: the comment cards follow. */
+  const geometryRef = useRef(new Set<() => void>());
+  const subscribeGeometry = useCallback((listener: () => void) => {
+    geometryRef.current.add(listener);
+    return () => {
+      geometryRef.current.delete(listener);
+    };
+  }, []);
+  const getView = useCallback(() => viewRef.current, []);
 
   /** The review as it stands: the editor's while it is there, else the stored one. */
   const reviewBase = useCallback((): string | null => {
@@ -256,12 +296,84 @@ export function PageEditor({
   }, [changed, loadComments, pageId]);
 
   const openComments = useMemo(() => comments.filter((comment) => comment.resolvedAt === null), [comments]);
-  const anchors = useMemo(() => openComments.map(({ id, quote, prefix }) => ({ id, quote, prefix })), [openComments]);
+  // The passage of a comment being written is marked like the others.
+  const anchors = useMemo(() => {
+    const open = openComments.map(({ id, quote, prefix }) => ({ id, quote, prefix }));
+    return commentDraft ? [...open, { id: PAGE_COMMENT_DRAFT, quote: commentDraft.text, prefix: commentDraft.prefix }] : open;
+  }, [commentDraft, openComments]);
   const anchorsRef = useRef(anchors);
   anchorsRef.current = anchors;
   useEffect(() => {
     viewRef.current?.dispatch({ effects: setPageComments.of(anchors) });
   }, [anchors]);
+  const activeCommentRef = useRef(activeComment);
+  activeCommentRef.current = activeComment;
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: setPageCommentActive.of(activeComment) });
+  }, [activeComment]);
+  // A thread that was resolved or deleted is no longer the open one.
+  useEffect(() => {
+    if (activeComment && !openComments.some((comment) => comment.id === activeComment)) setActiveComment(null);
+  }, [activeComment, openComments]);
+
+  // Comments handed to an agent: who they go to, and which threads an agent is at work on.
+  const targetSession = commentTarget?.sessionId ?? null;
+  const targetAgent = useAppStore((state) => (targetSession ? state.sessions[targetSession]?.provider : undefined));
+  const commentAgent: AgentProvider | null = commentTarget ? (pickedAgent ?? targetAgent ?? loadPreferredProvider()) : null;
+  const readiness = useAgentReadiness(null, Boolean(commentTarget?.pick));
+  const commentAgents = useMemo<AgentProvider[]>(() => {
+    if (!commentTarget?.pick || !commentAgent) return [];
+    const ready = readiness.entries.filter((entry) => entry.state === 'ready').map((entry) => entry.provider);
+    return ready.includes(commentAgent) ? ready : [commentAgent, ...ready];
+  }, [commentAgent, commentTarget?.pick, readiness.entries]);
+  // A conversation that started with a comment is another one from then on: the threads follow it.
+  const promotion = useAppStore((state) => state.draftPromotion);
+  useEffect(() => {
+    if (!promotion) return;
+    const pagesNow = usePageStore.getState();
+    for (const [commentId, ask] of Object.entries(pagesNow.commentAsks)) {
+      if (ask.sessionId === promotion.from) pagesNow.noteCommentAsk(commentId, { ...ask, sessionId: promotion.to });
+    }
+  }, [promotion]);
+  // A thread shows its agent at work for as long as the turn it started runs: the agent's
+  // reply in the thread comes before the end of its turn, which may still change the page
+  // or wait for an approval. A turn that waits for one says so in the thread too.
+  const workingKey = useAppStore((state) => {
+    const at = Date.now();
+    const newest = new Map<string, number>();
+    for (const ask of Object.values(commentAsks)) newest.set(ask.sessionId, Math.max(newest.get(ask.sessionId) ?? 0, ask.at));
+    const busy: string[] = [];
+    for (const comment of openComments) {
+      const ask = commentAsks[comment.id];
+      const last = comment.messages[comment.messages.length - 1];
+      if (!ask || !last) continue;
+      const session = state.sessions[ask.sessionId];
+      const running = session ? session.status === 'running' || session.status === 'stopping' || state.pendingDraftSessionId === session.id : false;
+      // After the agent's answer, only the turn this thread started is its own; a later one is another thread's.
+      // Until its conversation is seen at work, a comment just sent counts as being worked on; a turn
+      // that started after it and is over (an error, a usage limit) ends that.
+      const messages = session?.messages ?? [];
+      const prompt = messages.findIndex((message) => message.type === 'user_prompt' && (message.createdAt ?? 0) >= ask.at - 1000);
+      const ended = prompt >= 0 && messages.slice(prompt + 1).some((message) => message.type === 'result');
+      const own = last.author === null ? running || (!ended && at - ask.at < COMMENT_ASK_GRACE_MS) : running && newest.get(ask.sessionId) === ask.at;
+      if (!own) continue;
+      const waiting = running && (session?.permissionRequests?.length ?? 0) > 0;
+      busy.push(`${comment.id}:${session?.provider ?? ask.provider}:${waiting ? 'waiting' : 'working'}`);
+    }
+    return busy.join(',');
+  });
+  const working = useMemo(
+    () =>
+      new Map(
+        workingKey
+          ? workingKey.split(',').map((entry) => {
+              const [id, provider, state] = entry.split(':');
+              return [id, { provider: provider as AgentProvider, waiting: state === 'waiting' }] as const;
+            })
+          : [],
+      ),
+    [workingKey],
+  );
 
   // The stored review goes to the editor whenever the stored page was taken
   // over; after the editor's own effect has put that page's text in.
@@ -285,7 +397,9 @@ export function PageEditor({
     onAsk: (passage) => ask({ passage: passage?.text }),
     onComment: (passage) => {
       setCommentDraft({ ...passage, prefix: textRef.current.slice(Math.max(0, passage.from - PAGE_LIMITS.commentPrefix), passage.from) });
-      setCommentsOpen(true);
+      setActiveComment(null);
+      // The passage is marked from here on; the selection, and the bar over it, give way to the comment's field.
+      viewRef.current?.dispatch({ selection: { anchor: passage.to } });
     },
   });
   // Built into the editor once: what they call goes through refs.
@@ -293,8 +407,8 @@ export function PageEditor({
     () => [
       pageReview({ onChange: () => scheduleSaveRef.current() }),
       pageComments((commentId) => {
+        setCommentDraft(null);
         setActiveComment(commentId);
-        setCommentsOpen(true);
       }),
       pagePlaceholder("Write or type '/' for commands…"),
       pageBlockDrag(),
@@ -302,6 +416,10 @@ export function PageEditor({
         setChanges(pageReviewCount(update.state));
         const next = { undo: undoDepth(update.state) > 0, redo: redoDepth(update.state) > 0 };
         setSteps((previous) => (previous.undo === next.undo && previous.redo === next.redo ? previous : next));
+        // Lines changed, wrapped differently or came into view, or the marked passages changed: the comment cards follow.
+        if (update.docChanged || update.geometryChanged || update.viewportChanged || update.transactions.some((transaction) => transaction.effects.length > 0)) {
+          for (const listener of geometryRef.current) listener();
+        }
       }),
       ...menus.extensions,
     ],
@@ -313,6 +431,8 @@ export function PageEditor({
     const review = storedRef.current?.review;
     if (view && review) view.dispatch({ effects: setPageReview.of({ base: review.content, by: review.by }) });
     if (view && anchorsRef.current.length) view.dispatch({ effects: setPageComments.of(anchorsRef.current) });
+    if (view && activeCommentRef.current) view.dispatch({ effects: setPageCommentActive.of(activeCommentRef.current) });
+    setCardsHost(view ? view.dom.closest<HTMLElement>('.aegis-md-canvas') : null);
     if (!view) {
       setChanges(0);
       setSteps({ undo: false, redo: false });
@@ -382,13 +502,26 @@ export function PageEditor({
     }
   };
 
-  const addComment = async (body: string) => {
+  /** Hands a thread to the agent. What is typed is saved first: the agent reads the page as it stands. */
+  const sendComment = (comment: PageComment) => {
+    if (!commentTarget) return;
+    void save().then(() => commentTarget.send(comment, pickedAgent));
+  };
+
+  /** A thread as it now is takes the place of the one shown, ahead of the next reading of them all. */
+  const adoptComment = (comment: PageComment) => {
+    setComments((list) => (list.some((entry) => entry.id === comment.id) ? list.map((entry) => (entry.id === comment.id ? comment : entry)) : [...list, comment]));
+  };
+
+  const addComment = async (body: string, toAgent: boolean) => {
     if (!commentDraft) return;
     const result = await window.electron.pages.addComment(pageId, { quote: commentDraft.text, prefix: commentDraft.prefix, text: body }).catch(() => null);
     if (!aliveRef.current) return;
     if (result?.ok) {
+      adoptComment(result.comment);
       setCommentDraft(null);
       setActiveComment(result.comment.id);
+      if (toAgent) sendComment(result.comment);
       loadComments();
     } else {
       toast.error(result?.error ?? 'The comment could not be saved.');
@@ -405,6 +538,40 @@ export function PageEditor({
       .finally(loadComments);
   };
 
+  const commentsApi: PageCommentsApi = {
+    agent: commentAgent,
+    agents: commentAgents,
+    onPickAgent: (provider) => setPickedAgent(provider === targetAgent ? null : provider),
+    working: (commentId) => working.get(commentId) ?? null,
+    onReply: (comment, body) => {
+      // A thread an agent is part of goes on with it: the reply is its next message.
+      const withAgent = Boolean(commentTarget) && (comment.messages.some((message) => message.author !== null) || Boolean(commentAsks[comment.id]));
+      void window.electron.pages
+        .replyToComment(comment.id, body)
+        .then((result) => {
+          if (!aliveRef.current) return;
+          if (!result.ok) {
+            toast.error(result.error ?? 'The reply could not be saved.');
+            return;
+          }
+          adoptComment(result.comment);
+          if (withAgent) sendComment(result.comment);
+        })
+        .catch(() => {})
+        .finally(loadComments);
+    },
+    onResolve: (comment, resolved) => onComments(window.electron.pages.resolveComment(comment.id, resolved)),
+    onRemove: (comment) => onComments(window.electron.pages.removeComment(comment.id)),
+    onSend: sendComment,
+  };
+
+  const cancelCommentDraft = useCallback(() => setCommentDraft(null), []);
+  /** Opens a thread's card, or with null puts the open one down. Opening one ends a comment being written. */
+  const activateComment = useCallback((commentId: string | null) => {
+    setActiveComment(commentId);
+    if (commentId) setCommentDraft(null);
+  }, []);
+
   const jumpToComment = (comment: PageComment) => {
     setActiveComment(comment.id);
     const view = viewRef.current;
@@ -413,6 +580,20 @@ export function PageEditor({
   };
 
   const words = useMemo(() => countPageWords(text), [text]);
+
+  // Comment cards stand in the margin where the column is wide enough and the
+  // page's conversation is not open in that corner; elsewhere the open thread
+  // shows over the text. With the list of all threads open, they are there.
+  const dockChat = usePageDockShowsChat(pageId) && Boolean(children);
+  useEffect(() => {
+    const column = columnRef.current;
+    if (!column) return;
+    const observer = new ResizeObserver(([entry]) => setRoomy(entry.contentRect.width >= COMMENT_MARGIN_MIN_WIDTH));
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [loaded]);
+  const cardsMode: CommentCardsMode | null = commentsOpen || earlier ? null : roomy && !dockChat ? 'margin' : 'popover';
+  const marginCards = cardsMode === 'margin' && (openComments.length > 0 || commentDraft !== null);
 
   if (!loaded) return null;
 
@@ -472,7 +653,11 @@ export function PageEditor({
           title="Comments"
           aria-pressed={commentsOpen}
           data-page-comments-toggle
-          onClick={() => setCommentsOpen((open) => !open)}
+          onClick={() => {
+            setCommentsOpen((open) => !open);
+            // A comment being written stays with its field: the list has none of its own unless it is open.
+            if (commentsOpen) setCommentDraft(null);
+          }}
           className={`${TOOL_BUTTON} ${commentsOpen ? 'bg-[var(--sidebar-item-hover)] text-[var(--text-primary)]' : ''}`}
         >
           <MessageCircle className="h-[15px] w-[15px]" strokeWidth={1.6} />
@@ -536,11 +721,11 @@ export function PageEditor({
   );
 
   return (
-    <div ref={rootRef} className="aegis-page-editor relative flex min-h-0 flex-1" data-page-editor={pageId}>
+    <div ref={rootRef} className="aegis-page-editor relative flex min-h-0 flex-1" data-page-editor={pageId} data-page-comment-margin={marginCards ? '' : undefined}>
       {titleHost ? createPortal(titleField, titleHost) : null}
       {toolbarHost ? createPortal(toolbar, toolbarHost) : null}
       {earlier ? null : menus.overlays}
-      <div className="aegis-page-column relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={columnRef} className="aegis-page-column relative flex min-h-0 min-w-0 flex-1 flex-col">
       {earlier ? (
         <div className="flex min-h-0 flex-1 flex-col" data-page-earlier={earlier.revision}>
           <div className="flex h-10 flex-shrink-0 items-center gap-2 border-b border-[var(--border)] px-4 text-[13px]">
@@ -581,17 +766,33 @@ export function PageEditor({
       )}
       {children}
       </div>
+      {cardsHost && cardsMode ? (
+        <PageCommentCards
+          host={cardsHost}
+          getView={getView}
+          subscribe={subscribeGeometry}
+          mode={cardsMode}
+          comments={openComments}
+          drafting={commentDraft !== null}
+          activeId={activeComment}
+          api={commentsApi}
+          send={commentSend}
+          onSendChange={usePageStore.getState().setCommentSend}
+          onActivate={activateComment}
+          onAdd={(body, toAgent) => void addComment(body, toAgent)}
+          onCancelDraft={cancelCommentDraft}
+        />
+      ) : null}
       {commentsOpen && !earlier ? (
         <PageComments
           comments={comments}
+          api={commentsApi}
           draftQuote={commentDraft?.text ?? null}
+          send={commentSend}
           activeId={activeComment}
-          onAdd={(body) => void addComment(body)}
-          onCancelDraft={() => setCommentDraft(null)}
-          onReply={(commentId, body) => onComments(window.electron.pages.replyToComment(commentId, body))}
-          onResolve={(commentId, resolved) => onComments(window.electron.pages.resolveComment(commentId, resolved))}
-          onRemove={(commentId) => onComments(window.electron.pages.removeComment(commentId))}
-          onAsk={(comment) => ask({ comment })}
+          onSendChange={usePageStore.getState().setCommentSend}
+          onAdd={(body, toAgent) => void addComment(body, toAgent)}
+          onCancelDraft={cancelCommentDraft}
           onJump={jumpToComment}
           onClose={() => {
             setCommentsOpen(false);

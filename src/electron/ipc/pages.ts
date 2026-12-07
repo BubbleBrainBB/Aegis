@@ -2,7 +2,7 @@ import { BrowserWindow, dialog } from 'electron';
 import { promises as fs } from 'node:fs';
 import { ipcMainHandle } from '../util';
 import { ensurePageFile, getPageStore, removePageFiles } from '../libs/pages';
-import { setPageFocus } from '../libs/pages/focus';
+import { grantCommentWrites, setPageFocus } from '../libs/pages/focus';
 import type { PageComment, PageCommentDraft, PageDocument, PageDraft, PageEarlierState, PageHistoryEntry, PageInfo, PagePatch, PagePreview, PageResult, PageSearchHit } from '../../shared/pages';
 
 const BAD_REQUEST = { ok: false as const, error: 'Bad request.' };
@@ -43,6 +43,10 @@ export function setupPagesIPC(): void {
   // The page a conversation floats over in the Pages view: its agent is told which.
   ipcMainHandle('page-focus', (_event, sessionId: string, pageId: string | null): void => {
     if (text(sessionId)) setPageFocus(sessionId, typeof pageId === 'string' ? pageId : null);
+  });
+  // The person sent this conversation a comment on the page: its agent changes the page and replies there without asking.
+  ipcMainHandle('page-comment-grant', (_event, sessionId: string, pageId: string): void => {
+    if (text(sessionId) && text(pageId)) grantCommentWrites(sessionId, pageId);
   });
   // Saves a page as a Markdown file where the person says.
   ipcMainHandle('page-export', async (event, pageId: string): Promise<{ ok: boolean; path?: string; error?: string }> => {

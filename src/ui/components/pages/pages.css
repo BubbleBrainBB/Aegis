@@ -178,8 +178,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Comments: the passage a thread is about is marked in the text, and the
-   threads sit in a column beside it (over it when the page is narrow). */
+/* Comments: the passage a thread is about is marked in the text, and its
+   thread is a card beside it. */
 .aegis-page-editor {
   container-type: inline-size;
 }
@@ -190,6 +190,186 @@
   cursor: pointer;
 }
 
+.aegis-page-editor .aegis-page-commented.is-active {
+  background: color-mix(in srgb, var(--warning, #d69e2e) 32%, transparent);
+}
+
+/* With cards in the margin the text's column moves over to leave them room. */
+.aegis-page-editor[data-page-comment-margin] .aegis-md-canvas {
+  padding-right: 290px;
+}
+
+.aegis-page-comment-cards {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.aegis-page-comment-card {
+  position: absolute;
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--bg-primary);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 8%, transparent),
+    0 1px 2px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  pointer-events: auto;
+  /* Not shown until it has been put in its place. */
+  visibility: hidden;
+  transition: box-shadow 150ms;
+}
+
+.aegis-page-comment-card[data-placed] {
+  visibility: visible;
+}
+
+.aegis-page-comment-card:not([data-active]) {
+  cursor: pointer;
+}
+
+.aegis-page-comment-card[data-active],
+.aegis-page-comment-cards[data-page-comment-cards='popover'] .aegis-page-comment-card {
+  z-index: 1;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 9%, transparent),
+    0 12px 30px color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+
+/* What was said: who, when and what, one under the other, joined by a line. */
+.aegis-page-comment-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aegis-page-comment-said {
+  position: relative;
+  display: flex;
+  gap: 9px;
+}
+
+.aegis-page-comment-said:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 27px;
+  bottom: -9px;
+  left: 10.5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.aegis-page-comment-said.is-count {
+  margin: -6px 0;
+}
+
+.aegis-page-comment-said.is-count::after {
+  top: 0;
+  bottom: 0;
+}
+
+.aegis-page-comment-who {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.aegis-page-comment-who.is-agent {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-secondary);
+}
+
+.aegis-page-comment-who.is-gap {
+  height: 18px;
+}
+
+/* A thread that is not the open one shows the start of what was said. */
+.aegis-page-comment-clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.aegis-page-comment-working {
+  animation: aegis-page-comment-working 1.6s ease-in-out infinite;
+}
+
+@keyframes aegis-page-comment-working {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aegis-page-comment-working {
+    animation: none;
+  }
+}
+
+/* A thread's buttons, at its corner while the pointer is on it. */
+.aegis-page-comment-actions {
+  position: absolute;
+  top: 10px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  border-radius: 8px;
+  background: inherit;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.group\/thread:hover > .aegis-page-comment-actions,
+.aegis-page-comment-actions:focus-within,
+.aegis-page-comment-actions:has([data-popup-open]) {
+  opacity: 1;
+}
+
+/* The agent a comment was sent to, named at its start. */
+.aegis-page-comment-mention {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.aegis-page-comment-input {
+  field-sizing: content;
+  max-height: 160px;
+}
+
+.aegis-page-comment-input.is-new {
+  min-height: 42px;
+}
+
+.aegis-page-comment-check {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid color-mix(in srgb, var(--text-primary) 26%, transparent);
+  border-radius: 4px;
+  color: var(--accent-foreground, #fff);
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.aegis-page-comment-check[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* All of a page's threads, in a column beside its text (over it when the page is narrow). */
 .aegis-page-comments {
   width: 340px;
   flex-shrink: 0;
@@ -205,6 +385,17 @@
   }
 }
 
+.aegis-page-comment-row {
+  position: relative;
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--bg-primary);
+}
+
+.aegis-page-comment-row.is-current {
+  background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-primary));
+}
+
 .aegis-page-comment-quote {
   overflow: hidden;
   border-left: 2px solid color-mix(in srgb, var(--warning, #d69e2e) 70%, transparent);
@@ -217,12 +408,6 @@
   -webkit-line-clamp: 2;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.aegis-page-comment-input {
-  field-sizing: content;
-  min-height: 32px;
-  max-height: 160px;
 }
 
 /* In the dock the composer is part of the dock's own surface, not a card in it. */

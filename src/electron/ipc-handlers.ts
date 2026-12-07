@@ -10,7 +10,7 @@ import { setupFollowUpIPC } from './ipc/follow-up';
 import { setupPagesIPC } from './ipc/pages';
 import { pageFilesRoot, setPagesChangedListener } from './libs/pages';
 import { setPageEditorSource, setPageMediaRoot } from './libs/pages/tools';
-import { movePageFocus, pageContextText } from './libs/pages/focus';
+import { isGrantedCommentWrite, moveCommentGrants, movePageFocus, pageContextText } from './libs/pages/focus';
 import { PAGE_EDITOR_MAIN_BOT, isPageReadTool } from '../shared/pages';
 import { isMainBotSession } from './libs/main-bot/tools';
 import { broadcastSessionOrganization } from './ipc/session-organization';
@@ -10838,6 +10838,7 @@ async function startSession(
   // So do designs drawn on the draft's canvas.
   if (payload.draftSessionId) moveSessionDesigns(payload.draftSessionId, session.id);
   if (payload.draftSessionId) movePageFocus(payload.draftSessionId, session.id);
+  if (payload.draftSessionId) moveCommentGrants(payload.draftSessionId, session.id);
   const startEmbeddedResources = usesEmbeddedDesign
     ? buildHumanDrivenEmbeddedResources(session.id, { selection: designSelection })
     : undefined;
@@ -13319,8 +13320,10 @@ function startRunner(
       const isInAppCanvasTool = Boolean(
         canvasTool && (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(canvasTool)
       );
-      // Looking at the person's pages changes nothing; changing one asks like any other write.
-      if (autoApprovePermissions || isInAppCanvasTool || isPageReadTool(toolName)) {
+      // Looking at the person's pages changes nothing; changing one asks like any other write,
+      // unless the person sent this conversation a comment on that page (the change still
+      // waits in the page for them to accept).
+      if (autoApprovePermissions || isInAppCanvasTool || isPageReadTool(toolName) || isGrantedCommentWrite(session.id, toolName, input)) {
         return {
           behavior: 'allow',
           updatedInput:
