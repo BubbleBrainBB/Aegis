@@ -162,7 +162,8 @@ async function checkRules(): Promise<void> {
 
   // 4. Native session naming: Antigravity names its own sessions over ACP
   //    (`session_info_update`), so Aegis skips a redundant title one-shot.
-  assert.match(ipc, /const namedByOneShot = namesItself && chosenProvider !== 'antigravity' && !isHumanDrivenOnlyProvider\(chosenProvider\);/);
+  assert.match(ipc, /const titlesOwnSession = chosenProvider === 'antigravity' \|\| \(chosenProvider === 'minimax' && minimaxNamesItsSessions\(\)\);/);
+  assert.match(ipc, /const namedByOneShot = namesItself && !titlesOwnSession && !isHumanDrivenOnlyProvider\(chosenProvider\);/);
   assert.match(ipc, /if \(namedByOneShot\) \{\s*nameTaskWithItsAgent\(/);
 
   // 5. The updated ToS (§6) policy & quota IPC wiring.

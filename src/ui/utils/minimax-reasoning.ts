@@ -1,5 +1,6 @@
 import { rendererStateStorage } from './renderer-state-storage';
 import type { MinimaxThinkingEfforts } from '../types';
+import { matchMinimaxModelId } from '../../shared/minimax-model';
 
 const STORAGE_KEY = 'cowork.preferredMinimaxThinkingEfforts';
 // '' keys the "Default" model row, whose efforts are the account default model's.
@@ -31,7 +32,10 @@ export function savePreferredMinimaxThinkingEffort(model: string | null, level: 
  */
 export function resolveMinimaxThinkingEffort(model: string | null, levels: MinimaxThinkingEfforts | null): string | null {
   if (!levels || levels.levels.length === 0) return null;
-  const preferred = loadStoredPreferences()[model || DEFAULT_MODEL_KEY];
+  const preferences = loadStoredPreferences();
+  // A choice saved under another mcode version's spelling of the model id still applies.
+  const otherSpelling = model ? matchMinimaxModelId(model, Object.keys(preferences).filter(Boolean)) : null;
+  const preferred = preferences[model || DEFAULT_MODEL_KEY] ?? (otherSpelling ? preferences[otherSpelling] : undefined);
   if (preferred && levels.levels.some((level) => level.id === preferred)) return preferred;
   return levels.defaultLevel ?? levels.levels[0]?.id ?? null;
 }

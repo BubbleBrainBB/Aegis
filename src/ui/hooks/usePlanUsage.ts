@@ -14,6 +14,8 @@ const planUsageCaches = {
   qoder: createPlanUsageCache(() => window.electron.getQoderPlanUsage()),
   deepseek: createPlanUsageCache(() => window.electron.getDeepseekBalance()),
   antigravity: createPlanUsageCache(() => window.electron.getAntigravityPlanUsage()),
+  // Read with MiniMax Code's own sign-in; the main process keeps a 30-second copy.
+  minimax: createPlanUsageCache(() => window.electron.getMinimaxPlanUsage()),
 };
 
 /** Forget a provider's saved report, for when its account or key was just changed in Settings. */

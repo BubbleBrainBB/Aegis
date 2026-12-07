@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
-  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTier, formatTokens, grokPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatMinimaxCredits, formatReset, formatTier, formatTokens, grokPlan, minimaxPlan, qoderPlan, reportTokens, usageTone,
 } from '../../src/ui/utils/usage-menu-model';
-import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
+import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, MinimaxPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
 
 // Claude: 5-hour and weekly windows, tier from the subscription; API accounts have no plan.
 const claude = {
@@ -36,6 +36,51 @@ assert.deepEqual(devinPlan(devin), {
 });
 assert.equal(devinPlan(null), null);
 assert.equal(devinPlan({ ...devin, daily: { remainingPercent: null, resetsAt: null }, weekly: { remainingPercent: null, resetsAt: null } }), null);
+
+// MiniMax Code: the Token Plan's 5-hour and weekly windows, then the credits left; unlimited windows, zero credits and no plan are nothing.
+const minimax: MinimaxPlanUsageReport = {
+  source: 'minimax-token-plan', fetchedAt: 1, status: 'ok', region: 'cn',
+  fiveHour: { remainingPercent: 62, resetsAt: 1_800_000_000_000, unlimited: false },
+  weekly: { remainingPercent: 9, resetsAt: null, unlimited: false },
+  tier: null, expiresAt: null, credits: null,
+};
+assert.deepEqual(minimaxPlan(minimax), {
+  tier: 'Token Plan',
+  windows: [
+    { label: '5-hour', remaining: 62, resetsAt: 1_800_000_000_000 },
+    { label: 'Weekly', remaining: 9, resetsAt: null },
+  ],
+});
+assert.equal(minimaxPlan({ ...minimax, tier: 'plus' })?.tier, 'Plus', 'the plan tier when MiniMax names one');
+assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true } })?.windows.map((w) => w.label), ['Weekly']);
+assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: null })?.windows.map((w) => w.label), ['Weekly'], 'a plan without a 5-hour window');
+assert.equal(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true }, weekly: { remainingPercent: null, resetsAt: null, unlimited: true } }), null);
+
+const credits = { remaining: '54380.638999999996', purchased: '53393.179', free: '987.46' };
+const creditsLine = { label: 'Credits', amount: '54,380', value: '54,380 credits', detail: '53,393 purchased, 987 free', available: true, remaining: null, reference: null };
+assert.deepEqual(minimaxPlan({ ...minimax, status: 'not-subscribed', fiveHour: null, weekly: null, credits }), {
+  tier: null, windows: [], balances: [creditsLine],
+}, 'credits alone are a plan row: whole credits, as mcode shows them');
+assert.deepEqual(minimaxPlan({ ...minimax, credits }), {
+  tier: 'Token Plan', windows: minimaxPlan(minimax)!.windows, balances: [creditsLine],
+}, 'a Token Plan and credits together');
+assert.deepEqual(minimaxPlan({ ...minimax, status: 'not-subscribed', fiveHour: null, weekly: null, credits: { remaining: '12', purchased: null, free: null } })?.balances?.[0].detail, null);
+for (const remaining of ['0', '0.000']) {
+  assert.equal(minimaxPlan({ ...minimax, status: 'not-subscribed', fiveHour: null, weekly: null, credits: { remaining, purchased: '0', free: '0' } }), null, `${remaining} credits and no plan is nothing`);
+  assert.equal(minimaxPlan({ ...minimax, credits: { remaining, purchased: null, free: null } })?.balances, undefined, 'zero credits beside a plan are not shown');
+}
+for (const status of ['not-signed-in', 'sign-in-expired', 'not-subscribed'] as const) {
+  assert.equal(minimaxPlan({ ...minimax, status, fiveHour: null, weekly: null }), null, status);
+}
+assert.equal(minimaxPlan({ ...minimax, status: 'sign-in-expired', fiveHour: null, weekly: null, credits }), null, 'no sign-in shows no stale credits');
+assert.equal(minimaxPlan(null), null);
+assert.equal(formatMinimaxCredits('54380.638999999996'), '54,380');
+assert.equal(formatMinimaxCredits('1234567'), '1,234,567');
+assert.equal(formatMinimaxCredits('987.46'), '987');
+assert.equal(formatMinimaxCredits('0.4'), '<1');
+assert.equal(formatMinimaxCredits('0'), '0');
+assert.equal(formatMinimaxCredits('007'), '7');
+assert.equal(formatMinimaxCredits('n/a'), '0');
 
 // Codex: the main bucket's windows, labelled by their real duration.
 const codex = { fetchedAt: 1, rateLimits: null, rateLimitsByLimitId: { codex: {

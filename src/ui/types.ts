@@ -87,6 +87,7 @@ export type {
   ClaudePlanModelWindow,
   DevinPlanUsageReport,
   GrokPlanUsageReport,
+  MinimaxPlanUsageReport,
   AntigravityQuotaBucket,
   AntigravityQuotaGroup,
   AntigravityPlanUsageReport,

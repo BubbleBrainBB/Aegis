@@ -599,6 +599,10 @@ contextBridge.exposeInMainWorld('electron', {
     return ipcRenderer.invoke('get-grok-plan-usage');
   },
 
+  getMinimaxPlanUsage: () => {
+    return ipcRenderer.invoke('get-minimax-plan-usage');
+  },
+
   getAntigravityPlanUsage: () => {
     return ipcRenderer.invoke('get-antigravity-plan-usage');
   },

@@ -49,8 +49,9 @@ export function useSessionActionsMenu(session: SessionView, subSessions?: { expa
   const forkSessionToPane = useAppStore(s => s.forkSessionToPane);
   const createDraftSession = useAppStore(s => s.createDraftSession);
   const inWorktree = session.envMode === 'worktree' && Boolean(session.worktreePath);
-  const providerSupportsFork = ['claude', 'codex', 'opencode', 'kimi'].includes(session.provider ?? 'claude');
-  const canFork = !session.isDraft && !(session.provider === 'kimi' && session.status === 'running');
+  const providerSupportsFork = ['claude', 'codex', 'opencode', 'kimi', 'minimax'].includes(session.provider ?? 'claude');
+  // Kimi and MiniMax Code fork a stored session: not one whose turn is still being written.
+  const canFork = !session.isDraft && !((session.provider === 'kimi' || session.provider === 'minimax') && session.status === 'running');
   const canChangeWorktree = !session.isDraft && session.status !== 'running' && !worktreeAction;
 
   const handleNewInWorktree = () => {

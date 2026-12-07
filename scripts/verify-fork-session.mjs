@@ -62,9 +62,9 @@ const menu = read('src/ui/hooks/useSessionActionsMenu.ts');
 assert.ok(
   /useSessionActionsMenu\(session[,)]/.test(tree) && header.includes('useSessionActionsMenu(session)') &&
     menu.includes('forkSessionToPane(session.id)') && menu.includes('canFork') &&
-    menu.includes("['claude', 'codex', 'opencode', 'kimi']") &&
-    menu.includes("session.provider === 'kimi' && session.status === 'running'"),
-  'both native menus must share the fork action and Kimi running guard'
+    menu.includes("['claude', 'codex', 'opencode', 'kimi', 'minimax']") &&
+    menu.includes("(session.provider === 'kimi' || session.provider === 'minimax') && session.status === 'running'"),
+  'both native menus must share the fork action and the Kimi and MiniMax Code running guard'
 );
 
 // Kimi wiring: dispatch includes kimi, the provider thread id round-trips
@@ -75,6 +75,18 @@ assert.ok(
     ipc.includes('updateKimiSessionId(fork.id, forkedThreadId)') &&
     ipc.includes("!providerThreadId.startsWith('server:')"),
   'fork must route kimi through kimi_session_id with the server-runtime provenance guard'
+);
+
+// MiniMax Code wiring: dispatch includes minimax, the forked mcode session id
+// lands in minimax_session_id, and the adapter forks over ACP session/fork.
+const minimaxAdapter = read('src/electron/libs/provider/minimax-acp-adapter.ts');
+assert.ok(
+  ipc.includes("sourceProvider === 'kimi' || sourceProvider === 'minimax'") &&
+    ipc.includes('source.minimax_session_id') &&
+    ipc.includes('updateMinimaxSessionId(fork.id, forkedThreadId)') &&
+    minimaxAdapter.includes('forkThread: true') &&
+    minimaxAdapter.includes("rpc.request('session/fork'"),
+  'fork must route minimax through minimax_session_id and ACP session/fork'
 );
 
 // Adapter rejections must resolve to the {ok:false} toast path, not an

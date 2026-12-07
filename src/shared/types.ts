@@ -523,8 +523,10 @@ export interface DevinThoughtLevels {
 }
 
 /**
- * Model catalog for MiniMax Code, read from an ACP session's `model` config
- * option. Ids are mcode's own select values (`m:<provider>:<model>:v:<variant>`).
+ * Model catalog for MiniMax Code, read from an ACP session (its `models`
+ * catalog from mcode 0.8.3, its `model` config option before). Ids are mcode's
+ * own: `<provider>/<model>[#<variant>]`, or `m:<provider>:<model>:v:<variant>`
+ * from an older mcode (see shared/minimax-model).
  */
 export type MinimaxModelConfig = DevinModelConfig;
 /**
@@ -2790,6 +2792,56 @@ export interface QoderPlanUsageReport {
   userQuota: QoderPlanQuotaBucket | null;
   addOnQuota: QoderPlanQuotaBucket | null;
   orgResourcePackage: QoderPlanQuotaBucket | null;
+}
+
+/**
+ * MiniMax Code's Token Plan, as its own sign-in reports it. `not-signed-in`
+ * and `sign-in-expired` are about the mcode login; `not-subscribed` is an
+ * account without a Token Plan (API key users, or credits only).
+ */
+export type MinimaxPlanUsageStatus = 'ok' | 'not-signed-in' | 'sign-in-expired' | 'not-subscribed';
+
+/** One Token Plan quota window (the 5-hour or the weekly one). */
+export interface MinimaxPlanUsageWindow {
+  /** Percentage of the window remaining, 0-100; null when unlimited or not reported. */
+  remainingPercent: number | null;
+  /** Epoch ms when the window resets, or null. */
+  resetsAt: number | null;
+  /** The plan sets no limit on this window. */
+  unlimited: boolean;
+}
+
+/** MiniMax credits, amounts as the decimal strings MiniMax returns (e.g. "54380.639"). */
+export interface MinimaxCredits {
+  /** Credits left to spend, bought and free together. */
+  remaining: string;
+  /** The bought part, or null when MiniMax does not split it. */
+  purchased: string | null;
+  /** The free (granted) part, or null when MiniMax does not split it. */
+  free: string | null;
+}
+
+/**
+ * MiniMax Code's account usage (mcode's /status and /usage data): the Token
+ * Plan's quota windows and the credits, which pay for use without a Token
+ * Plan too. Never carries the sign-in token.
+ */
+export interface MinimaxPlanUsageReport {
+  source: 'minimax-token-plan';
+  fetchedAt: number;
+  /** The Token Plan's state; `not-subscribed` accounts may still hold credits. */
+  status: MinimaxPlanUsageStatus;
+  /** The mcode sign-in region: mainland China (`cn`) or international (`en`). */
+  region: 'cn' | 'en';
+  /** Null when the plan has no such window (or the status is not `ok`). */
+  fiveHour: MinimaxPlanUsageWindow | null;
+  weekly: MinimaxPlanUsageWindow | null;
+  /** Token Plan tier as MiniMax names it, or null. */
+  tier: string | null;
+  /** Epoch ms when the Token Plan ends, or null. */
+  expiresAt: number | null;
+  /** The account's credits; null when they could not be read. */
+  credits: MinimaxCredits | null;
 }
 
 /**

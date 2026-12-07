@@ -17,6 +17,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { buildMinimaxEnv, getMinimaxModelConfig, minimaxDataDir, resolveMinimaxBinary } from '../minimax-cli';
 import { addAgentCost, costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
+import { aegisAcpClientInfo } from './acp-client-info';
+import { matchMinimaxModelId, parseMinimaxModelId } from '../../../shared/minimax-model';
 import type {
   ProviderAdapter,
   ProviderAdapterCapabilities,
@@ -44,7 +46,7 @@ import type {
 
 /**
  * MiniMax Code over ACP (`mcode acp`, JSON-RPC on stdio). Verified against
- * mcode 0.6.12:
+ * mcode 0.6.12 and 0.8.4:
  * - The client advertises no fs/terminal capabilities, so mcode reads, edits
  *   and runs commands itself and reports each call as tool_call updates
  *   (followed by a burst of empty updates while the input streams).
@@ -56,8 +58,25 @@ import type {
  *   the tool_call it gates; its name, title and rawInput are self-contained.
  * - Questions (and plan-mode plan reviews) arrive as form elicitations.
  * - Steering a running turn is the `mcode/session/steer` extension (text only).
- * - Prompt results carry no usage: per-turn tokens are summed from the
- *   session's messages.jsonl; usage_update only reports context occupancy.
+ * - Prompt results carry the turn's token usage from 0.7.6 on, and none
+ *   before: then, for a stopped turn, and always for the cost (priced request
+ *   by request), tokens are summed from the session's messages.jsonl.
+ *   usage_update only reports context occupancy.
+ * - A model is named `m:<provider>:<model>:v:<variant>` up to 0.8.2 and
+ *   `<provider>/<model>[#<variant>]` from 0.8.3, which still takes the old
+ *   spelling as input. Either may be asked of either mcode.
+ * - mcode names a session after its first reply (`session_info_update.title`,
+ *   which lands a moment after the prompt response).
+ * - A subagent (`task` tool) runs in a session of its own. Clients that opt in
+ *   to mcode's extensions get the member list as `mcode/session/delegation_update`;
+ *   0.7.8+ serves a member's transcript (`mcode/session/delegation/transcript`,
+ *   newest page first, at most 100 messages a page). A finished `task` call
+ *   names its session in `rawOutput.details.sub_session_id`.
+ * - A replaced model is announced as an ordinary answer chunk (`Model
+ *   replacement: requested …, served by …`); the prompt response names the
+ *   model that answered.
+ * - session/fork copies a stored session into a new one that outlives the
+ *   process that made it.
  */
 
 type PromptBlock =
@@ -83,6 +102,8 @@ interface MinimaxTurn {
   accounted?: boolean;
   /** Set once session/prompt is written; only then can mcode take a steer. */
   promptSent: boolean;
+  /** What the prompt response reported for the turn (mcode 0.7.6+). */
+  reported?: MinimaxPromptUsage;
   refused: boolean;
   error?: Error;
   done: Promise<void>;
@@ -131,6 +152,18 @@ interface ActiveMinimaxSession {
   pendingPlan?: string;
   /** Last plan shown in the transcript; mcode may resend it unchanged. */
   lastPlan?: string;
+  /** Last session title mcode reported. */
+  lastTitle?: string;
+  /** The model that answered the latest turn, when mcode replaced the one asked for. */
+  servedModel?: string;
+  /** This mcode serves a subagent's transcript (`mcode/session/delegation/transcript`). */
+  transcripts: boolean;
+  /** When this adapter session began: subagents older than it ran in earlier, counted turns. */
+  attachedAt: number;
+  /** Subagent sessions of this session, by their own session id. */
+  delegates: Map<string, MinimaxDelegate>;
+  /** Task calls a subagent session is already shown under. */
+  boundTaskCalls: Set<string>;
   /** Resolved messages.jsonl of this session (usage source). */
   messagesFile?: string;
   /** mcode exited outside a stop; the next turn reconnects and resumes. */
@@ -152,6 +185,37 @@ interface ActiveMinimaxSession {
   carry?: { startedAt: number; refused: boolean; error?: Error; usage: MinimaxTurnUsage | null };
 }
 
+/** A subagent's session (a member of the session's delegation). */
+interface MinimaxDelegate {
+  sessionId: string;
+  parentSessionId: string;
+  agentName: string;
+  task: string;
+  status: string;
+  /** The Task tool_use it runs for, once that is known: its trace nests there. */
+  toolUseId?: string;
+  /** Transcript items already in the trace, by key: what was shown, and when. */
+  shown: Map<string, { value: string; createdAt: number }>;
+  /** Task calls in its own transcript: its own subagents nest under these. */
+  taskCalls: Map<string, { description: string; agentName: string }>;
+  lastCreatedAt: number;
+  polling: boolean;
+  repoll: boolean;
+  /** When mcode says it was created (0 when only its Task result named it). */
+  createdAtMs: number;
+  /** Reads in a row that brought nothing new: a quiet subagent is read less often. */
+  quietPolls: number;
+  /** Reads in a row that failed: after a few, its transcript is left alone. */
+  failedPolls: number;
+  /** From an earlier run of the session: its log is counted from where it stands once found. */
+  baseline: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Its messages.jsonl and how much of it is already counted as usage. */
+  messagesFile?: string;
+  lookedForLogAt?: number;
+  logOffset: number;
+}
+
 /** An in-flight startSession; stop/dispose cancel it and kill its process. */
 interface PendingStart {
   cancelled: boolean;
@@ -164,6 +228,8 @@ interface MinimaxConnection {
   binding: SessionBinding;
   disposeMcp: () => void;
   imagePrompts: boolean;
+  /** mcode serves subagent transcripts. */
+  transcripts: boolean;
   providerSessionId: string;
   sessionRecord: Record<string, unknown> | null;
   /** Opened with session/new (not session/resume). */
@@ -188,12 +254,46 @@ const CAPABILITIES: ProviderAdapterCapabilities = {
   pluginDiscovery: false,
   mcpServers: false,
   imageAttachments: true,
-  forkThread: false,
+  forkThread: true,
   compactThread: false,
   planMode: true,
 };
 
 const MINIMAX_PERMISSION_MODES: ReadonlyArray<MinimaxPermissionMode> = ['default', 'auto', 'bypassPermissions', 'plan'];
+
+/** mcode's extension set, and the methods of it used here. */
+const MINIMAX_EXTENSIONS = 'minimax-code/extensions';
+const DELEGATION_UPDATE = 'mcode/session/delegation_update';
+const DELEGATION_TRANSCRIPT = 'mcode/session/delegation/transcript';
+/** A page is at most 100 messages (mcode rejects more). */
+const DELEGATE_PAGE_SIZE = 100;
+/** Pages read back when a subagent's trace starts late; later reads take the newest only. */
+const DELEGATE_MAX_PAGES = 5;
+/** How often a running subagent's transcript is read again, and once it has been quiet for a while. */
+const DELEGATE_POLL_MS = 1500;
+const DELEGATE_QUIET_POLL_MS = 10_000;
+const DELEGATE_QUIET_AFTER = 20;
+/** A subagent that stays "running" and silent this many reads on is no longer read (about half an hour). */
+const DELEGATE_GIVE_UP_AFTER = 200;
+/** Failed reads in a row after which a subagent's transcript is left alone. */
+const DELEGATE_MAX_FAILED_POLLS = 5;
+/** A subagent is created once its Task call runs; mcode's clock and this one are the same machine's. */
+const DELEGATE_BIND_SLACK_MS = 5000;
+/** How long a subagent log that was not found is left before it is looked for again. */
+const DELEGATE_LOG_LOOKUP_MS = 5000;
+/**
+ * mcode asks for a plan review from inside the turn that wrote the plan, and
+ * ends that turn about 100 ms later. An approval that reaches mcode 0.8.4
+ * before then leaves its follow-up ("Implement this plan") queued and never
+ * run, with the prompt open until mcode's own ten-minute limit (observed
+ * live; an answer a few seconds later runs it at once). No person answers
+ * that fast, but an automatic answer can.
+ */
+const PLAN_REVIEW_SETTLE_MS = 1200;
+/** A fork is a local copy; a cold mcode start is most of the wait. */
+const FORK_TIMEOUT_MS = 60_000;
+/** How mcode words a replaced model inside the answer (0.7.8+). */
+const MODEL_REPLACEMENT = /^Model replacement: requested (\S+), served by (\S+?)(?: \(.+\))?\.$/;
 
 /**
  * mcode's builtin tools mapped to the Claude-shaped names the transcript
@@ -341,6 +441,10 @@ export function minimaxToolInput(name: string, rawInput: Record<string, unknown>
       input.old_string = edit.oldText;
       input.new_string = edit.newText;
     }
+  }
+  // The trace names a subagent by `subagent_type`; mcode calls it `agent_name`.
+  if (name === 'Task' && typeof input.agent_name === 'string' && input.agent_name.trim() && input.subagent_type === undefined) {
+    input.subagent_type = input.agent_name;
   }
   if (name === 'TodoWrite' && Array.isArray(input.todos)) {
     input.todos = input.todos.map((todo) => {
@@ -636,6 +740,112 @@ export function addMinimaxTurnUsage(total: MinimaxTurnUsage | null, turn: Minima
   };
 }
 
+/** What a prompt response says of its turn (mcode 0.7.6+): its tokens and the model that answered. */
+export interface MinimaxPromptUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  /** The model that answered (`MiniMax-M4`) and the provider serving it. */
+  model?: string;
+  providerId?: string;
+}
+
+/** The model a prompt response says answered, as `<provider>/<model>`. */
+export function minimaxServedModel(result: unknown): { providerId: string; modelId: string } | null {
+  const model = getRecord(getRecord(getRecord(getRecord(result)?._meta)?.['minimax-code/turn'])?.model);
+  const providerId = getString(model?.providerId).trim();
+  const modelId = getString(model?.modelId).trim();
+  return providerId && modelId ? { providerId, modelId } : null;
+}
+
+/**
+ * The usage in a prompt response. Null from an mcode that reports none
+ * (before 0.7.6), and when mcode itself marks the figures incomplete: the
+ * session log is then the only source.
+ */
+export function parseMinimaxPromptUsage(result: unknown): MinimaxPromptUsage | null {
+  const record = getRecord(result);
+  const usage = getRecord(record?.usage);
+  const turn = getRecord(getRecord(record?._meta)?.['minimax-code/turn']);
+  if (!usage || turn?.usageIncomplete === true) return null;
+  if (typeof usage.inputTokens !== 'number' || typeof usage.outputTokens !== 'number') return null;
+  const inputTokens = getNumber(usage.inputTokens);
+  const outputTokens = getNumber(usage.outputTokens);
+  const cacheReadTokens = getNumber(usage.cachedReadTokens);
+  const cacheWriteTokens = getNumber(usage.cachedWriteTokens);
+  const served = minimaxServedModel(result);
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens: getNumber(usage.totalTokens) || inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
+    ...(served ? { model: served.modelId, providerId: served.providerId } : {}),
+  };
+}
+
+/** What the report counts beyond the log, by kind of token (negative where the log holds more). */
+function unloggedTokens(reported: MinimaxPromptUsage, logged: MinimaxTurnUsage | null) {
+  return {
+    input_tokens: reported.inputTokens - (logged?.inputTokens ?? 0),
+    output_tokens: reported.outputTokens - (logged?.outputTokens ?? 0),
+    cache_read_input_tokens: reported.cacheReadTokens - (logged?.cacheReadTokens ?? 0),
+    cache_creation_input_tokens: reported.cacheWriteTokens - (logged?.cacheWriteTokens ?? 0),
+  };
+}
+
+/** The log holds every token the response reported for the turn. */
+function logCovers(reported: MinimaxPromptUsage, logged: MinimaxTurnUsage | null): boolean {
+  return Boolean(logged) && Object.values(unloggedTokens(reported, logged)).every((count) => count <= 0);
+}
+
+/**
+ * A turn's usage from its two sources: what mcode reported for it in the
+ * prompt response, and the requests its session log holds. The cost needs
+ * every request on its own (M3's rate depends on one request's size), which
+ * only the log has. So when the log holds all the response reported (or more:
+ * a request mcode made in the session without counting it to the turn), the
+ * log is the answer as it stands; when it trails, the tokens are the reported
+ * ones, its requests keep their price and the rest is priced as one request;
+ * when the two disagree otherwise, the reported total is priced as one.
+ */
+export function resolveMinimaxTurnUsage(reported: MinimaxPromptUsage | null, logged: MinimaxTurnUsage | null): MinimaxTurnUsage | null {
+  if (!reported) return logged;
+  if (logCovers(reported, logged)) return logged;
+  const priced = reported.providerId && /^minimax/i.test(reported.providerId) ? reported.model ?? '' : '';
+  const rest = unloggedTokens(reported, logged);
+  const trails = Boolean(logged) && Object.values(rest).every((count) => count >= 0);
+  const cost = trails && logged ? { ...logged.cost } : emptyCostDetails();
+  addAgentCost(
+    cost,
+    'minimax',
+    priced,
+    trails
+      ? rest
+      : {
+          input_tokens: reported.inputTokens,
+          output_tokens: reported.outputTokens,
+          cache_read_input_tokens: reported.cacheReadTokens,
+          cache_creation_input_tokens: reported.cacheWriteTokens,
+        },
+    undefined,
+    Date.now(),
+    false
+  );
+  return {
+    inputTokens: reported.inputTokens,
+    outputTokens: reported.outputTokens,
+    cacheReadTokens: reported.cacheReadTokens,
+    cacheWriteTokens: reported.cacheWriteTokens,
+    totalTokens: reported.totalTokens,
+    cost,
+    model: reported.model ?? logged?.model,
+    settled: true,
+  };
+}
+
 function terminateProcess(proc: ChildProcessWithoutNullStreams): void {
   if (proc.exitCode !== null || proc.signalCode !== null) return;
   proc.kill('SIGTERM');
@@ -668,14 +878,17 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       request: AcpJsonRpcIncomingRequest;
     } & (
       | { kind: 'permission'; options: AcpPermissionOption[] }
-      | { kind: 'elicitation'; elicitation: MinimaxElicitation }
+      | { kind: 'elicitation'; elicitation: MinimaxElicitation; planReview: boolean; receivedAt: number }
     )
   >();
+  /** The least time a plan review stays unanswered (see respondToRequest). */
+  private readonly planReviewSettleMs: number;
 
   private starting = new Map<string, PendingStart>();
 
-  constructor(options: { readDefaultModel?: () => Promise<string | null> } = {}) {
+  constructor(options: { readDefaultModel?: () => Promise<string | null>; planReviewSettleMs?: number } = {}) {
     this.readDefaultModel = options.readDefaultModel ?? (async () => (await getMinimaxModelConfig()).defaultModel);
+    this.planReviewSettleMs = options.planReviewSettleMs ?? PLAN_REVIEW_SETTLE_MS;
   }
 
   /**
@@ -743,16 +956,20 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       await step(
         rpc.request('initialize', {
           protocolVersion: 1,
-          clientInfo: { name: 'aegis', title: 'Aegis', version: '0.0.32' },
+          clientInfo: aegisAcpClientInfo(),
           // No fs/terminal: mcode runs its own file and shell tools. Form
           // elicitation carries its questions and plan reviews; `plan` makes
-          // it send the plan markdown under review.
-          clientCapabilities: { elicitation: { form: {} }, plan: {} },
+          // it send the plan markdown under review. Opting in to mcode's
+          // extensions brings its notifications (the subagent list).
+          clientCapabilities: { elicitation: { form: {} }, plan: {}, _meta: { [MINIMAX_EXTENSIONS]: true } },
         })
       )
     );
     const imagePrompts =
       getRecord(getRecord(getRecord(initialized?.agentCapabilities)?.promptCapabilities))?.image === true;
+    const transcripts = getArray(getRecord(getRecord(initialized?._meta)?.[MINIMAX_EXTENSIONS])?.methods).includes(
+      DELEGATION_TRANSCRIPT
+    );
 
     // Aegis's session tools (read_session, start_workflow) and the built-in
     // browser for chat sessions; workflow members get none.
@@ -805,6 +1022,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       binding,
       disposeMcp,
       imagePrompts,
+      transcripts,
       providerSessionId,
       sessionRecord,
       fresh: providerSessionId !== resumeSessionId,
@@ -832,6 +1050,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     session.rpc = connection.rpc;
     session.disposeMcp = connection.disposeMcp;
     session.imagePrompts = connection.imagePrompts;
+    session.transcripts = connection.transcripts;
     session.dead = false;
     binding.session = session;
 
@@ -842,6 +1061,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       // reconnects and resumes rather than writing into a dead pipe.
       session.dead = true;
       session.disposeMcp();
+      this.stopDelegatePolls(session);
       this.dismissPermissions(session.threadId);
     });
 
@@ -879,6 +1099,10 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
         requestedEffort: normalizeMinimaxThinkingEffort(input.minimaxThinkingEffort),
         permissionMode: normalizeMinimaxPermissionMode(input.minimaxPermissionMode),
         imagePrompts: connection.imagePrompts,
+        transcripts: connection.transcripts,
+        attachedAt: Date.now(),
+        delegates: new Map(),
+        boundTaskCalls: new Set(),
         proc: connection.proc,
         rpc: connection.rpc,
         disposeMcp: connection.disposeMcp,
@@ -1045,6 +1269,9 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     session.status = 'running';
     session.currentAssistant = undefined;
     session.currentThinking = undefined;
+    session.servedModel = undefined;
+    // A plan whose review never came does not make this turn's first question one.
+    session.pendingPlan = undefined;
     this.emit({ type: 'status_change', threadId: session.threadId, status: 'running' });
 
     try {
@@ -1061,6 +1288,8 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       turn.promptSent = true;
       const promptResult = getRecord(await pending);
       if (getString(promptResult?.stopReason) === 'refusal') turn.refused = true;
+      turn.reported = parseMinimaxPromptUsage(promptResult) ?? undefined;
+      this.noteServedModel(session, minimaxServedModel(promptResult));
     } catch (error) {
       turn.error = error instanceof Error ? error : new Error(String(error));
     }
@@ -1088,7 +1317,14 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     if (turn.promptSent) {
       session.finalizing = turn;
       try {
-        usage = await this.readTurnUsage(session, turn.logOffset, turn.startedAt, !turn.error, () => Boolean(turn.accounted));
+        usage = await this.readTurnUsage(
+          session,
+          turn.logOffset,
+          turn.startedAt,
+          !turn.error,
+          () => Boolean(turn.accounted),
+          turn.reported ?? null
+        );
       } finally {
         if (session.finalizing === turn) session.finalizing = undefined;
       }
@@ -1098,6 +1334,8 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       turn.resolveDone();
       return;
     }
+    // What its subagents spent is in their own sessions' logs, not in the turn's.
+    usage = addMinimaxTurnUsage(this.readDelegatesUsage(session), usage);
     const batch = session.carry ?? { startedAt: turn.startedAt, refused: false, usage: null };
     batch.usage = addMinimaxTurnUsage(batch.usage, usage);
     batch.refused ||= turn.refused;
@@ -1136,7 +1374,8 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
           cache_creation_input_tokens: usage?.cacheWriteTokens ?? 0,
           total_tokens: usage?.totalTokens ?? 0,
         },
-        model: session.model,
+        // Counted under the model that answered, when mcode replaced the one asked for.
+        model: session.servedModel ?? session.model,
       },
     });
     if (error) {
@@ -1180,22 +1419,62 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     logOffset: number,
     startedAt: number,
     waitForFinal: boolean,
-    abandoned: () => boolean
+    abandoned: () => boolean,
+    reported: MinimaxPromptUsage | null = null
   ): Promise<MinimaxTurnUsage | null> {
     const read = () => this.readUsageSlice(session, logOffset, startedAt);
     // The log is appended as requests finish and may trail the prompt
-    // response: wait (bounded) until the turn's last request is a final one,
-    // not a tool-use step that a later request follows.
+    // response: wait (bounded) until it holds the tokens the response
+    // reported, or, without a report, until the turn's last request is a
+    // final one, not a tool-use step that a later request follows.
     // A failed turn may never log a final request: one late look only.
+    const complete = (usage: MinimaxTurnUsage | null) => (reported ? logCovers(reported, usage) : Boolean(usage?.settled));
     let usage = read();
     // A stop accounts for the turn itself; polling on could only read a
     // successor's records into this turn.
-    for (let attempt = 0; attempt < (waitForFinal ? 8 : 2) && !usage?.settled && !abandoned(); attempt += 1) {
+    for (let attempt = 0; attempt < (waitForFinal ? 8 : 2) && !complete(usage) && !abandoned(); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 150));
       if (abandoned()) return null;
       usage = read();
     }
-    return usage;
+    return resolveMinimaxTurnUsage(reported, usage);
+  }
+
+  /**
+   * Usage the session's subagents logged since it was last counted. Each runs
+   * in a session of its own, so neither the turn's log nor the prompt
+   * response includes it. Whole lines only: a record still being written is
+   * left for the next read.
+   */
+  private readDelegatesUsage(session: ActiveMinimaxSession): MinimaxTurnUsage | null {
+    let total: MinimaxTurnUsage | null = null;
+    for (const delegate of session.delegates.values()) {
+      try {
+        if (delegate.baseline) {
+          this.baselineDelegate(delegate);
+          continue;
+        }
+        // Nothing new since the last count: not read again.
+        if (this.delegateLogSize(delegate) <= delegate.logOffset || !delegate.messagesFile) continue;
+        const log = readFileSync(delegate.messagesFile);
+        const end = log.lastIndexOf(0x0a) + 1;
+        if (end <= delegate.logOffset) continue;
+        total = addMinimaxTurnUsage(total, sumMinimaxTurnUsage(log.subarray(delegate.logOffset, end).toString('utf8'), 0));
+        delegate.logOffset = end;
+      } catch {
+        // No log (yet): nothing to count.
+      }
+    }
+    return total;
+  }
+
+  /** The model that answered, when it is not the one the session is set to. */
+  private noteServedModel(session: ActiveMinimaxSession, served: { providerId: string; modelId: string } | null): void {
+    const asked = parseMinimaxModelId(session.model);
+    session.servedModel =
+      served && asked && (served.providerId !== asked.providerId || served.modelId !== asked.modelId)
+        ? `${served.providerId}/${served.modelId}`
+        : undefined;
   }
 
   async stopSession(threadId: string): Promise<void> {
@@ -1268,7 +1547,8 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       const running = session.turn ?? session.finalizing;
       const stopped = running?.promptSent ? this.readUsageSlice(session, running.logOffset, running.startedAt) : null;
       if (running) running.accounted = true;
-      const unreported = addMinimaxTurnUsage(session.carry?.usage ?? null, stopped);
+      this.stopDelegatePolls(session);
+      const unreported = addMinimaxTurnUsage(this.readDelegatesUsage(session), addMinimaxTurnUsage(session.carry?.usage ?? null, stopped));
       if (unreported) this.reportUnreportedUsage(session, unreported, session.carry?.startedAt ?? running?.startedAt ?? Date.now());
       session.carry = undefined;
       // Map entry first: the exit handler is identity-guarded, so the async
@@ -1312,6 +1592,12 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     }
     this.pendingPermissions.delete(requestId);
     if (pending.kind === 'elicitation') {
+      if (pending.planReview) {
+        const early = this.planReviewSettleMs - (Date.now() - pending.receivedAt);
+        if (early > 0) await new Promise((resolve) => setTimeout(resolve, early));
+        // Stopped or reconnected meanwhile: the request died with its process.
+        if (this.sessions.get(threadId)?.rpc !== pending.rpc) return;
+      }
       const answers = getRecord(decision.updatedInput?.answers);
       pending.rpc.respond(
         pending.request.id,
@@ -1332,6 +1618,47 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     pending.rpc.respond(pending.request.id, {
       outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' },
     });
+  }
+
+  /**
+   * session/fork in a short-lived process of its own: the fork is stored by
+   * mcode and opened like any other session (session/resume) on its first turn.
+   */
+  async forkThread(input: { cwd: string; providerThreadId: string }): Promise<string> {
+    const binary = await resolveMinimaxBinary();
+    if (!binary) {
+      throw new Error('MiniMax Code CLI was not found. Install MiniMax Code or set MINIMAX_CLI_PATH.');
+    }
+    const proc = spawn(binary, ['acp'], { cwd: input.cwd, env: buildMinimaxEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    proc.stderr.resume();
+    let rpc!: AcpJsonRpcClient;
+    rpc = new AcpJsonRpcClient(
+      proc,
+      () => {},
+      (request) => rpc.respond(request.id, undefined, { code: -32601, message: 'Aegis does not service requests while forking.' }),
+      () => {}
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => {
+          await rpc.request('initialize', { protocolVersion: 1, clientInfo: aegisAcpClientInfo(), clientCapabilities: {} });
+          const forked = getRecord(
+            await rpc.request('session/fork', { sessionId: input.providerThreadId, cwd: input.cwd, mcpServers: [] })
+          );
+          const sessionId = getString(forked?.sessionId);
+          if (!sessionId) throw new Error('MiniMax Code did not return the forked session.');
+          await rpc.request('session/close', { sessionId }).catch(() => undefined);
+          return sessionId;
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('MiniMax Code took too long to fork the session.')), FORK_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      terminateProcess(proc);
+    }
   }
 
   /** mcode's skills reach the composer through its ACP command feed. */
@@ -1391,14 +1718,22 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     if (!requested || requested === session.model || requested === session.rejectedModel) {
       return;
     }
-    if (session.modelIds.size > 0 && !session.modelIds.has(requested)) {
+    // The request may spell the model the way another mcode version does (a
+    // session or a saved choice from before an update): it is the offered id
+    // for the same model.
+    const offered = matchMinimaxModelId(requested, session.modelIds);
+    if (session.modelIds.size > 0 && !offered) {
       session.rejectedModel = requested;
       console.warn(`[MiniMax Code ACP] model "${requested}" is not offered by this session; keeping ${session.model}.`);
       return;
     }
+    const target = offered ?? requested;
+    if (target === session.model) {
+      return;
+    }
     try {
-      await this.setConfigOption(session, 'model', requested);
-      session.model ||= requested;
+      await this.setConfigOption(session, 'model', target);
+      session.model ||= target;
       session.rejectedModel = undefined;
     } catch (error) {
       // A value mcode advertises but rejects, or one the account lost.
@@ -1453,8 +1788,13 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
   // ── ACP routing ──────────────────────────────────────────────────────────
 
   private handleNotification(binding: SessionBinding, method: string, params?: Record<string, unknown>): void {
-    // `mcode/session/*` extension notifications are only sent to clients that
-    // opt in, which Aegis does not.
+    // Of mcode's extension notifications (queue, goal, current session,
+    // delegation) only the subagent list is used.
+    if (method === DELEGATION_UPDATE) {
+      const owner = binding.session;
+      if (owner && this.sessions.get(owner.threadId) === owner) this.handleDelegationUpdate(owner, params);
+      return;
+    }
     if (method !== 'session/update') {
       return;
     }
@@ -1552,8 +1892,9 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
 
   /**
    * Questions map onto the AskUserQuestion card. A plan review is the same
-   * card: its plan is already in the transcript (plan_update → proposed_plan),
-   * since the card itself renders only questions.
+   * card, which renders only questions: its plan is a card of its own in the
+   * transcript (plan_update → proposed_plan), there before the review is
+   * asked on mcode 0.6.12 and right after on 0.8.4.
    */
   private handleElicitation(session: ActiveMinimaxSession, rpc: AcpJsonRpcClient, request: AcpJsonRpcIncomingRequest): void {
     const elicitation = parseMinimaxElicitation(request.params);
@@ -1563,9 +1904,19 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       return;
     }
     const requestId = `minimax-elicitation:${session.threadId}:${request.id}`;
-    this.pendingPermissions.set(requestId, { kind: 'elicitation', threadId: session.threadId, rpc, request, elicitation });
-    const planReview = Boolean(session.pendingPlan);
+    // mcode 0.6.12 sends the plan before its review, 0.8.4 right after: the
+    // review's own key says which it is either way.
+    const planReview = Boolean(session.pendingPlan) || elicitation.questions.some((question) => question.key === 'plan-review');
     session.pendingPlan = undefined;
+    this.pendingPermissions.set(requestId, {
+      kind: 'elicitation',
+      threadId: session.threadId,
+      rpc,
+      request,
+      elicitation,
+      planReview,
+      receivedAt: Date.now(),
+    });
     const questions: AskUserQuestionInput['questions'] = elicitation.questions.map((question) => ({
       question: question.question,
       ...(question.header || planReview ? { header: question.header || 'Plan approval' } : {}),
@@ -1582,6 +1933,13 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       toolName: 'AskUserQuestion',
       input: { questions } satisfies AskUserQuestionInput,
     });
+  }
+
+  private planReviewOpen(threadId: string): boolean {
+    for (const pending of this.pendingPermissions.values()) {
+      if (pending.threadId === threadId && pending.kind === 'elicitation' && pending.planReview) return true;
+    }
+    return false;
   }
 
   private dismissPermissions(threadId: string): void {
@@ -1627,9 +1985,11 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
 
   private handleSessionUpdate(session: ActiveMinimaxSession, update: MinimaxSessionUpdate): void {
     switch (update.sessionUpdate) {
-      case 'agent_message_chunk':
-        this.emitAssistantDelta(session, extractTextContent(update.content));
+      case 'agent_message_chunk': {
+        const text = extractTextContent(update.content);
+        if (!this.emitModelReplacement(session, text)) this.emitAssistantDelta(session, text);
         break;
+      }
       case 'agent_thought_chunk':
         this.emitThinkingDelta(session, extractTextContent(update.content));
         break;
@@ -1646,7 +2006,9 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
         const plan = getRecord(update.plan);
         const planMarkdown = getString(plan?.content).trim();
         if (getString(plan?.type) !== 'markdown' || !planMarkdown) break;
-        session.pendingPlan = planMarkdown;
+        // mcode 0.6.12 sends the plan before its review, 0.8.4 right after
+        // asking for it: a plan whose review is already open marks no later one.
+        if (!this.planReviewOpen(session.threadId)) session.pendingPlan = planMarkdown;
         // The plan card persists in the transcript, above the approval card
         // and inspectable after it resolves; an unchanged resend adds none.
         if (planMarkdown !== session.lastPlan) {
@@ -1679,10 +2041,370 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       case 'usage_update':
         this.emitTokenUsage(session, update);
         break;
+      case 'session_info_update': {
+        // mcode names the session after its first reply; most of these
+        // updates carry a timestamp only.
+        const title = getString(update.title).trim();
+        if (title && title !== session.lastTitle) {
+          session.lastTitle = title;
+          this.emit({ type: 'session_title', threadId: session.threadId, provider: 'minimax', title });
+        }
+        break;
+      }
       default:
-        // session_info_update (timestamps only), user_message_chunk (replay only).
+        // user_message_chunk (replay only).
         break;
     }
+  }
+
+  /**
+   * mcode announces a replaced model as a chunk of the answer. It is kept as
+   * a text block of its own, ahead of the answer, so it does not run into the
+   * answer's first sentence.
+   */
+  private emitModelReplacement(session: ActiveMinimaxSession, text: string): boolean {
+    const notice = text.trim();
+    if (!MODEL_REPLACEMENT.test(notice)) return false;
+    this.finalizeStreaming(session);
+    this.emit({
+      type: 'message',
+      threadId: session.threadId,
+      message: {
+        type: 'assistant',
+        uuid: `minimax-model-replacement:${session.threadId}:${uuidv4()}`,
+        createdAt: Date.now(),
+        message: { content: [{ type: 'text', text: notice }] },
+      },
+    });
+    return true;
+  }
+
+  // ── Subagents ────────────────────────────────────────────────────────────
+
+  /**
+   * The session's subagent sessions, as mcode lists them. One that was there
+   * before this adapter session ran in an earlier turn: what it spent is
+   * counted, and its Task card belongs to a transcript already written.
+   */
+  private handleDelegationUpdate(session: ActiveMinimaxSession, params?: Record<string, unknown>): void {
+    const snapshot = getRecord(params?.snapshot);
+    if (getString(snapshot?.rootSessionId) !== session.providerSessionId) return;
+    for (const entry of getArray(snapshot?.members)) {
+      const member = getRecord(entry);
+      const sessionId = getString(member?.sessionId);
+      if (!member || !sessionId) continue;
+      let delegate = session.delegates.get(sessionId);
+      if (!delegate) {
+        delegate = this.addDelegate(session, sessionId, getString(member.parentSessionId) || session.providerSessionId);
+        delegate.createdAtMs = getNumber(member.createdAtMs);
+        if (delegate.createdAtMs > 0 && delegate.createdAtMs < session.attachedAt) {
+          delegate.status = 'earlier';
+          delegate.baseline = true;
+          this.baselineDelegate(delegate);
+        }
+      }
+      delegate.createdAtMs ||= getNumber(member.createdAtMs);
+      if (delegate.status === 'earlier') continue;
+      delegate.agentName = getString(member.agentName) || delegate.agentName;
+      delegate.task = getString(member.task) || delegate.task;
+      const status = getString(member.status) || delegate.status;
+      const changed = status !== delegate.status;
+      delegate.status = status;
+      if (!delegate.toolUseId) this.bindDelegate(session, delegate);
+      // mcode resends the list unchanged many times a turn: only a change
+      // (it ended, or started again) asks for a read of its own.
+      else if (changed) this.scheduleDelegatePoll(session, delegate, 0);
+    }
+  }
+
+  private addDelegate(session: ActiveMinimaxSession, sessionId: string, parentSessionId: string): MinimaxDelegate {
+    const delegate: MinimaxDelegate = {
+      sessionId,
+      parentSessionId,
+      agentName: '',
+      task: '',
+      status: 'running',
+      shown: new Map(),
+      taskCalls: new Map(),
+      lastCreatedAt: 0,
+      polling: false,
+      repoll: false,
+      createdAtMs: 0,
+      quietPolls: 0,
+      failedPolls: 0,
+      baseline: false,
+      logOffset: 0,
+    };
+    session.delegates.set(sessionId, delegate);
+    return delegate;
+  }
+
+  /**
+   * A subagent from an earlier run: what its log holds was counted then. The
+   * count starts from the log's size when it is first found, which may be
+   * later than when the member is first listed.
+   */
+  private baselineDelegate(delegate: MinimaxDelegate): void {
+    const size = this.delegateLogSize(delegate);
+    if (!delegate.messagesFile) return;
+    delegate.logOffset = size;
+    delegate.baseline = false;
+  }
+
+  /** Size of a subagent's log (0 when it has none). Looking for a log that is not there walks mcode's session folders, so that is not repeated at once. */
+  private delegateLogSize(delegate: MinimaxDelegate): number {
+    try {
+      if (!delegate.messagesFile && Date.now() - (delegate.lookedForLogAt ?? 0) >= DELEGATE_LOG_LOOKUP_MS) {
+        delegate.lookedForLogAt = Date.now();
+        delegate.messagesFile = findMinimaxMessagesFile(delegate.sessionId) ?? undefined;
+      }
+      return delegate.messagesFile ? statSync(delegate.messagesFile).size : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * The Task call a subagent runs for. mcode links the two only when the call
+   * is over (`sub_session_id` in its result); until then the member's task is
+   * the call's description, so it is taken only when exactly one open call
+   * carries it. Two alike stay unbound until their results name them.
+   */
+  private bindDelegate(session: ActiveMinimaxSession, delegate: MinimaxDelegate): void {
+    if (delegate.toolUseId || !delegate.task) return;
+    const parent = delegate.parentSessionId === session.providerSessionId ? null : session.delegates.get(delegate.parentSessionId);
+    // A member is created when its call runs: one from before a call was made
+    // (an earlier turn's, left unbound) is not that call's.
+    const madeAfter = (callAt: number) => delegate.createdAtMs === 0 || delegate.createdAtMs >= callAt - DELEGATE_BIND_SLACK_MS;
+    const calls: Array<[string, { description: string; agentName: string }]> = parent
+      ? [...parent.taskCalls]
+      : delegate.parentSessionId === session.providerSessionId
+        ? [...session.toolCalls]
+            .filter(([, call]) => call.name === 'Task' && !call.settled && madeAfter(call.createdAt))
+            .map(([id, call]) => [id, { description: getString(call.input.description), agentName: getString(call.input.agent_name) }])
+        : [];
+    const open = calls.filter(
+      ([id, call]) =>
+        !session.boundTaskCalls.has(id) &&
+        call.description === delegate.task &&
+        (!call.agentName || !delegate.agentName || call.agentName === delegate.agentName)
+    );
+    if (open.length === 1) this.adoptDelegate(session, delegate, open[0][0]);
+  }
+
+  private adoptDelegate(session: ActiveMinimaxSession, delegate: MinimaxDelegate, toolUseId: string): void {
+    delegate.toolUseId = toolUseId;
+    session.boundTaskCalls.add(toolUseId);
+    this.scheduleDelegatePoll(session, delegate, 0);
+  }
+
+  /** A Task call's input arrived or changed: members waiting for a call may now have one. */
+  private bindWaitingDelegates(session: ActiveMinimaxSession): void {
+    for (const delegate of session.delegates.values()) {
+      if (!delegate.toolUseId && delegate.status !== 'earlier') this.bindDelegate(session, delegate);
+    }
+  }
+
+  /** A finished Task call names its subagent's session: the one sure link. */
+  private bindDelegateByResult(session: ActiveMinimaxSession, toolUseId: string, update: Record<string, unknown>, parentSessionId: string): void {
+    const details = getRecord(getRecord(update.rawOutput)?.details);
+    const sessionId = getString(details?.sub_session_id);
+    if (!sessionId) return;
+    const delegate = session.delegates.get(sessionId) ?? this.addDelegate(session, sessionId, parentSessionId);
+    if (delegate.status === 'earlier') return;
+    // The call says how its subagent ended, unless it only started one in the
+    // background: then the member list says so later.
+    if (delegate.status === 'running' && /^(succeeded|completed|failed|cancell?ed|error)$/i.test(getString(details?.status))) {
+      delegate.status = 'completed';
+      this.scheduleDelegatePoll(session, delegate, 0);
+    }
+    if (delegate.toolUseId || session.boundTaskCalls.has(toolUseId)) return;
+    this.adoptDelegate(session, delegate, toolUseId);
+  }
+
+  private scheduleDelegatePoll(session: ActiveMinimaxSession, delegate: MinimaxDelegate, delayMs: number): void {
+    if (!session.transcripts || !delegate.toolUseId) return;
+    if (delegate.timer) clearTimeout(delegate.timer);
+    delegate.timer = setTimeout(() => {
+      delegate.timer = undefined;
+      void this.pollDelegate(session, delegate);
+    }, delayMs);
+    delegate.timer.unref?.();
+  }
+
+  private stopDelegatePolls(session: ActiveMinimaxSession): void {
+    for (const delegate of session.delegates.values()) {
+      if (delegate.timer) clearTimeout(delegate.timer);
+      delegate.timer = undefined;
+      delegate.repoll = false;
+    }
+  }
+
+  /**
+   * Reads a subagent's transcript into the trace under its Task card. mcode
+   * pages it newest first, a page being whole messages: the first read walks
+   * back up to DELEGATE_MAX_PAGES pages, later ones take the newest page only.
+   * A subagent that writes more than a page of messages between two reads
+   * (1.5 s apart) loses the oldest of them from the trace; its Task card
+   * still carries its result.
+   */
+  private async pollDelegate(session: ActiveMinimaxSession, delegate: MinimaxDelegate): Promise<void> {
+    const rpc = session.rpc;
+    const live = () => this.sessions.get(session.threadId) === session && !session.dead && session.rpc === rpc;
+    if (!live() || !delegate.toolUseId) return;
+    if (delegate.polling) {
+      delegate.repoll = true;
+      return;
+    }
+    delegate.polling = true;
+    const running = delegate.status === 'running';
+    try {
+      const pages: unknown[][] = [];
+      let before: string | undefined;
+      for (let page = 0; page < DELEGATE_MAX_PAGES; page += 1) {
+        const result = getRecord(
+          await rpc.request(DELEGATION_TRANSCRIPT, {
+            sessionId: session.providerSessionId,
+            targetSessionId: delegate.sessionId,
+            limit: DELEGATE_PAGE_SIZE,
+            ...(before ? { before } : {}),
+          })
+        );
+        pages.unshift(getArray(result?.updates));
+        before = getString(result?.nextCursor) || undefined;
+        if (result?.hasMore !== true || !before || delegate.shown.size > 0) break;
+      }
+      if (live()) {
+        const lastShown = delegate.lastCreatedAt;
+        this.emitDelegateTranscript(session, delegate, pages.flat());
+        delegate.quietPolls = delegate.lastCreatedAt === lastShown ? delegate.quietPolls + 1 : 0;
+        delegate.failedPolls = 0;
+      }
+    } catch (error) {
+      // Not served (an older mcode would say so) or the member is gone: the
+      // Task card keeps its own result.
+      if ((error as { code?: unknown } | null)?.code === -32601) session.transcripts = false;
+      delegate.failedPolls += 1;
+      delegate.quietPolls += 1;
+    } finally {
+      delegate.polling = false;
+      const again = delegate.repoll;
+      delegate.repoll = false;
+      const givenUp = delegate.failedPolls >= DELEGATE_MAX_FAILED_POLLS || delegate.quietPolls >= DELEGATE_GIVE_UP_AFTER;
+      // One more read after it ended picks up what the last one missed.
+      if (live() && !givenUp && (again || running)) {
+        const pace = delegate.quietPolls >= DELEGATE_QUIET_AFTER ? DELEGATE_QUIET_POLL_MS : DELEGATE_POLL_MS;
+        this.scheduleDelegatePoll(session, delegate, again || delegate.status !== 'running' ? 0 : pace);
+      }
+    }
+  }
+
+  private emitDelegateTranscript(session: ActiveMinimaxSession, delegate: MinimaxDelegate, updates: unknown[]): void {
+    const parentToolUseId = delegate.toolUseId;
+    if (!parentToolUseId) return;
+    // A message's parts share its id: told apart by their order within it.
+    const ordinals = new Map<string, number>();
+    for (const entry of updates) {
+      const update = getRecord(entry);
+      const kind = getString(update?.sessionUpdate);
+      if (!update) continue;
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        this.emitDelegateToolCall(session, delegate, parentToolUseId, update);
+        continue;
+      }
+      // user_message_chunk is the task itself, which the Task card shows.
+      if (kind !== 'agent_message_chunk' && kind !== 'agent_thought_chunk') continue;
+      const text = extractTextContent(update.content);
+      if (!text.trim()) continue;
+      const part = `${kind}:${getString(update.messageId) || text.slice(0, 48)}`;
+      const ordinal = ordinals.get(part) ?? 0;
+      ordinals.set(part, ordinal + 1);
+      const key = `${part}:${ordinal}`;
+      // Enough to tell a grown message from one already shown, without keeping its text.
+      const value = `${text.length}:${text.slice(-24)}`;
+      const shown = delegate.shown.get(key);
+      if (shown?.value === value) continue;
+      const createdAt = shown?.createdAt ?? this.nextDelegateTime(delegate);
+      delegate.shown.set(key, { value, createdAt });
+      this.emit({
+        type: 'message',
+        threadId: session.threadId,
+        message: {
+          type: 'assistant',
+          uuid: `minimax-sub:${session.threadId}:${delegate.sessionId}:${key}`,
+          parentToolUseId,
+          createdAt,
+          message: { content: [kind === 'agent_thought_chunk' ? { type: 'thinking', thinking: text } : { type: 'text', text }] },
+        },
+      });
+    }
+  }
+
+  private emitDelegateToolCall(
+    session: ActiveMinimaxSession,
+    delegate: MinimaxDelegate,
+    parentToolUseId: string,
+    update: Record<string, unknown>
+  ): void {
+    const rawId = getString(update.toolCallId);
+    if (!rawId) return;
+    // Namespaced: ids are only unique within the session that made the call.
+    const id = `${delegate.sessionId}:${rawId}`;
+    const name = minimaxToolName(update);
+    const rawInput = getRecord(update.rawInput);
+    const input = rawInput ? minimaxToolInput(name, rawInput) : {};
+    const status = getString(update.status);
+    const output = extractToolOutput(update);
+    const done = status === 'completed' || status === 'failed';
+    const value = `${status}:${output.length}:${JSON.stringify(input).length}`;
+    const key = `tool:${rawId}`;
+    const shown = delegate.shown.get(key);
+    if (name === 'Task') {
+      delegate.taskCalls.set(id, { description: getString(input.description), agentName: getString(input.agent_name) });
+      if (done) this.bindDelegateByResult(session, id, update, delegate.sessionId);
+      else this.bindWaitingDelegates(session);
+    }
+    if (shown?.value === value) return;
+    const createdAt = shown?.createdAt ?? this.nextDelegateTime(delegate);
+    delegate.shown.set(key, { value, createdAt });
+    this.emit({
+      type: 'message',
+      threadId: session.threadId,
+      message: {
+        type: 'assistant',
+        uuid: `minimax-sub-tool-use:${session.threadId}:${id}`,
+        parentToolUseId,
+        createdAt,
+        message: { content: [{ type: 'tool_use', id, name, input }] },
+      },
+    });
+    if (!done) return;
+    this.emit({
+      type: 'message',
+      threadId: session.threadId,
+      message: {
+        type: 'assistant',
+        uuid: `minimax-sub-tool-result:${session.threadId}:${id}`,
+        parentToolUseId,
+        createdAt,
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: id,
+              content: output || getString(update.title) || (status === 'failed' ? 'Failed' : 'Done'),
+              is_error: status === 'failed',
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  /** The trace orders a subagent's entries by time: one tick apart, in transcript order. */
+  private nextDelegateTime(delegate: MinimaxDelegate): number {
+    delegate.lastCreatedAt = Math.max(Date.now(), delegate.lastCreatedAt + 1);
+    return delegate.lastCreatedAt;
   }
 
   /**
@@ -1796,6 +2518,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     };
     session.toolCalls.set(id, call);
     this.emitToolUseMessage(session, id, call);
+    if (name === 'Task' && rawInput) this.bindWaitingDelegates(session);
   }
 
   private handleToolCallUpdate(session: ActiveMinimaxSession, update: MinimaxSessionUpdate): void {
@@ -1811,6 +2534,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
       call.input = nextInput;
       call.title = title || call.title;
       this.emitToolUseMessage(session, id, call);
+      if (call.name === 'Task') this.bindWaitingDelegates(session);
     }
 
     const status = getString(update.status);
@@ -1826,6 +2550,7 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     }
 
     if (status === 'completed' || status === 'failed') {
+      if (call.name === 'Task') this.bindDelegateByResult(session, id, update, session.providerSessionId);
       this.emitToolResult(session, id, call, status === 'failed');
     }
   }

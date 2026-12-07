@@ -237,6 +237,13 @@ app.whenReady().then(async()=>{
   await click('[aria-label="Conversation actions"]');
   assert.equal(flatten(openedMenu).find(i=>i.id==='fork').enabled,false);
   assert.equal(flatten(openedMenu).find(i=>i.id==='move-worktree').enabled,false);await dismiss();
+  // MiniMax Code forks too (ACP session/fork), with the same running guard as Kimi.
+  await js('qa.store.setState(s=>({sessions:{...s.sessions,[qa.ids[0]]:{...s.sessions[qa.ids[0]],provider:"minimax",status:"running"}}}))');
+  await click('[aria-label="Conversation actions"]');
+  assert.equal(flatten(openedMenu).find(i=>i.id==='fork').enabled,false);await dismiss();
+  await js('qa.store.setState(s=>({sessions:{...s.sessions,[qa.ids[0]]:{...s.sessions[qa.ids[0]],provider:"minimax",status:"idle"}}}))');
+  await click('[aria-label="Conversation actions"]');
+  assert.equal(flatten(openedMenu).find(i=>i.id==='fork').enabled,true);await dismiss();
   await js('qa.store.setState(s=>({sessions:{...s.sessions,[qa.ids[0]]:{...s.sessions[qa.ids[0]],provider:"bubble",status:"idle"}}}))');
   await click('[aria-label="Conversation actions"]');assert.equal(flatten(openedMenu).some(i=>i.id==='fork'),false);await dismiss();
   // Persistent read state and archive/restore are renderer actions on the target row.
