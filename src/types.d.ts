@@ -178,6 +178,8 @@ declare global {
     /** The person's own documents: they belong to no project. Changes arrive as `pages.changed` server events. */
     pages: {
       list: () => Promise<import('./shared/pages').PageInfo[]>;
+      /** How every page starts, for the cards that show pages at a glance. */
+      previews: () => Promise<import('./shared/pages').PagePreview[]>;
       read: (pageId: string) => Promise<import('./shared/pages').PageDocument | null>;
       create: (draft?: import('./shared/pages').PageDraft) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
       /** With `expectedRevision`, a page changed since comes back as `conflict` and is left as it is. */
@@ -193,6 +195,12 @@ declare global {
       removeComment: (commentId: string) => Promise<import('./shared/pages').PageResult<Record<never, never>>>;
       /** Where a page's pasted images and videos are kept: a folder, and the file in it that stands for the page. */
       files: (pageId: string) => Promise<{ cwd: string; filePath: string } | null>;
+      /** Says which page a conversation floats over in Pages, so its agent is told with each message; null when none. */
+      setFocus: (sessionId: string, pageId: string | null) => Promise<void>;
+      /** The person sent the conversation a comment on the page: changing it and replying there need no approval in that conversation. */
+      grantCommentWrites: (sessionId: string, pageId: string) => Promise<void>;
+      /** Asks where, then saves the page there as a Markdown file. `ok` false without an error when the person backed out. */
+      exportMarkdown: (pageId: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
       /** The states a page was in before someone else changed it, latest first. */
       history: (pageId: string) => Promise<import('./shared/pages').PageHistoryEntry[]>;
       earlier: (pageId: string, revision: number) => Promise<import('./shared/pages').PageEarlierState | null>;

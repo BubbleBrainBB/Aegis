@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { PageComment } from '../../../shared/pages';
 import { useAppStore } from '../../store/useAppStore';
 import { ensurePagesLoaded, usePageStore } from '../../store/usePageStore';
+import { sendPageCommentToChat } from '../../utils/page-actions';
 import { ExternalLink } from '../icons';
 import { PageEditor } from './PageEditor';
 
@@ -11,6 +13,12 @@ export function PagePanel({ pageId, hidden }: { pageId: string; hidden: boolean 
   const page = useMemo(() => pages.find((entry) => entry.id === pageId) ?? null, [pages, pageId]);
 
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  /** Comments handed to an agent go to the conversation the page is open beside. */
+  const chatSession = useAppStore((state) => (state.activeSessionId && state.sessions[state.activeSessionId] && !state.sessions[state.activeSessionId].readOnly ? state.activeSessionId : null));
+  const commentTarget = useMemo(
+    () => (page && chatSession ? { sessionId: chatSession, pick: false, send: (comment: PageComment) => sendPageCommentToChat(page, comment, chatSession) } : undefined),
+    [chatSession, page],
+  );
 
   useEffect(() => {
     ensurePagesLoaded();
@@ -42,7 +50,7 @@ export function PagePanel({ pageId, hidden }: { pageId: string; hidden: boolean 
             </button>
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <PageEditor key={page.id} page={page} pages={pages} toolbarHost={toolbarHost} />
+            <PageEditor key={page.id} page={page} pages={pages} toolbarHost={toolbarHost} commentTarget={commentTarget} />
           </div>
         </>
       ) : loaded ? (

@@ -133,6 +133,9 @@ interface InjectedPromptExtras {
   design?: DesignPromptRef;
 }
 
+/** Messages sent from elsewhere that a composer has taken, by the request's nonce. */
+const submittedInjections = new Set<number>();
+
 export function PromptInput({
   sessionId,
   approvalPending = false,
@@ -211,6 +214,10 @@ export function PromptInput({
   const [cursorIndex, setCursorIndex] = useState(0);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const submitInjectedPromptRef = useRef<(text: string, extras?: InjectedPromptExtras) => void>(() => {});
+  /** Starts a conversation that has not begun with a message sent from elsewhere; false when this one has begun. */
+  const startInjectedDraftRef = useRef<(text: string) => boolean>(() => false);
+  /** That message, from when it was put in the composer until it is sent from there. */
+  const injectedDraftRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
   const targetSessionId = sessionId ?? activeSessionId;
   // A bot is the agent it was made on for good: its composer offers that agent's models only.
@@ -818,7 +825,13 @@ export function PromptInput({
     }
     const injection = pendingChatInjection;
     if (injection.submit) {
-      if (injection.text?.trim()) {
+      // A conversation two composers show is sent to once.
+      if (injection.text?.trim() && !submittedInjections.has(injection.nonce)) {
+        submittedInjections.add(injection.nonce);
+        if (injection.startDraft && startInjectedDraftRef.current(injection.text)) {
+          consumeChatInjection(injection.nonce);
+          return;
+        }
         submitInjectedPromptRef.current(injection.text, {
           effectivePrompt: injection.effectivePrompt,
           attachments: injection.attachments,
@@ -1382,6 +1395,28 @@ export function PromptInput({
     }
     sendContinueEvent(sessionId, outgoing);
   };
+
+  // A first message sent from elsewhere (a comment on a page handed to the
+  // agent) goes the way a typed one does, so the conversation starts with the
+  // agent, model and permissions picked here. What was typed here is set
+  // aside for whoever shows this composer to offer back.
+  startInjectedDraftRef.current = (text: string) => {
+    if (!activeSession?.isDraft) return false;
+    if (prompt.trim()) {
+      window.dispatchEvent(new CustomEvent('aegis-composer-set-aside', { detail: { sessionId: activeSession.id, text: prompt } }));
+    }
+    injectedDraftRef.current = text;
+    setPrompt(text);
+    setCursorIndex(text.length);
+    return true;
+  };
+  useEffect(() => {
+    if (injectedDraftRef.current === null || injectedDraftRef.current !== prompt) return;
+    injectedDraftRef.current = null;
+    void handleSend();
+    // Sent once the composer holds the message: handleSend reads what it holds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prompt]);
 
   // Chip action: inject a queued message into the still-running turn.
   const steerQueuedMessage = (itemId: string) => {

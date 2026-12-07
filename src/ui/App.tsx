@@ -1215,7 +1215,7 @@ export function App() {
         </Suspense>
       ) : activeWorkspace === 'pages' ? (
         <Suspense fallback={null}>
-          <PagesView />
+          <PagesView codexModelConfig={codexModelConfig} />
         </Suspense>
       ) : activeWorkspace === 'automations' ? (
         <MainSheet>

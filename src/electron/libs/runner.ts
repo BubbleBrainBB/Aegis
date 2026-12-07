@@ -8,7 +8,10 @@ import { isShowWidgetToolName, isWidgetGuideToolName } from '../../shared/widget
 import { isReportStatusToolName } from '../../shared/turn-report';
 import { markNarrationBlocks } from '../../shared/narration-block';
 import { designToolNameOf } from '../../shared/design-tools';
-import { isPageReadTool } from '../../shared/pages';
+import { isPageReadTool, isPageWriteTool, pageWriteScope } from '../../shared/pages';
+import { getPageStore } from './pages';
+import { pageWriteTarget } from './pages/tools';
+import { isGrantedCommentWrite } from './pages/focus';
 import { WidgetDraftTracker, trackMessagesStreamEvent } from './widget-draft';
 import { toClaudeContentBlocks } from './claude-message-content';
 import type {
@@ -176,6 +179,10 @@ function shouldPromptForClaudeTool(
   toolName: string,
   permissionMode: ClaudeSdkPermissionMode
 ): boolean {
+  // A page write is an edit: asked about by default, not once edits are accepted.
+  if (isPageWriteTool(toolName)) {
+    return permissionMode === 'default';
+  }
   if (!CLAUDE_PERMISSIONED_TOOLS.has(toolName)) {
     return false;
   }
@@ -192,7 +199,7 @@ function shouldDenyClaudeToolWithoutPrompt(
   toolName: string,
   permissionMode: ClaudeSdkPermissionMode
 ): boolean {
-  return permissionMode === 'dontAsk' && CLAUDE_PERMISSIONED_TOOLS.has(toolName);
+  return permissionMode === 'dontAsk' && (CLAUDE_PERMISSIONED_TOOLS.has(toolName) || isPageWriteTool(toolName));
 }
 
 function buildClaudeToolApprovalKey(toolName: string, input: Record<string, unknown>): string {
@@ -246,7 +253,7 @@ function buildClaudeToolApprovalInput(
       ? 'Only this exact command, in this task'
       : filePath
         ? `Only ${toolName} on this file, in this task`
-        : `Every ${toolName} call, in this task`,
+        : pageWriteScope(toolName) ?? `Every ${toolName} call, in this task`,
     // Claude reads a deny's message as the tool result.
     acceptsDeclineMessage: true,
     ...(hints.defaultToNo ? { defaultToNo: true } : {}),
@@ -1124,6 +1131,7 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
               permission.mode === 'plan' &&
               (
                 CLAUDE_PERMISSIONED_TOOLS.has(toolName) ||
+                isPageWriteTool(toolName) ||
                 (
                   ENABLE_AEGIS_MEMORY_FOR_NATIVE_PROVIDERS &&
                   (toolName === 'remember_write' || toolName.endsWith('__remember_write'))
@@ -1286,6 +1294,12 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
               };
             }
 
+            // The person sent this conversation a comment on the page: changing it and replying
+            // there go ahead in a mode that would ask (the change still waits in the page for them to accept).
+            if (isGrantedCommentWrite(session.id, toolName, updatedInput)) {
+              return { behavior: 'allow' as const, updatedInput };
+            }
+
             const approvalKey = buildClaudeToolApprovalKey(toolName, updatedInput);
             // An ask that may not be always-allowed is never answered from an
             // earlier session approval either.
@@ -1301,7 +1315,11 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
               const permResult = await onPermissionRequest(
                 toolUseId,
                 toolName,
-                buildClaudeToolApprovalInput(toolName, updatedInput, session.cwd, askOptions)
+                buildClaudeToolApprovalInput(toolName, updatedInput, session.cwd, {
+                  ...askOptions,
+                  // The card says what is asked; which page is its subject.
+                  title: (isPageWriteTool(toolName) ? pageWriteTarget(getPageStore(), toolName, updatedInput) : null) ?? askOptions?.title,
+                })
               );
 
               if (permResult.behavior === 'allow') {

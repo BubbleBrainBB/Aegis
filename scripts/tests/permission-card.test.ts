@@ -337,6 +337,19 @@ check('FILE-OPERATION: Claude Delete names the tool', () => {
   }, 'Claude', 'Delete');
   assert.equal(model.action, 'wants to use Delete');
 });
+check('PAGE-WRITE: a page write is worded, its page the subject, and "don\'t ask again" says what it covers', () => {
+  const model = card({
+    kind: 'codex-approval', approvalKind: 'tool', method: 'claude.canUseTool', question: 'Aegis Pages spec',
+    title: 'Claude mcp__aegis-sessions__page_update approval', toolName: 'mcp__aegis-sessions__page_update', command: null, filePath: null,
+    canAllowForSession: true, rememberScope: 'Every change to a page, in this task', acceptsDeclineMessage: true,
+  }, 'Claude Code', 'mcp__aegis-sessions__page_update');
+  assert.equal(model.action, 'wants to change a page');
+  assert.deepEqual(model.subject, { kind: 'text', text: 'Aegis Pages spec' });
+  assert.equal(model.choices.find((choice) => choice.kind === 'allow_always')?.description, 'Every change to a page, in this task');
+  // An agent whose request is the tool's own arguments.
+  const raw = toPermissionCard({ toolUseId: 't', toolName: 'aegis-design__page_create', input: { title: 'Notes' } } as never, 'Antigravity');
+  assert.equal(raw.action, 'wants to create a page');
+});
 check('FILE-OPERATION: Claude Edit stays an edit', () => {
   const model = card({
     kind: 'codex-approval', approvalKind: 'file-change', method: 'claude.canUseTool', question: 'q', title: 't', toolName: 'Edit',

@@ -8,6 +8,7 @@ import type {
   PermissionRequestPayload,
   PermissionResult,
 } from '../types';
+import { pageWriteAction } from '../../shared/pages';
 
 /**
  * One permission card for every agent. Each request, whatever agent sent
@@ -134,7 +135,7 @@ function fromApproval(input: CodexApprovalPermissionInput, agent: string): Permi
       : fileAction(input.toolName);
     subject = { kind: 'code', text: files.join('\n') };
   } else {
-    action = input.toolName ? `wants to use ${input.toolName}` : 'wants your approval';
+    action = input.toolName ? toolAction(input.toolName) : 'wants your approval';
     // Claude Code and Qoder phrase the ask themselves ("Claude wants to
     // fetch https://…"); with nothing else to show, that is the subject.
     if (!codex && input.question?.trim() && !GENERIC_QUESTION.test(input.question.trim())) {
@@ -172,6 +173,11 @@ function fromApproval(input: CodexApprovalPermissionInput, agent: string): Permi
 
 /** The questions Claude's runner and the Qoder adapter write when the agent gave none. */
 const GENERIC_QUESTION = /^Allow (?:Claude|Qoder) to (?:run this command|use \S+(?: on this file)?)\?$/;
+
+/** A tool with no command or file: a page write in words, anything else by its name. */
+function toolAction(toolName: string | undefined): string {
+  return pageWriteAction(toolName) ?? `wants to use ${toolName}`;
+}
 
 function fileAction(toolName: string): string {
   const tool = (toolName || '').toLowerCase();
@@ -262,7 +268,7 @@ function fromAcp(input: AcpPermissionInput, agent: string): PermissionCardModel 
     action = tool === 'edit' ? 'wants to edit a file' : tool ? `wants to use ${input.toolName}` : 'wants your approval';
     subject = { kind: 'code', text: filePath };
   } else {
-    action = tool === 'edit' ? 'wants to edit a file' : tool === 'bash' ? 'wants to run a command' : tool ? `wants to use ${input.toolName}` : 'wants your approval';
+    action = tool === 'edit' ? 'wants to edit a file' : tool === 'bash' ? 'wants to run a command' : tool ? toolAction(input.toolName) : 'wants your approval';
     const text = (input.question || input.title || '').trim();
     subject = text ? { kind: 'text', text } : undefined;
   }
@@ -418,7 +424,7 @@ function fromRawTool(
     action = fileAction(toolName);
     subject = { kind: 'code', text: path };
   } else {
-    action = toolName ? `wants to use ${toolName}` : 'wants your approval';
+    action = toolName ? toolAction(toolName) : 'wants your approval';
     if (hints?.title) subject = { kind: 'text', text: hints.title };
   }
   const reject = rejectChoice(agent, hints?.acceptsDeclineMessage === true, {});

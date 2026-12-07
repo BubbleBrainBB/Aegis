@@ -190,6 +190,23 @@ function Harness() {
         view.focus();
         return { fenceLine: fenceLine.number, caretLine: caretLineNumber };
       },
+      // The caret on the horizontal rule's line (the one after the inline probe, not the front matter).
+      focusRuleLine: () => {
+        const view = findView();
+        if (!view) return false;
+        const text = view.state.doc.toString();
+        const at = text.indexOf('\\n---\\n', text.indexOf('Inline probe'));
+        if (at < 0) return false;
+        view.dispatch({ selection: EditorSelection.cursor(at + 4), scrollIntoView: true });
+        view.focus();
+        return true;
+      },
+      ruleLine: () => {
+        const line = [...document.querySelectorAll('.cm-content > .cm-line')].find((node) => node.classList.contains('bubble-md-horizontal-rule') || node.textContent.trim() === '---');
+        if (!line) return null;
+        const source = line.querySelector('.bubble-md-horizontal-rule-source');
+        return { rule: line.classList.contains('bubble-md-horizontal-rule'), text: line.textContent, sourceShown: Boolean(source && source.getBoundingClientRect().width > 0), background: getComputedStyle(line).backgroundImage };
+      },
       focusAfterInlineProbe: () => {
         const view = findView();
         if (!view) return false;
@@ -704,6 +721,13 @@ app.whenReady().then(async () => {
     await delay(100);
 
     const initialSnapshot = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.snapshot()', true);
+    // The horizontal rule with the caret on its line, then with the caret elsewhere.
+    await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.focusRuleLine()', true);
+    await delay(150);
+    const ruleUnderCaret = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.ruleLine()', true);
+    await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.focusAfterInlineProbe()', true);
+    await delay(150);
+    const ruleAfterCaret = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.ruleLine()', true);
     const imageCacheRebuild = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.rebuildLocalImageWidget()', true);
     if (!imageCacheRebuild) throw new Error('Unable to rebuild local image widget.');
     await delay(100);
@@ -821,6 +845,8 @@ app.whenReady().then(async () => {
     console.log(JSON.stringify({
       ok: true,
       initialSnapshot,
+      ruleUnderCaret,
+      ruleAfterCaret,
       imageCacheRebuild,
       frontmatterClickResult,
       frontmatterSelectionLine,
@@ -908,6 +934,8 @@ async function main() {
 
     const {
       initialSnapshot,
+      ruleUnderCaret,
+      ruleAfterCaret,
       imageCacheRebuild,
       frontmatterClickResult,
       frontmatterSelectionLine,
@@ -1009,6 +1037,9 @@ async function main() {
     assert(initialSnapshot.codeLineText.includes('const value = 1;'), 'Code block body did not render.');
     assert(initialSnapshot.codeWidgetCount >= 1, 'Code block did not retain directly editable lines.');
     assert(initialSnapshot.horizontalRuleCount === 1, 'Markdown horizontal rule did not render in live preview.');
+    // With the caret on its line, the rule shows what was typed; elsewhere, the rule.
+    assert(ruleUnderCaret && !ruleUnderCaret.rule && ruleUnderCaret.sourceShown && ruleUnderCaret.text.trim() === '---', `The rule under the caret should show its source: ${JSON.stringify(ruleUnderCaret)}`);
+    assert(ruleAfterCaret && ruleAfterCaret.rule && !ruleAfterCaret.sourceShown && ruleAfterCaret.background.includes('gradient'), `The rule should draw again once the caret leaves it: ${JSON.stringify(ruleAfterCaret)}`);
     assert(
       initialSnapshot.headingTextDecorations.length > 0
         && initialSnapshot.headingTextDecorations.every((value) => value === 'none'),

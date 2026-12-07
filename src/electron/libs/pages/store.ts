@@ -19,6 +19,7 @@ import {
   type PageEdit,
   type PageInfo,
   type PagePatch,
+  type PagePreview,
   type PageResult,
   type PageSearchHit,
 } from '../../../shared/pages';
@@ -159,6 +160,17 @@ export class PageStore {
   /** Every page, oldest first, without its text. */
   list(): PageInfo[] {
     return (this.db.prepare(`SELECT ${INFO_COLUMNS} FROM pages ORDER BY created_at ASC, id ASC`).all() as PageRow[]).map(infoFromRow);
+  }
+
+  /** How every page starts: whole lines from the top of its text. */
+  previews(): PagePreview[] {
+    const rows = this.db.prepare('SELECT id, substr(content, 1, ?) AS opening, length(content) AS size FROM pages').all(PAGE_LIMITS.preview) as Array<{ id: string; opening: string | null; size: number | null }>;
+    return rows.map((row) => {
+      const opening = row.opening ?? '';
+      // Text that goes on is cut after its last whole line, so no Markdown is left half written.
+      const cut = (row.size ?? 0) > opening.length ? opening.lastIndexOf('\n') : -1;
+      return { id: row.id, opening: cut > 0 ? opening.slice(0, cut) : opening };
+    });
   }
 
   read(id: string): PageDocument | null {

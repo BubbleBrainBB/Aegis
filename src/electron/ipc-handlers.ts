@@ -10,6 +10,7 @@ import { setupFollowUpIPC } from './ipc/follow-up';
 import { setupPagesIPC } from './ipc/pages';
 import { pageFilesRoot, setPagesChangedListener } from './libs/pages';
 import { setPageEditorSource, setPageMediaRoot } from './libs/pages/tools';
+import { isGrantedCommentWrite, moveCommentGrants, movePageFocus, pageContextText } from './libs/pages/focus';
 import { PAGE_EDITOR_MAIN_BOT, isPageReadTool } from '../shared/pages';
 import { isMainBotSession } from './libs/main-bot/tools';
 import { broadcastSessionOrganization } from './ipc/session-organization';
@@ -10704,7 +10705,7 @@ async function startSession(
     : chosenProvider === 'kimi' && startGoal.isGoal && startGoal.objective
       ? kimiGoalStartPrompt(startGoal.objective)
       : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(chosenProvider, effectiveRunnerPrompt + referenceContext + (!usesEmbeddedDesign && payload.draftSessionId ? designContextText(payload.draftSessionId, designSelection) : '') + sessions.buildProjectSourcesContext(normalizedProjectCwd, isolated?.worktreePath || normalizedWorktreePath || sessionCwd, Boolean(isolated) || normalizedEnvMode === 'worktree') + (sendsChatNote && sessionCwd ? `\n\n${chatFolderInstructions(sessionCwd)}` : ''), sessionCwd),
+    await buildRunnerPromptWithMemory(chosenProvider, effectiveRunnerPrompt + referenceContext + (!usesEmbeddedDesign && payload.draftSessionId ? designContextText(payload.draftSessionId, designSelection) : '') + pageContextText(payload.draftSessionId) + sessions.buildProjectSourcesContext(normalizedProjectCwd, isolated?.worktreePath || normalizedWorktreePath || sessionCwd, Boolean(isolated) || normalizedEnvMode === 'worktree') + (sendsChatNote && sessionCwd ? `\n\n${chatFolderInstructions(sessionCwd)}` : ''), sessionCwd),
   );
   const selectedModel = normalizeProviderModel(chosenProvider, model);
   const selectedBetas = chosenProvider === 'claude' ? normalizeBetas(betas) : undefined;
@@ -10836,6 +10837,8 @@ async function startSession(
   if (payload.draftSessionId) terminalManager.adoptOwner(payload.draftSessionId, session.id);
   // So do designs drawn on the draft's canvas.
   if (payload.draftSessionId) moveSessionDesigns(payload.draftSessionId, session.id);
+  if (payload.draftSessionId) movePageFocus(payload.draftSessionId, session.id);
+  if (payload.draftSessionId) moveCommentGrants(payload.draftSessionId, session.id);
   const startEmbeddedResources = usesEmbeddedDesign
     ? buildHumanDrivenEmbeddedResources(session.id, { selection: designSelection })
     : undefined;
@@ -11418,7 +11421,7 @@ async function handleSessionContinueImpl(
     : effectiveRunnerPrompt;
   const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
     : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
+    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + pageContextText(sessionId) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
     historyBeforeContinue
   );
   const previousOpenCodePermissionMode = normalizeOpenCodePermissionMode(session.opencode_permission_mode);
@@ -13317,8 +13320,10 @@ function startRunner(
       const isInAppCanvasTool = Boolean(
         canvasTool && (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(canvasTool)
       );
-      // Looking at the person's pages changes nothing; changing one asks like any other write.
-      if (autoApprovePermissions || isInAppCanvasTool || isPageReadTool(toolName)) {
+      // Looking at the person's pages changes nothing; changing one asks like any other write,
+      // unless the person sent this conversation a comment on that page (the change still
+      // waits in the page for them to accept).
+      if (autoApprovePermissions || isInAppCanvasTool || isPageReadTool(toolName) || isGrantedCommentWrite(session.id, toolName, input)) {
         return {
           behavior: 'allow',
           updatedInput:

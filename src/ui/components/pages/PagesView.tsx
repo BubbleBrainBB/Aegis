@@ -1,123 +1,88 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { PageInfo } from '../../../shared/pages';
+import type { PageComment, PageInfo } from '../../../shared/pages';
 import { ensurePagesLoaded, usePageStore } from '../../store/usePageStore';
-import { copyPageLink, removePageWithConfirm } from '../../utils/page-actions';
-import { pageAncestors } from '../../utils/page-tree';
-import { FileText, Link, MoreHorizontal, Pin, Plus, Trash2 } from '../icons';
+import type { AgentProvider, CodexModelConfig } from '../../types';
 import { MainSheet } from '../MainSheet';
-import './pages.css';
+import { AllPages } from './AllPages';
+import { PageAgentDock, askInPageDock, sendCommentInPageDock } from './PageAgentDock';
 import { PageEditor } from './PageEditor';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
+import './pages.css';
 
-const CRUMB = 'no-drag min-w-0 max-w-[30%] flex-shrink truncate text-[length:inherit] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]';
-const MENU_ITEM = 'gap-2 py-1.5 pl-2 pr-3 text-[13px] text-[var(--text-secondary)]';
-const MENU_ICON = { className: 'h-4 w-4 flex-shrink-0 text-[var(--text-muted)]', strokeWidth: 1.6 };
+/** What scrolls the view's own content: a page's text, an earlier version of it, or the list of all pages. */
+const VIEW_SCROLLER = '.aegis-md-main, [data-pages-all], [data-page-earlier] .overflow-y-auto';
 
-/** The Pages section: the person's own documents, one open at a time. */
-export function PagesView() {
+/**
+ * The Pages section: the person's own documents, one open at a time, and all
+ * of them when none is. For an open page the title row holds its name, which
+ * opens its menu, and its controls; the text has the rest, and the
+ * conversation about the page floats in a corner. The title row and the
+ * content are one surface: the line between them shows only once the content
+ * has scrolled under the row.
+ */
+export function PagesView({ codexModelConfig }: { codexModelConfig: CodexModelConfig }) {
   const pages = usePageStore((state) => state.pages);
   const loaded = usePageStore((state) => state.loaded);
   const activePageId = usePageStore((state) => state.activePageId);
-  const open = usePageStore((state) => state.open);
   const page = useMemo(() => pages.find((entry) => entry.id === activePageId) ?? null, [pages, activePageId]);
-  const ancestors = useMemo(() => (page ? pageAncestors(pages, page.id) : []), [pages, page]);
-  /** Where the open page puts its own controls: beside the page menu. */
+  /** Comments handed to an agent go to the conversation that floats over the page. */
+  const dockSession = usePageStore((state) => (activePageId ? state.dockSessions[activePageId] : undefined)) ?? null;
+  const commentTarget = useMemo(
+    () => (page ? { sessionId: dockSession, pick: true, send: (comment: PageComment, provider: AgentProvider | null) => sendCommentInPageDock(page, comment, provider) } : undefined),
+    [dockSession, page],
+  );
+  const [scrolled, setScrolled] = useState(false);
+  /** Where the open page puts its name and its controls. */
+  const [titleHost, setTitleHost] = useState<HTMLDivElement | null>(null);
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     ensurePagesLoaded();
   }, []);
 
+  // Another page, or the list of all pages, starts at its top.
+  useEffect(() => {
+    setScrolled(false);
+  }, [activePageId]);
+
   return (
     <MainSheet
       header={
-        <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-2 text-[13px]" data-pages-titlebar>
-          <div className="flex min-w-0 items-center gap-2">
-            {page ? (
-              <>
-                <button type="button" className={CRUMB} onClick={() => open(null)} data-pages-crumb>
-                  Pages
-                </button>
-                {ancestors.map((ancestor) => (
-                  <span key={ancestor.id} className="contents">
-                    <span className="flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true">/</span>
-                    <button type="button" className={CRUMB} title={ancestor.title} onClick={() => open(ancestor.id)}>
-                      {ancestor.title}
-                    </button>
-                  </span>
-                ))}
-                <span className="flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true">/</span>
-                <h1 className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]" title={page.title} data-page-title-crumb>
-                  {page.title}
-                </h1>
-              </>
-            ) : (
-              <h1 className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">Pages</h1>
-            )}
-          </div>
+        <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-3 text-[13px]" data-pages-titlebar data-scrolled={scrolled || undefined}>
           {page ? (
-            <div className="flex flex-shrink-0 items-center gap-1">
-              <div ref={setToolbarHost} className="flex items-center" />
-              <PageMenu page={page} />
-            </div>
-          ) : null}
+            <>
+              <div ref={setTitleHost} className="flex min-w-0 flex-1 items-center" />
+              <div ref={setToolbarHost} className="flex flex-shrink-0 items-center" />
+            </>
+          ) : (
+            <h1 className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">All Pages</h1>
+          )}
         </div>
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col" data-pages-view>
-        {page ? <PageEditor key={page.id} page={page} pages={pages} toolbarHost={toolbarHost} /> : loaded ? <NoPageOpen /> : null}
+      <div
+        className="relative flex min-h-0 flex-1 flex-col"
+        data-pages-view
+        onScrollCapture={(event) => {
+          const scroller = event.target;
+          if (scroller instanceof HTMLElement && scroller.matches(VIEW_SCROLLER)) setScrolled(scroller.scrollTop > 0);
+        }}
+      >
+        {page ? (
+          <PageEditor
+            key={page.id}
+            page={page}
+            pages={pages}
+            titleHost={titleHost}
+            toolbarHost={toolbarHost}
+            onAsk={(about: { passage?: string; comment?: PageComment }) => askInPageDock(page, about)}
+            commentTarget={commentTarget}
+          >
+            <PageAgentDock page={page} codexModelConfig={codexModelConfig} />
+          </PageEditor>
+        ) : loaded ? (
+          <AllPages pages={pages} />
+        ) : null}
       </div>
     </MainSheet>
-  );
-}
-
-function PageMenu({ page }: { page: PageInfo }) {
-  const setPinned = usePageStore((state) => state.setPinned);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label="Page actions"
-          title="Page actions"
-          data-page-menu
-          className="no-drag inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] data-[popup-open]:bg-[var(--sidebar-item-hover)] data-[popup-open]:text-[var(--text-primary)]"
-        >
-          <MoreHorizontal className="h-4 w-4" strokeWidth={1.6} />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={6} className="min-w-[184px]">
-        <DropdownMenuItem className={MENU_ITEM} data-page-action="pin" onSelect={() => void setPinned(page.id, !page.pinned)}>
-          <Pin {...MENU_ICON} />
-          {page.pinned ? 'Unpin' : 'Pin'}
-        </DropdownMenuItem>
-        <DropdownMenuItem className={MENU_ITEM} data-page-action="copy-link" onSelect={() => void copyPageLink(page)}>
-          <Link {...MENU_ICON} />
-          Copy link
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem className={`${MENU_ITEM} text-[var(--error)]`} data-page-action="delete" onSelect={() => void removePageWithConfirm(page)}>
-          <Trash2 className="h-4 w-4 flex-shrink-0" strokeWidth={1.6} />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function NoPageOpen() {
-  const create = usePageStore((state) => state.create);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4" data-pages-empty>
-      <FileText className="h-10 w-10 text-[var(--text-muted)]" strokeWidth={1.2} />
-      <button
-        type="button"
-        onClick={() => void create()}
-        className="no-drag inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-tertiary)]"
-      >
-        <Plus className="h-3.5 w-3.5" />
-        New Page
-      </button>
-    </div>
   );
 }

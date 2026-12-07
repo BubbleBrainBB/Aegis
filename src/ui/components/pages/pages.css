@@ -1,63 +1,103 @@
-/* Pages: a page's title and the line under it sit above its text, in the same
-   column, and scroll with it. */
+/* Pages: the text is a narrow column in the middle of the view; the page's
+   name and its controls are in the title row. */
 .aegis-page-editor .aegis-md-editor {
   --aegis-md-page-width: 800px;
   /* The live preview steps its text in by 42px; the same on both sides keeps the column centred. */
   --aegis-md-page-padding-x: 42px;
+  --aegis-md-prose-font-size: calc(15px * var(--ui-font-scale, 1));
+  --aegis-md-prose-line-height: 1.7;
 }
 
-.aegis-page-head {
-  box-sizing: border-box;
-  width: min(100%, var(--aegis-md-page-width));
-  margin: 0 auto;
-  padding: 44px var(--aegis-md-page-padding-x) 6px;
+.aegis-page-editor .aegis-md-codemirror-root {
+  padding-top: 44px;
+  padding-bottom: 180px;
 }
 
-.aegis-page-title {
-  display: block;
-  width: 100%;
-  resize: none;
-  overflow: hidden;
+/* The page's name in the title row while it is renamed: the pill as a field. */
+.aegis-page-rename {
+  display: inline-flex;
+  height: 28px;
+  min-width: 0;
+  max-width: min(46vw, 520px);
+  margin-left: -4px;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  padding: 0 9px;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.aegis-page-rename > input {
+  min-width: 140px;
+  max-width: 100%;
   border: 0;
   padding: 0;
   background: transparent;
   outline: none;
   field-sizing: content;
   color: var(--text-primary);
-  font-family: var(--aegis-md-prose-font);
-  font-size: calc(30px * var(--ui-font-scale, 1));
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
+  font: inherit;
+  font-weight: 500;
 }
 
-.aegis-page-title::placeholder {
+.aegis-page-rename > input::placeholder {
   color: var(--text-muted);
-  opacity: 0.6;
 }
 
-.aegis-page-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+/* Runs of buttons in the title row, each one rounded shape. */
+.aegis-page-tools {
+  border: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+  background: var(--bg-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+/* What can be typed on the empty line the caret is on. */
+.aegis-page-editor .cm-line.aegis-page-hint::before {
+  content: attr(data-page-hint);
+  position: absolute;
   color: var(--text-muted);
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
-  line-height: 1.4;
-  user-select: none;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* The conversation about the page, floating in a corner of its text. */
+.aegis-page-dock {
+  background: var(--popover-bg, var(--bg-primary));
+  box-shadow:
+    0 18px 50px color-mix(in srgb, var(--text-primary) 16%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 9%, transparent);
+}
+
+.aegis-page-dock-button[data-running]::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: aegis-page-dock-spin 0.9s linear infinite;
+}
+
+@keyframes aegis-page-dock-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aegis-page-dock-button[data-running]::after {
+    animation: none;
+  }
 }
 
 /* An earlier version, read only, in the same column as the page. */
-div.aegis-page-title {
-  overflow-wrap: anywhere;
-}
-
 .aegis-page-earlier-text {
   box-sizing: border-box;
   width: min(100%, 800px);
   margin: 0 auto;
-  padding: 18px 42px 100px;
-  font-size: calc(16px * var(--ui-font-scale, 1));
+  padding: 44px 42px 100px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
 }
 
 /* An agent's change under review: its lines are tinted, and a card above
@@ -138,8 +178,8 @@ div.aegis-page-title {
   overflow-wrap: anywhere;
 }
 
-/* Comments: the passage a thread is about is marked in the text, and the
-   threads sit in a column beside it (over it when the page is narrow). */
+/* Comments: the passage a thread is about is marked in the text, and its
+   thread is a card beside it. */
 .aegis-page-editor {
   container-type: inline-size;
 }
@@ -150,6 +190,186 @@ div.aegis-page-title {
   cursor: pointer;
 }
 
+.aegis-page-editor .aegis-page-commented.is-active {
+  background: color-mix(in srgb, var(--warning, #d69e2e) 32%, transparent);
+}
+
+/* With cards in the margin the text's column moves over to leave them room. */
+.aegis-page-editor[data-page-comment-margin] .aegis-md-canvas {
+  padding-right: 290px;
+}
+
+.aegis-page-comment-cards {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.aegis-page-comment-card {
+  position: absolute;
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--bg-primary);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 8%, transparent),
+    0 1px 2px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  pointer-events: auto;
+  /* Not shown until it has been put in its place. */
+  visibility: hidden;
+  transition: box-shadow 150ms;
+}
+
+.aegis-page-comment-card[data-placed] {
+  visibility: visible;
+}
+
+.aegis-page-comment-card:not([data-active]) {
+  cursor: pointer;
+}
+
+.aegis-page-comment-card[data-active],
+.aegis-page-comment-cards[data-page-comment-cards='popover'] .aegis-page-comment-card {
+  z-index: 1;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--text-primary) 9%, transparent),
+    0 12px 30px color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+
+/* What was said: who, when and what, one under the other, joined by a line. */
+.aegis-page-comment-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aegis-page-comment-said {
+  position: relative;
+  display: flex;
+  gap: 9px;
+}
+
+.aegis-page-comment-said:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 27px;
+  bottom: -9px;
+  left: 10.5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.aegis-page-comment-said.is-count {
+  margin: -6px 0;
+}
+
+.aegis-page-comment-said.is-count::after {
+  top: 0;
+  bottom: 0;
+}
+
+.aegis-page-comment-who {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.aegis-page-comment-who.is-agent {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-secondary);
+}
+
+.aegis-page-comment-who.is-gap {
+  height: 18px;
+}
+
+/* A thread that is not the open one shows the start of what was said. */
+.aegis-page-comment-clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.aegis-page-comment-working {
+  animation: aegis-page-comment-working 1.6s ease-in-out infinite;
+}
+
+@keyframes aegis-page-comment-working {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aegis-page-comment-working {
+    animation: none;
+  }
+}
+
+/* A thread's buttons, at its corner while the pointer is on it. */
+.aegis-page-comment-actions {
+  position: absolute;
+  top: 10px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  border-radius: 8px;
+  background: inherit;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.group\/thread:hover > .aegis-page-comment-actions,
+.aegis-page-comment-actions:focus-within,
+.aegis-page-comment-actions:has([data-popup-open]) {
+  opacity: 1;
+}
+
+/* The agent a comment was sent to, named at its start. */
+.aegis-page-comment-mention {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.aegis-page-comment-input {
+  field-sizing: content;
+  max-height: 160px;
+}
+
+.aegis-page-comment-input.is-new {
+  min-height: 42px;
+}
+
+.aegis-page-comment-check {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid color-mix(in srgb, var(--text-primary) 26%, transparent);
+  border-radius: 4px;
+  color: var(--accent-foreground, #fff);
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.aegis-page-comment-check[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* All of a page's threads, in a column beside its text (over it when the page is narrow). */
 .aegis-page-comments {
   width: 340px;
   flex-shrink: 0;
@@ -163,6 +383,17 @@ div.aegis-page-title {
     width: min(340px, 100%);
     box-shadow: -12px 0 28px -18px rgb(0 0 0 / 0.35);
   }
+}
+
+.aegis-page-comment-row {
+  position: relative;
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--bg-primary);
+}
+
+.aegis-page-comment-row.is-current {
+  background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-primary));
 }
 
 .aegis-page-comment-quote {
@@ -179,8 +410,241 @@ div.aegis-page-title {
   overflow-wrap: anywhere;
 }
 
-.aegis-page-comment-input {
-  field-sizing: content;
-  min-height: 32px;
-  max-height: 160px;
+/* In the dock the composer is part of the dock's own surface, not a card in it. */
+.aegis-page-dock-composer .aegis-composer-surface {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* A conversation open in the dock takes the corner: where there is room, the
+   text moves over beside it instead of lying under it. */
+@container (min-width: 1160px) {
+  .aegis-page-column:has(> [data-page-dock='chat']) .aegis-md-main,
+  .aegis-page-column:has(> [data-page-dock='chat']) [data-page-earlier] > .overflow-y-auto {
+    padding-right: 476px;
+  }
+}
+
+/* A page as a card among all pages: a small picture of how it starts. The type
+   is far below reading size on purpose; it shows the page's shape. */
+.aegis-page-card-thumb {
+  display: flex;
+  height: 136px;
+  flex-direction: column;
+  gap: 5px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
+  border-radius: 10px;
+  padding: 13px 14px 0;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 7px;
+  line-height: 1.6;
+  transition:
+    border-color 150ms,
+    box-shadow 150ms;
+}
+
+.aegis-page-card:hover .aegis-page-card-thumb,
+.aegis-page-card:focus-visible .aegis-page-card-thumb {
+  border-color: color-mix(in srgb, var(--text-primary) 20%, transparent);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+
+.aegis-page-card-thumb > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aegis-page-card-heading {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 8.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aegis-page-card-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.aegis-page-card-code {
+  overflow: hidden;
+  font-family: var(--font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 6.5px;
+  white-space: pre;
+}
+
+.aegis-page-card-item {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.aegis-page-card-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aegis-page-card-item[data-done] > span {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.aegis-page-card-box,
+.aegis-page-card-dot {
+  display: block;
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.aegis-page-card-box {
+  width: 6px;
+  height: 6px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 28%, transparent);
+  border-radius: 1.5px;
+}
+
+.aegis-page-card-item[data-done] > .aegis-page-card-box {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.aegis-page-card-dot {
+  width: 2.5px;
+  height: 2.5px;
+  margin: 0 1.75px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.aegis-page-card-row {
+  display: grid;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+  line-height: 1.5;
+}
+
+.aegis-page-card-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aegis-page-card-row[data-head] {
+  color: var(--text-muted);
+}
+
+.aegis-page-card-rule {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--border);
+}
+
+.aegis-page-card-image {
+  display: block;
+  width: 100%;
+  height: 44px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  object-fit: cover;
+}
+
+/* Moving blocks: a handle left of the block the pointer is over, a copy of the
+   block that follows the pointer while it is dragged, and a line where it
+   would land. All of it stands beside the text. */
+.aegis-page-block-handle {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  width: 20px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0.7;
+  transition:
+    background-color 120ms,
+    opacity 120ms;
+}
+
+.aegis-page-block-handle[hidden],
+.aegis-page-block-target[hidden] {
+  display: none;
+}
+
+.aegis-page-block-handle:hover {
+  background: var(--sidebar-item-hover);
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.aegis-page-block-target {
+  position: absolute;
+  /* Over the copy that is dragged, so where it lands is never hidden by it. */
+  z-index: 61;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.aegis-page-block-target::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: -5px;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg-primary);
+}
+
+.aegis-page-block-ghost {
+  position: fixed;
+  z-index: 60;
+  max-height: 260px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--bg-primary);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text-primary) 12%, transparent);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* The copy is only the block: none of the height or padding the text column has. */
+.aegis-page-editor .aegis-page-block-ghost > .cm-content {
+  flex: none;
+  min-height: 0;
+  padding: 2px 0;
+}
+
+.aegis-page-editor .cm-line.aegis-page-block-lifted {
+  opacity: 0.35;
+}
+
+html.aegis-page-block-dragging,
+html.aegis-page-block-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }

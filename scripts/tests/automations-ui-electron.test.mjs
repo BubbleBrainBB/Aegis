@@ -24,9 +24,10 @@ import {AutomationsView} from '/src/ui/components/AutomationsView.tsx';
 import {useAppStore} from '/src/ui/store/useAppStore.ts';
 import {useDesignStore} from '/src/ui/store/useDesignStore.ts';
 import {sidebarShowsCollapsed, toggleSidebar} from '/src/ui/store/sidebar-collapse.ts';
+import {usePageStore} from '/src/ui/store/usePageStore.ts';
 import '/src/ui/index.css';
 useAppStore.setState({projectCwd:'/projects/coworker'});
-window.qa={app:useAppStore,collapsed:()=>sidebarShowsCollapsed(useAppStore.getState(),useDesignStore.getState()),toggleSidebar};
+window.qa={app:useAppStore,pages:usePageStore,collapsed:()=>sidebarShowsCollapsed(useAppStore.getState(),useDesignStore.getState()),toggleSidebar};
 createRoot(document.getElementById('root')).render(<Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}><AutomationsView/><Toaster/></div></Tooltip.Provider>);
 `;
 const main = `
@@ -160,6 +161,22 @@ app.whenReady().then(async()=>{
   assert.equal(await js('window.qa.collapsed()'),false);
   await js('window.qa.app.getState().setActiveWorkspace("automations")');
   assert.equal(await js('window.qa.collapsed()'),true,'the next visit starts folded again');
+
+  // Pages is a full page too, but it is moved around in through the sidebar: opened there, it is open on the next visit.
+  const visit=async(workspace)=>{await js('window.qa.app.getState().setActiveWorkspace("'+workspace+'")');return js('window.qa.collapsed()')};
+  assert.equal(await visit('pages'),true,'Pages starts folded');
+  await js('window.qa.toggleSidebar()');
+  assert.equal(await js('window.qa.collapsed()'),false);
+  assert.equal(await js('window.qa.app.getState().sidebarCollapsed'),false,'the saved state of Home is left alone');
+  assert.equal(await visit('chat'),false);
+  assert.equal(await visit('pages'),false,'Pages has the sidebar as it was left');
+  assert.equal(await visit('automations'),true,'opening it in Pages opens it nowhere else');
+  assert.equal(await visit('pages'),false);
+  assert.equal(await js('window.qa.pages.persist.getOptions().partialize(window.qa.pages.getState()).sidebarOpen'),true,'and it is saved with the rest of Pages');
+  await js('window.qa.toggleSidebar()');
+  assert.equal(await visit('chat'),false);
+  assert.equal(await visit('pages'),true,'folded there, it stays folded');
+  await js('window.qa.app.getState().setActiveWorkspace("automations")');
 
   assert.deepEqual(errors.filter(e=>!/No handler registered|Unable to load preload|ENOENT/.test(e)),[]);
   console.log(JSON.stringify({ok:true}));

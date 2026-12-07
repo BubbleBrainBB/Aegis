@@ -117,7 +117,7 @@ export const useDesignStore = create<{
     ),
 }));
 
-// Leaving a full-page section (Design, Automations) ends the visit the sidebar was opened for.
+// Leaving Design or Automations ends the visit the sidebar was opened for. Pages keeps its own state.
 useAppStore.subscribe((app, before) => {
   const wasFullPage = before.activeWorkspace === "design" || before.activeWorkspace === "automations";
   if (wasFullPage && app.activeWorkspace !== before.activeWorkspace && useDesignStore.getState().sectionSidebarOpen) {

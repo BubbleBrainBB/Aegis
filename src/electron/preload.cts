@@ -268,6 +268,7 @@ contextBridge.exposeInMainWorld('electron', {
 
   pages: {
     list: () => ipcRenderer.invoke('pages-list'),
+    previews: () => ipcRenderer.invoke('pages-previews'),
     read: (pageId: string) => ipcRenderer.invoke('page-read', pageId),
     create: (draft?: unknown) => ipcRenderer.invoke('page-create', draft),
     update: (pageId: string, patch: unknown) => ipcRenderer.invoke('page-update', pageId, patch),
@@ -275,6 +276,9 @@ contextBridge.exposeInMainWorld('electron', {
     search: (query: string) => ipcRenderer.invoke('pages-search', query),
     history: (pageId: string) => ipcRenderer.invoke('page-history', pageId),
     files: (pageId: string) => ipcRenderer.invoke('page-files', pageId),
+    setFocus: (sessionId: string, pageId: string | null) => ipcRenderer.invoke('page-focus', sessionId, pageId),
+    grantCommentWrites: (sessionId: string, pageId: string) => ipcRenderer.invoke('page-comment-grant', sessionId, pageId),
+    exportMarkdown: (pageId: string) => ipcRenderer.invoke('page-export', pageId),
     comments: (pageId: string) => ipcRenderer.invoke('page-comments', pageId),
     addComment: (pageId: string, draft: unknown) => ipcRenderer.invoke('page-comment-add', pageId, draft),
     replyToComment: (commentId: string, text: string) => ipcRenderer.invoke('page-comment-reply', commentId, text),

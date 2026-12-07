@@ -1,17 +1,46 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { PageInfo } from '../../shared/pages';
+import type { AgentProvider } from '../types';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
 import { setPageTitleSource } from '../utils/page-tool-display';
+
+export type PagesAllView = 'list' | 'grid';
+
+/** A comment handed to an agent: its thread shows the agent at work until it answers. */
+export interface PageCommentAsk {
+  provider: AgentProvider;
+  at: number;
+  /** The conversation it was sent in. A draft's first message makes it another one: `draftPromotion` says which. */
+  sessionId: string;
+}
 
 type PageState = {
   /** Every page, without its text. */
   pages: PageInfo[];
   loaded: boolean;
-  /** The page open in the Pages view. */
+  /** The page open in the Pages view; null while it shows all pages. */
   activePageId: string | null;
-  /** Pages whose subpages are folded away in the tree. */
+  /** Pages whose subpages are folded away in the list of all pages. */
   collapsed: string[];
+  /** Whether the sidebar is open in Pages. Kept from one visit to the next: it is how pages are moved between. */
+  sidebarOpen: boolean;
+  setSidebarOpen: (open: boolean) => void;
+  /** How all pages are shown: rows with their subpages under them, or cards. */
+  allView: PagesAllView;
+  setAllView: (view: PagesAllView) => void;
+  /** The conversation that floats over each page in the Pages view, by page. */
+  dockSessions: Record<string, string>;
+  /** Whether that conversation shows, or is tucked away as a button. */
+  dockOpen: boolean;
+  setDockSession: (pageId: string, sessionId: string) => void;
+  setDockOpen: (open: boolean) => void;
+  /** Whether a new comment goes straight to an agent; the last choice is kept. */
+  commentSend: boolean;
+  setCommentSend: (send: boolean) => void;
+  /** Comments handed to an agent since the app started, by comment: who was asked, when, and in which conversation. */
+  commentAsks: Record<string, PageCommentAsk>;
+  noteCommentAsk: (commentId: string, ask: PageCommentAsk) => void;
   /** The latest change the main process told of: an open page reads itself again on it. */
   changed: { pageId: string; at: number } | null;
   load: () => Promise<void>;
@@ -36,7 +65,20 @@ export const usePageStore = create<PageState>()(
       loaded: false,
       activePageId: null,
       collapsed: [],
+      sidebarOpen: false,
+      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+      allView: 'list',
+      setAllView: (allView) => set({ allView }),
       changed: null,
+      dockSessions: {},
+      dockOpen: true,
+
+      setDockSession: (pageId, sessionId) => set((state) => ({ dockSessions: { ...state.dockSessions, [pageId]: sessionId } })),
+      setDockOpen: (dockOpen) => set({ dockOpen }),
+      commentSend: false,
+      setCommentSend: (commentSend) => set({ commentSend }),
+      commentAsks: {},
+      noteCommentAsk: (commentId, ask) => set((state) => ({ commentAsks: { ...state.commentAsks, [commentId]: ask } })),
 
       load: () => {
         // A window without the bridge (a test page) has no pages.
@@ -61,6 +103,7 @@ export const usePageStore = create<PageState>()(
             loaded: true,
             activePageId: state.activePageId && alive.has(state.activePageId) ? state.activePageId : null,
             collapsed: state.collapsed.filter((id) => alive.has(id)),
+            dockSessions: Object.fromEntries(Object.entries(state.dockSessions).filter(([id]) => alive.has(id))),
           }));
         } catch {
           // The list shown stays; the next change reads it again.
@@ -116,13 +159,19 @@ export const usePageStore = create<PageState>()(
       name: 'aegis-pages',
       storage: createJSONStorage(() => rendererStateStorage),
       version: 1,
-      partialize: ({ activePageId, collapsed }) => ({ activePageId, collapsed }),
+      partialize: ({ activePageId, collapsed, sidebarOpen, allView, dockSessions, dockOpen, commentSend }) => ({ activePageId, collapsed, sidebarOpen, allView, dockSessions, dockOpen, commentSend }),
       merge: (persisted, current) => {
-        const saved = persisted as { activePageId?: unknown; collapsed?: unknown } | undefined;
+        const saved = persisted as { activePageId?: unknown; collapsed?: unknown; sidebarOpen?: unknown; allView?: unknown; dockSessions?: unknown; dockOpen?: unknown; commentSend?: unknown } | undefined;
+        const docks = saved?.dockSessions && typeof saved.dockSessions === 'object' && !Array.isArray(saved.dockSessions) ? (saved.dockSessions as Record<string, unknown>) : {};
         return {
           ...current,
           activePageId: typeof saved?.activePageId === 'string' ? saved.activePageId : null,
           collapsed: Array.isArray(saved?.collapsed) ? saved.collapsed.filter((id): id is string => typeof id === 'string') : [],
+          sidebarOpen: saved?.sidebarOpen === true,
+          allView: saved?.allView === 'grid' ? 'grid' : 'list',
+          dockSessions: Object.fromEntries(Object.entries(docks).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+          dockOpen: saved?.dockOpen !== false,
+          commentSend: saved?.commentSend === true,
         };
       },
     },

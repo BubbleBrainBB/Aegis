@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Extension, type Line } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -1303,6 +1303,87 @@ class ImagePreviewWidget extends MeasuredBlockWidget {
   }
 }
 
+/** A fenced code block with both its fences: the lines the fences are on. */
+function closedCodeBlockAt(state: EditorState, pos: number): { first: Line; last: Line } | null {
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50) ?? syntaxTree(state);
+  for (const side of [1, -1] as const) {
+    for (let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(pos, side); node; node = node.parent) {
+      if (node.name !== 'FencedCode') continue;
+      if (node.getChildren('CodeMark').length !== 2) return null;
+      const first = state.doc.lineAt(node.from);
+      const last = state.doc.lineAt(node.to);
+      return last.number > first.number ? { first, last } : null;
+    }
+  }
+  return null;
+}
+
+/** The code between a block's fences, without them. */
+function codeOfBlock(state: EditorState, block: { first: Line; last: Line }): string {
+  return block.last.number - block.first.number > 1 ? state.sliceDoc(block.first.to + 1, block.last.from - 1) : '';
+}
+
+/**
+ * The top of a code block while the caret is not on its opening fence: the
+ * language, which goes to the fence to be typed, and a way to copy the code.
+ * It stands where the fence is written, so the block has no blank line there.
+ */
+class CodeFenceHeadWidget extends WidgetType {
+  constructor(private readonly language: string) {
+    super();
+  }
+
+  eq(other: CodeFenceHeadWidget) {
+    return other.language === this.language;
+  }
+
+  toDOM(view: EditorView) {
+    const head = document.createElement('span');
+    head.className = 'aegis-md-code-head';
+    const blockHere = () => closedCodeBlockAt(view.state, view.posAtDOM(head));
+
+    const language = document.createElement('button');
+    language.type = 'button';
+    language.className = 'aegis-md-code-language';
+    language.textContent = this.language || 'Plain text';
+    language.title = 'Change language';
+    if (!this.language) language.dataset.empty = '';
+    language.addEventListener('mousedown', (event) => event.preventDefault());
+    language.addEventListener('click', (event) => {
+      event.preventDefault();
+      const block = blockHere();
+      if (!block) return;
+      // On the fence, after the three backticks: it shows as written, and the language is typed there.
+      view.dispatch({ selection: EditorSelection.cursor(block.first.to), scrollIntoView: true, userEvent: 'select' });
+      view.focus();
+    });
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'aegis-md-code-copy';
+    copy.textContent = 'Copy';
+    copy.addEventListener('mousedown', (event) => event.preventDefault());
+    copy.addEventListener('click', (event) => {
+      event.preventDefault();
+      const block = blockHere();
+      if (!block) return;
+      void navigator.clipboard.writeText(codeOfBlock(view.state, block)).then(() => {
+        copy.textContent = 'Copied';
+        window.setTimeout(() => {
+          copy.textContent = 'Copy';
+        }, 1100);
+      });
+    });
+
+    head.append(language, copy);
+    return head;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class CodeBlockPreviewWidget extends MeasuredBlockWidget {
   constructor(
     private readonly language: string,
@@ -1744,12 +1825,18 @@ function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: 
       const languageNode = node.getChild('CodeInfo');
       const language = languageNode ? state.sliceDoc(languageNode.from, languageNode.to).trim() : '';
       const first = state.doc.lineAt(node.from), last = state.doc.lineAt(node.to);
+      // A fence the caret is on shows as it is written, so nothing is typed or
+      // deleted there unseen. Otherwise the opening one is the block's head and
+      // the closing one its lower edge; the code itself is always editable.
+      const openShown = isRangeActive(state, first.from, first.to);
+      const closeShown = isRangeActive(state, last.from, last.to);
       for (let i = first.number; i <= last.number; i++) {
         const current = state.doc.line(i);
-        line(current.from, `bubble-md-code-line${i === first.number ? ' is-first' : ''}${i === last.number ? ' is-last' : ''}`, i === first.number ? { 'data-language': language } : undefined);
+        const shown = (i === first.number && openShown) || (i === last.number && closeShown);
+        line(current.from, `bubble-md-code-line${i === first.number ? ' is-first' : ''}${i === last.number ? ' is-last' : ''}${shown ? ' is-source' : ''}`, i === first.number ? { 'data-language': language } : undefined);
       }
-      // Fences remain hidden in live preview; the code itself stays editable.
-      hide(first.from, first.to); hide(last.from, last.to);
+      if (!openShown) decorations.push(Decoration.replace({ widget: new CodeFenceHeadWidget(language) }).range(first.from, first.to));
+      if (!closeShown) hide(last.from, last.to);
       return false;
     }
     if (name === 'CodeBlock' || name === 'HTMLBlock') return false;
@@ -1801,7 +1888,16 @@ function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: 
       decorations.push(Decoration.replace({ block: true, widget: new TablePreviewWidget(rows, alignments, first.from) }).range(first.from, last.to));
       return false;
     }
-    if (name === 'HorizontalRule') { line(node.from, 'bubble-md-horizontal-rule'); hide(node.from, node.to); return false; }
+    if (name === 'HorizontalRule') {
+      // Like a heading's `#`: while the caret is on it, the line shows what was typed; elsewhere, the rule.
+      const active = focused && state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from);
+      if (active) mark(node.from, node.to, 'bubble-md-horizontal-rule-source');
+      else {
+        line(node.from, 'bubble-md-horizontal-rule');
+        hide(node.from, node.to);
+      }
+      return false;
+    }
     if (name === 'Blockquote' && parent?.name !== 'Blockquote') {
       const first = state.doc.lineAt(node.from), last = state.doc.lineAt(node.to);
       const callout = parseCalloutHeader(first.text);
@@ -2131,6 +2227,92 @@ function createPointerStablePreviewExtension(): Extension {
   });
 }
 
+/** The caret alone, in a code block with both fences: the block, and the line the caret is on. */
+function caretInCodeBlock(state: EditorState): { first: Line; last: Line; line: Line; head: number } | null {
+  const selection = state.selection.main;
+  if (!selection.empty || state.selection.ranges.length > 1) return null;
+  const block = closedCodeBlockAt(state, selection.head);
+  return block ? { ...block, line: state.doc.lineAt(selection.head), head: selection.head } : null;
+}
+
+/** A block whose fences have one empty line between them, or none. */
+function codeBlockIsEmpty(state: EditorState, block: { first: Line; last: Line }): boolean {
+  return codeOfBlock(state, block).length === 0;
+}
+
+function removeCodeBlock(view: EditorView, block: { first: Line; last: Line }): boolean {
+  view.dispatch({
+    changes: { from: block.first.from, to: block.last.to, insert: '' },
+    selection: EditorSelection.cursor(block.first.from),
+    scrollIntoView: true,
+    userEvent: 'delete',
+  });
+  return true;
+}
+
+const moveCaretTo = (view: EditorView, pos: number): boolean => {
+  view.dispatch({ selection: EditorSelection.cursor(pos), scrollIntoView: true, userEvent: 'select' });
+  return true;
+};
+
+/**
+ * Keys at the edges of a code block, where its fences are written but not
+ * shown. Deleting there would take a fence apart unseen and leave Markdown
+ * that is no code block any more, so an empty block goes as a whole, and
+ * otherwise the caret steps onto the fence, which then shows as written.
+ */
+const codeBlockKeys = Prec.high(
+  keymap.of([
+    {
+      key: 'Backspace',
+      run: (view) => {
+        const at = caretInCodeBlock(view.state);
+        if (!at) return false;
+        const { first, last, line, head } = at;
+        if (codeBlockIsEmpty(view.state, at) && line.number > first.number && line.number < last.number) return removeCodeBlock(view, at);
+        // The block with nothing between its fences, the caret on either of them.
+        if (last.number === first.number + 1 && (head === last.from || (head === first.to && first.text.trim() === '```'))) return removeCodeBlock(view, at);
+        if (line.number === first.number + 1 && head === line.from) return moveCaretTo(view, first.to);
+        return false;
+      },
+    },
+    {
+      key: 'Delete',
+      run: (view) => {
+        const at = caretInCodeBlock(view.state);
+        if (!at) return false;
+        const { first, last, line, head } = at;
+        if (codeBlockIsEmpty(view.state, at) && line.number > first.number && line.number < last.number) return removeCodeBlock(view, at);
+        if (line.number === last.number - 1 && line.number > first.number && head === line.to) return moveCaretTo(view, last.from);
+        return false;
+      },
+    },
+    {
+      // From the first line of code up onto the fence: after the backticks, where the language is.
+      key: 'ArrowUp',
+      run: (view) => {
+        const at = caretInCodeBlock(view.state);
+        return at && at.line.number === at.first.number + 1 && at.line.number < at.last.number ? moveCaretTo(view, at.first.to) : false;
+      },
+    },
+    {
+      // Out of the block: a new line under it, with the caret on it.
+      key: 'Mod-Enter',
+      run: (view) => {
+        const at = caretInCodeBlock(view.state);
+        if (!at) return false;
+        view.dispatch({
+          changes: { from: at.last.to, insert: view.state.lineBreak },
+          selection: EditorSelection.cursor(at.last.to + view.state.lineBreak.length),
+          scrollIntoView: true,
+          userEvent: 'input',
+        });
+        return true;
+      },
+    },
+  ]),
+);
+
 function createLivePreviewExtension(cwd: string, filePath: string, openDetachedLink?: (link: MarkdownEditorNoteLink) => boolean): Extension {
   const previews = createLivePreviewDecorationsField(cwd, filePath);
   const moveMedia = (view: EditorView, forward: boolean) => {
@@ -2151,6 +2333,7 @@ function createLivePreviewExtension(cwd: string, filePath: string, openDetachedL
       { key: 'ArrowDown', run: view => moveMedia(view, true) },
       { key: 'ArrowUp', run: view => moveMedia(view, false) },
     ])),
+    codeBlockKeys,
     createPointerStablePreviewExtension(),
     EditorView.domEventHandlers({
       click: (event, view) => {

@@ -9,8 +9,10 @@ export interface PageTreeRow {
 
 /**
  * The page tree as the rows a list shows: parents before their subpages,
- * oldest first within a level, subpages of a collapsed page left out. A page
- * whose parent is gone, or that sits in a loop, shows at the top.
+ * subpages of a collapsed page left out. Within a level the page that was
+ * changed last comes first, and a page counts as changed when anything under
+ * it was: a subpage edited today brings its whole group up. A page whose
+ * parent is gone, or that sits in a loop, shows at the top.
  */
 export function pageTreeRows(pages: readonly PageInfo[], collapsed: ReadonlySet<string> = new Set()): PageTreeRow[] {
   const known = new Set(pages.map((page) => page.id));
@@ -18,6 +20,23 @@ export function pageTreeRows(pages: readonly PageInfo[], collapsed: ReadonlySet<
   for (const page of pages) {
     const parent = page.parentId && known.has(page.parentId) && page.parentId !== page.id ? page.parentId : null;
     children.set(parent, [...(children.get(parent) ?? []), page]);
+  }
+  /** When a page or anything under it was last changed. */
+  const latest = new Map<string, number>();
+  const latestOf = (page: PageInfo, above: ReadonlySet<string>): number => {
+    const found = latest.get(page.id);
+    if (found !== undefined) return found;
+    let at = page.updatedAt;
+    if (!above.has(page.id)) {
+      const within = new Set(above).add(page.id);
+      for (const child of children.get(page.id) ?? []) at = Math.max(at, latestOf(child, within));
+    }
+    latest.set(page.id, at);
+    return at;
+  };
+  for (const level of children.values()) {
+    for (const page of level) latestOf(page, new Set());
+    level.sort((a, b) => latest.get(b.id)! - latest.get(a.id)! || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   }
   const rows: PageTreeRow[] = [];
   /** Pages the walk reached, shown or folded away. */
@@ -40,6 +59,36 @@ export function pageTreeRows(pages: readonly PageInfo[], collapsed: ReadonlySet<
     rows.push({ page, depth: 0, hasChildren: false, collapsed: false });
   }
   return rows;
+}
+
+/**
+ * The pages a page belongs with: the top page it sits under and everything
+ * under that one, as rows in the order all pages are listed in. A page with
+ * nothing above or under it is its own family.
+ */
+export function pageFamilyRows(pages: readonly PageInfo[], pageId: string): PageTreeRow[] {
+  const rows = pageTreeRows(pages);
+  const at = rows.findIndex((row) => row.page.id === pageId);
+  if (at < 0) return [];
+  let start = at;
+  while (start > 0 && rows[start].depth > 0) start -= 1;
+  let end = start + 1;
+  while (end < rows.length && rows[end].depth > 0) end += 1;
+  return rows.slice(start, end);
+}
+
+/** How many pages the sidebar's Recent list holds. */
+export const RECENT_PAGES = 10;
+
+/**
+ * The pages worked on last, the latest first. Pinned pages have their own
+ * list, so they are left out of this one.
+ */
+export function recentPages(pages: readonly PageInfo[], limit = RECENT_PAGES): PageInfo[] {
+  return pages
+    .filter((page) => !page.pinned)
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+    .slice(0, limit);
 }
 
 /** The pages above a page, outermost first. */

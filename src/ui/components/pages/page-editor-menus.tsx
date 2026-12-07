@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { EditorSelection, Prec, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
@@ -129,6 +129,24 @@ function makeLink(view: EditorView): void {
   view.focus();
 }
 
+/**
+ * Where a place in the text is on screen, or null when it is out of sight:
+ * scrolled past an edge of whatever the text scrolls in.
+ */
+function placeInSight(view: EditorView, pos: number, side?: -1 | 1): { left: number; top: number; bottom: number } | null {
+  const at = view.coordsAtPos(pos, side);
+  if (!at) return null;
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let element: Element | null = view.scrollDOM; element; element = element.parentElement) {
+    if (getComputedStyle(element).overflowY === 'visible') continue;
+    const rect = element.getBoundingClientRect();
+    top = Math.max(top, rect.top);
+    bottom = Math.min(bottom, rect.bottom);
+  }
+  return at.bottom > top && at.top < bottom ? at : null;
+}
+
 const MENU_ITEM = 'flex h-8 w-full cursor-default select-none items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--text-primary)]';
 const BAR_BUTTON = 'inline-flex h-7 flex-shrink-0 cursor-default select-none items-center gap-1.5 rounded-md px-2 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]';
 const SLASH_MENU_HEIGHT = 340;
@@ -148,6 +166,11 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
   const dismissedRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
   const keysRef = useRef<{ open: boolean; move(step: number): void; pick(): void; close(): void }>({ open: false, move: () => {}, pick: () => {}, close: () => {} });
+  const getViewRef = useRef(getView);
+  getViewRef.current = getView;
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  /** The highlight was moved with the keys: the list scrolls to keep it in sight. */
+  const movedByKeyRef = useRef(false);
 
   const items = useMemo<SlashItem[]>(() => {
     if (!slash) return [];
@@ -181,7 +204,10 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
 
   keysRef.current = {
     open: Boolean(shown),
-    move: (step) => setActive((items.length + index + step) % items.length),
+    move: (step) => {
+      movedByKeyRef.current = true;
+      setActive((items.length + index + step) % items.length);
+    },
     pick: () => {
       const view = getView();
       const item = items[index];
@@ -193,25 +219,27 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
     },
   };
 
-  const extensions = useMemo<Extension[]>(() => {
-    const refresh = (view: EditorView) => {
-      const at = slashAt(view);
-      if (!at) dismissedRef.current = null;
-      if (at && dismissedRef.current !== at.from) {
-        const start = view.coordsAtPos(at.from);
-        setSlash((previous) => {
-          if (previous?.from !== at.from || previous.query !== at.query) setActive(0);
-          return start ? { ...at, left: start.left, top: start.top, bottom: start.bottom } : null;
-        });
-      } else {
-        setSlash(null);
-      }
+  /** Works out both menus from where the caret and the selection are, and where that is on screen. */
+  const refresh = useCallback((view: EditorView) => {
+    const at = slashAt(view);
+    if (!at) dismissedRef.current = null;
+    if (at && dismissedRef.current !== at.from) {
+      const start = placeInSight(view, at.from);
+      setSlash((previous) => {
+        if (previous?.from !== at.from || previous.query !== at.query) setActive(0);
+        return start ? { ...at, left: start.left, top: start.top, bottom: start.bottom } : null;
+      });
+    } else {
+      setSlash(null);
+    }
 
-      const range = view.state.selection.main;
-      const text = range.empty ? '' : view.state.sliceDoc(range.from, range.to);
-      const start = !draggingRef.current && view.hasFocus && text.trim() ? view.coordsAtPos(range.from, 1) : null;
-      setSelection(start ? { from: range.from, to: range.to, text, left: start.left, top: start.top } : null);
-    };
+    const range = view.state.selection.main;
+    const text = range.empty ? '' : view.state.sliceDoc(range.from, range.to);
+    const start = !draggingRef.current && view.hasFocus && text.trim() ? placeInSight(view, range.from, 1) : null;
+    setSelection(start ? { from: range.from, to: range.to, text, left: start.left, top: start.top } : null);
+  }, []);
+
+  const extensions = useMemo<Extension[]>(() => {
     const key = (run: (keys: typeof keysRef.current) => void) => () => {
       if (!keysRef.current.open) return false;
       run(keysRef.current);
@@ -250,22 +278,43 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
         ]),
       ),
     ];
-  }, []);
+  }, [refresh]);
 
-  // A menu placed by coordinates would stay behind when the page scrolls.
+  // The menus are placed by coordinates, so they are placed again when the
+  // text scrolls: they go along with it, leave once their place in it is out
+  // of sight and are back when it is in sight again. The slash menu's own list
+  // scrolling, and anything else scrolling on screen (a chat beside the page),
+  // moves nothing here.
   useEffect(() => {
-    if (!shown && !selection) return;
+    const follow = (event: Event) => {
+      const view = getViewRef.current();
+      if (!view) return;
+      if (event.target instanceof Element && !event.target.contains(view.dom)) return;
+      refresh(view);
+    };
     const close = () => {
       setSlash(null);
       setSelection(null);
     };
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', follow, true);
     window.addEventListener('resize', close);
     return () => {
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', follow, true);
       window.removeEventListener('resize', close);
     };
-  }, [shown, selection]);
+  }, [refresh]);
+
+  // Moving through the list with the keys keeps the highlighted row in sight;
+  // the first and last rows bring their end of the list with them.
+  useEffect(() => {
+    if (!movedByKeyRef.current) return;
+    movedByKeyRef.current = false;
+    const menu = menuRef.current;
+    if (!menu) return;
+    if (index === 0) menu.scrollTop = 0;
+    else if (index === items.length - 1) menu.scrollTop = menu.scrollHeight;
+    else menu.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [index, items.length]);
 
   const keepFocus = (event: React.MouseEvent) => event.preventDefault();
   const onSelection = (run: (view: EditorView, passage: PagePassage) => void) => () => {
@@ -283,8 +332,9 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
           role="listbox"
           aria-label="Insert"
           data-page-slash-menu
+          ref={menuRef}
           onMouseDown={keepFocus}
-          className="popover-surface fixed z-[9999] max-h-[340px] w-[248px] overflow-y-auto p-1.5"
+          className="popover-surface fixed z-[9999] max-h-[340px] w-[248px] overflow-y-auto overscroll-contain p-1.5"
           style={{ left: Math.min(shown.left, window.innerWidth - 260), ...(below ? { top: shown.bottom + 6 } : { bottom: window.innerHeight - shown.top + 6 }) }}
         >
           {items.map((item, at) => {
@@ -300,7 +350,10 @@ export function usePageEditorMenus(getView: () => EditorView | null, handlers: M
                   aria-selected={at === index}
                   data-page-slash-item={item.id}
                   className={`${MENU_ITEM} ${at === index ? 'bg-[var(--bg-tertiary)]' : ''}`}
-                  onMouseEnter={() => setActive(at)}
+                  onMouseEnter={() => {
+                    movedByKeyRef.current = false;
+                    setActive(at);
+                  }}
                   onClick={() => {
                     const view = getView();
                     if (view) item.run(view, shown.from, shown.to);

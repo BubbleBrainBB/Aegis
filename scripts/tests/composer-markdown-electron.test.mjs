@@ -108,6 +108,18 @@ app.whenReady().then(async()=>{
   }
   win.webContents.selectAll();await key('Backspace');
   await until('document.querySelector("[role=textbox]").textContent===""',mode+' cleared');
+  // A quoted line: off it, its marker is a bar beside the words and as high up as they are, not under them.
+  await js('(()=>{const e=document.querySelector("[role=textbox]");e.focus();const data=new DataTransfer();data.setData("text/plain","intro\\n\\n> 引用 quoted\\n\\nMe: after");e.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}))})()');
+  await until('!!document.querySelector("[role=textbox] .composer-md--quote.composer-md--marker")',mode+' quote marker');
+  await js('('+caretAt+')("after",2)');
+  await until('(()=>{const m=document.querySelector("[role=textbox] .composer-md--quote.composer-md--marker");return m&&!m.hasAttribute("data-md-active")})()',mode+' quote marker hides off its line');
+  const quote=await js('(()=>{const round=v=>Math.round(v*10)/10;const m=document.querySelector("[role=textbox] .composer-md--quote.composer-md--marker").getBoundingClientRect();const r=document.createRange();r.selectNodeContents(document.querySelector("[role=textbox] .composer-md--quote:not(.composer-md--marker)"));const t=r.getBoundingClientRect();return {bar:{top:round(m.top),bottom:round(m.bottom),left:round(m.left),right:round(m.right)},text:{top:round(t.top),bottom:round(t.bottom),left:round(t.left)}}})()');
+  console.log(mode+' quote',JSON.stringify(quote));
+  assert(quote.bar.right-quote.bar.left>=2&&quote.bar.bottom-quote.bar.top>=12,mode+' the quote marker shows as a bar '+JSON.stringify(quote));
+  assert(quote.bar.right<quote.text.left,mode+' the bar is left of the quoted words '+JSON.stringify(quote));
+  assert(Math.abs((quote.bar.top+quote.bar.bottom)/2-(quote.text.top+quote.text.bottom)/2)<=3,mode+' the bar is level with the quoted words '+JSON.stringify(quote));
+  win.webContents.selectAll();await key('Backspace');
+  await until('document.querySelector("[role=textbox]").textContent===""',mode+' cleared after the quote');
   await js('(()=>{const e=document.querySelector("[role=textbox]");e.focus();const data=new DataTransfer();data.setData("text/plain",'+JSON.stringify(text)+');e.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}))})()');
   // Sending keeps the raw markdown.
   const before=await js('qa.events.length');
