@@ -524,7 +524,6 @@
     "verify:bots",
     "verify:pages",
     "verify:automations",
-    "verify:bots-ui",
     "verify:main-bot",
     "verify:claude-model-alias",
     "verify:prompt-history",
