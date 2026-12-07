@@ -96,18 +96,57 @@ export function devinPlan(report: DevinPlanUsageReport | null): UsagePlan | null
   ]);
 }
 
+/** Credits as MiniMax Code shows them: whole credits, grouped ("54,380"); a fraction of one is "<1". */
+export function formatMinimaxCredits(amount: string): string {
+  const [whole = '0'] = amount.replace(/,/g, '').trim().split('.');
+  const digits = whole.replace(/^0+(?=\d)/, '');
+  if (!/^\d+$/.test(digits)) return '0';
+  if (digits === '0' && Number(amount.replace(/,/g, '')) > 0) return '<1';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** The credits worth showing: some left to spend (none, or zero, is nothing to show). */
+export function minimaxCreditsLeft(report: MinimaxPlanUsageReport | null): NonNullable<MinimaxPlanUsageReport['credits']> | null {
+  const credits = report?.credits;
+  return credits && Number(credits.remaining) > 0 ? credits : null;
+}
+
 /**
- * MiniMax Code's Token Plan: its 5-hour and weekly windows. A window the plan
- * leaves unlimited is not a limit to watch, so the compact menu skips it (the
- * Usage page names it); no Token Plan, or no sign-in, is no plan.
+ * MiniMax Code: the Token Plan's 5-hour and weekly windows, and the credits
+ * left, which pay for use with or without a plan. A window the plan leaves
+ * unlimited is not a limit to watch, so the compact menu skips it (the Usage
+ * page names it). Neither a plan nor credits, or no sign-in, is no plan.
  */
 export function minimaxPlan(report: MinimaxPlanUsageReport | null): UsagePlan | null {
-  if (report?.status !== 'ok') return null;
+  if (!report || report.status === 'not-signed-in' || report.status === 'sign-in-expired') return null;
   const window = (label: string, entry: MinimaxPlanUsageReport['fiveHour']): UsageWindow | null =>
     entry && !entry.unlimited && typeof entry.remainingPercent === 'number'
       ? { label, remaining: clampPercent(entry.remainingPercent), resetsAt: timestampMs(entry.resetsAt) }
       : null;
-  return plan('Token Plan', [window('5-hour', report.fiveHour), window('Weekly', report.weekly)]);
+  const windows = report.status === 'ok'
+    ? [window('5-hour', report.fiveHour), window('Weekly', report.weekly)].filter((entry): entry is UsageWindow => entry !== null)
+    : [];
+  const credits = minimaxCreditsLeft(report);
+  if (!windows.length && !credits) return null;
+  const split = credits ? [
+    credits.purchased !== null ? `${formatMinimaxCredits(credits.purchased)} purchased` : null,
+    credits.free !== null ? `${formatMinimaxCredits(credits.free)} free` : null,
+  ].filter(Boolean) : [];
+  return {
+    tier: windows.length ? formatTier(report.tier) ?? 'Token Plan' : null,
+    windows,
+    ...(credits ? {
+      balances: [{
+        label: 'Credits',
+        amount: formatMinimaxCredits(credits.remaining),
+        value: `${formatMinimaxCredits(credits.remaining)} credits`,
+        detail: split.length ? split.join(', ') : null,
+        available: true,
+        remaining: null,
+        reference: null,
+      }],
+    } : {}),
+  };
 }
 
 function windowLabel(minutes: number | null, fallback: string): string {

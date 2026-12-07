@@ -332,7 +332,6 @@ function PlanRow({ provider, plan, status, now, onSelect, onPrefetch }: {
           : <span className="usage-skeleton usage-skeleton-tier" aria-hidden="true" />}
         <StatusSlot status={status} />
       </span>
-      {plan?.balances?.map((balance) => <BalanceRow key={balance.value} balance={balance} />)}
       {plan ? plan.windows.map((window) => <WindowRow key={window.label} window={window} now={now} />) : (
         <span className="usage-window" aria-hidden="true">
           <span className="usage-skeleton" style={{ width: 34 }} />
@@ -341,6 +340,8 @@ function PlanRow({ provider, plan, status, now, onSelect, onPrefetch }: {
           <span className="usage-skeleton usage-skeleton-end" style={{ width: 46 }} />
         </span>
       )}
+      {/* A balance (DeepSeek's, MiniMax credits) under any windows of the same plan. */}
+      {plan?.balances?.map((balance) => <BalanceRow key={balance.value} balance={balance} />)}
     </DropdownMenuItem>
   );
 }

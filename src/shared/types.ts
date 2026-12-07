@@ -2811,16 +2811,37 @@ export interface MinimaxPlanUsageWindow {
   unlimited: boolean;
 }
 
-/** MiniMax Token Plan quota (mcode's /status and /usage data). Never carries the sign-in token. */
+/** MiniMax credits, amounts as the decimal strings MiniMax returns (e.g. "54380.639"). */
+export interface MinimaxCredits {
+  /** Credits left to spend, bought and free together. */
+  remaining: string;
+  /** The bought part, or null when MiniMax does not split it. */
+  purchased: string | null;
+  /** The free (granted) part, or null when MiniMax does not split it. */
+  free: string | null;
+}
+
+/**
+ * MiniMax Code's account usage (mcode's /status and /usage data): the Token
+ * Plan's quota windows and the credits, which pay for use without a Token
+ * Plan too. Never carries the sign-in token.
+ */
 export interface MinimaxPlanUsageReport {
   source: 'minimax-token-plan';
   fetchedAt: number;
+  /** The Token Plan's state; `not-subscribed` accounts may still hold credits. */
   status: MinimaxPlanUsageStatus;
   /** The mcode sign-in region: mainland China (`cn`) or international (`en`). */
   region: 'cn' | 'en';
   /** Null when the plan has no such window (or the status is not `ok`). */
   fiveHour: MinimaxPlanUsageWindow | null;
   weekly: MinimaxPlanUsageWindow | null;
+  /** Token Plan tier as MiniMax names it, or null. */
+  tier: string | null;
+  /** Epoch ms when the Token Plan ends, or null. */
+  expiresAt: number | null;
+  /** The account's credits; null when they could not be read. */
+  credits: MinimaxCredits | null;
 }
 
 /**
