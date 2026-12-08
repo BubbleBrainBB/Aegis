@@ -13,6 +13,8 @@ import {
 import { addAgentCost, costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, AcpJsonRpcError, afterOutputEnds, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
 import { ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { isPageReadTool } from '../../../shared/pages';
 import { WidgetDraftTracker } from '../widget-draft';
 import { splitJoinedAnswer } from '../../../shared/question-answers';
@@ -1751,7 +1753,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     const canvasTool = designToolNameOf(toolName) || designToolNameOf(toolCall.name) || designToolNameOf(toolCall.title);
     // Looking at the person's pages changes nothing either. Changing one asks.
     const readsPages = isPageReadTool(toolName) || isPageReadTool(toolCall.name) || isPageReadTool(toolCall.title);
-    if ((canvasTool && ACP_DESIGN_MCP_TOOLS.has(canvasTool)) || readsPages) {
+    const isMainBotTool = isMainBotSession(session.threadId) && (isMainBotToolName(toolName) || isMainBotToolName(toolCall.name) || isMainBotToolName(toolCall.title));
+    if ((canvasTool && ACP_DESIGN_MCP_TOOLS.has(canvasTool)) || readsPages || isMainBotTool) {
       const allowOptionId = this.resolveOptionId({ behavior: 'allow', updatedInput: {} }, options);
       if (allowOptionId) {
         rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOptionId } });

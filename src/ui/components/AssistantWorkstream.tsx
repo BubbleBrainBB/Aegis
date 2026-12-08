@@ -142,12 +142,13 @@ export function AssistantWorkstream({
     return lastMedia >= 0 ? lastMedia : lastCompact >= 0 ? lastCompact : groups.length - 1;
   }, [generatedMedia, groups]);
 
+  const supersededMainBotIds = useMemo(() => supersededMainBotIdsInEntries(model.entries), [model.entries]);
+
   if (model.entries.length === 0 && !model.todoProgress && drafts.length === 0) {
     return null;
   }
 
   const last = model.entries.at(-1);
-  const supersededMainBotIds = useMemo(() => supersededMainBotIdsInEntries(model.entries), [model.entries]);
   const desktopAction = live && last?.type === 'tool' && last.kind === 'computer_use' && last.status === 'pending';
   return (
     <div className={`my-2 ${className}`.trim()} data-computer-use-trace={desktopAction || undefined}>

@@ -65,6 +65,8 @@ import { MainBotTaskChip } from './main-bot/MainBotTaskChip';
 import { MainBotWorkflowCards } from './main-bot/MainBotWorkflowCards';
 import { MainBotWaitsRefresh, foldMainBotWaitCards } from './main-bot/MainBotWaits';
 import { DayDivider } from './main-bot/DayDivider';
+import { MainBotAgentSetup, MainBotSwitchAgentButton } from './main-bot/MainBotAgent';
+import { subscribeAppPreferences, useAppPreferences, useAppPreferencesLoaded } from '../store/useAppPreferences';
 import { useBotStore } from '../store/useBotStore';
 import { BotTaskGiverLine } from './bots/BotTaskGiverLine';
 import { timeStarts } from '../utils/conversation-days';
@@ -2053,6 +2055,10 @@ export function ChatPane({
   // (title + composer + starter suggestions), matching the first-entry screen.
   // The main bot works across projects: its conversation has none to pick or change.
   const isMainBotPane = useAppStore((state) => Boolean(sessionId) && state.mainBotSessionId === sessionId);
+  // Aegis's empty conversation asks once which agent it runs on, before its landing.
+  useEffect(() => (isMainBotPane ? subscribeAppPreferences() : undefined), [isMainBotPane]);
+  const mainBotAgentChosen = useAppPreferences((state) => state.mainBotAgentChosen);
+  const preferencesLoaded = useAppPreferencesLoaded((state) => state.loaded);
   const showThreadStarter = Boolean(
     session &&
       !isSideChatPane &&
@@ -2068,6 +2074,7 @@ export function ChatPane({
       !session.readOnly &&
       !activePermissionRequest
   );
+  const showMainBotAgentSetup = isMainBotPane && showThreadStarter && preferencesLoaded && !mainBotAgentChosen;
   // Codex parity: an empty side chat shows a small centered ephemeral-chat
   // notice (icon + title + one-liner) above the always-pinned bottom composer
   // — the direct-chat empty state, not the New Task landing.
@@ -2167,7 +2174,9 @@ export function ChatPane({
               </div>
             </div>
           ) : null}
-          {showThreadStarter ? (
+          {showMainBotAgentSetup ? (
+            <MainBotAgentSetup />
+          ) : showThreadStarter ? (
             <NewThreadLanding heading={isMainBotPane ? <>What needs doing?</> : <NewThreadProjectHeading cwd={threadStarterCwd} sessionId={sessionId} onSelectProject={switchDraftFolder} onSelectNoProject={switchDraftToChat} disabled={pendingStart} />}>
               <div className="mx-auto w-full max-w-3xl">
                 {/* One composer per draft: a draft's unsent or starting message is its own. */}
@@ -2612,6 +2621,7 @@ export function ChatPane({
               {session.status === 'error' && <div role="status" data-turn-failure className="my-3 text-[13px] text-[var(--text-secondary)]">
                 <div className="text-[var(--error)]">This turn did not finish.</div>
                 <div><LinkifiedText text={session.lastTurnError || 'The connection ended before completion. Send a message to continue.'} /></div>
+                {isMainBotChat ? <MainBotSwitchAgentButton /> : null}
               </div>}
 
               {apiRetry ? <StreamRetryStatus retry={apiRetry} /> : null}

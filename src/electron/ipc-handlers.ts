@@ -53,7 +53,7 @@ import { sanitizeReviewComments, type ReviewComment } from '../shared/review-com
 import { designContextText, designEmbeddedResource } from './design/focus';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
-import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
+import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, handOffMainBot, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
 import type { MainBotWaitView } from '../shared/main-bot';
 import { setDesignProjectRoot } from './design/styles';
 import { setDesignAgentNamer, setDesignPromptSource } from './design/tools';
@@ -5374,9 +5374,97 @@ function automationBotRun(automation: AutomationDefinition): AutomationBotRun | 
   };
 }
 
+/** Set while Aegis is moved to another agent, handoff included: a second move waits for the first. */
+let mainBotSwitching = false;
+
 /**
- * The main bot (libs/main-bot): one Bubble conversation that starts, messages
- * and stops tasks through the same entry points the composer and the phone use.
+ * Switches Aegis (the main bot) to another agent engine in place. When the
+ * engine changes and there is a conversation, the agent it leaves first
+ * writes the next one a handoff in a turn of its own (handOffMainBot); one
+ * that cannot (out of quota, signed out) is moved without it. Then it updates
+ * the preference, retires any live idle runner on the old provider, clears its
+ * thread id, and marks the main bot context so the new engine gets a recap of
+ * the conversation, handoff first, on its next turn. Never modifies any user
+ * local agent config.
+ */
+async function switchMainBotProvider(
+  mainWindow: BrowserWindow,
+  nextProvider: string,
+  nextModel?: string | null,
+): Promise<{ ok: true; session: SessionInfo | null } | { ok: false; error: string }> {
+  if (!AGENT_PROVIDERS.includes(nextProvider as AgentProvider)) {
+    return { ok: false, error: `"${nextProvider}" is not a supported agent.` };
+  }
+  const provider = nextProvider as AgentProvider;
+  if (isHumanDrivenOnlyProvider(provider)) {
+    return { ok: false, error: `${PROVIDER_LABELS[provider] ?? provider} only takes messages you type directly.` };
+  }
+  if (mainBotSwitching) {
+    return { ok: false, error: 'Aegis is already switching its agent.' };
+  }
+  const before = mainBotSession();
+  if (before && (before.status === 'running' || sessionDispatchLeases.has(before.id))) {
+    return { ok: false, error: 'Wait for Aegis to finish its current reply before switching its agent.' };
+  }
+  mainBotSwitching = true;
+  try {
+    if (before && (before.provider || 'bubble') !== provider) {
+      await handOffMainBot(PROVIDER_LABELS[provider] ?? provider);
+    }
+    return applyMainBotProvider(mainWindow, provider, nextModel);
+  } finally {
+    mainBotHandoffDone();
+    mainBotSwitching = false;
+  }
+}
+
+function applyMainBotProvider(
+  mainWindow: BrowserWindow,
+  provider: AgentProvider,
+  nextModel?: string | null,
+): { ok: true; session: SessionInfo | null } | { ok: false; error: string } {
+  const existing = mainBotSession();
+  setAppPreferences({ mainBotProvider: provider, mainBotAgentChosen: true });
+  if (!existing) {
+    return { ok: true, session: null };
+  }
+  const providerChanged = (existing.provider || 'bubble') !== provider;
+  const resolvedModel = nextModel !== undefined
+    ? (typeof nextModel === 'string' && nextModel.trim() ? nextModel.trim() : null)
+    : providerChanged
+      ? null
+      : (existing.model ?? null);
+  if (providerChanged) {
+    retireSessionRunner(existing.id);
+    sessions.clearAgentThread(existing.id);
+    sessions.updateSessionProvider(existing.id, provider);
+    sessions.updateSessionModel(existing.id, resolvedModel);
+    const hasHistory = sessions.getSessionHistory(existing.id).some((message) => message.type === 'user_prompt');
+    noteMainBotProviderChanged(hasHistory);
+  } else if (nextModel !== undefined) {
+    sessions.updateSessionModel(existing.id, resolvedModel);
+  }
+  const updated = sessions.getSession(existing.id) ?? existing;
+  const info = buildSessionInfoFromRow(updated);
+  broadcast(mainWindow, {
+    type: 'session.status',
+    payload: {
+      sessionId: updated.id,
+      status: info.status,
+      scope: normalizeSessionScope(updated.conversation_scope),
+      cwd: updated.cwd || undefined,
+      projectCwd: updated.project_cwd || updated.cwd || null,
+      ...(updated.is_chat === 1 ? { isChat: true } : {}),
+      provider: info.provider,
+      model: info.model ?? '',
+    },
+  });
+  return { ok: true, session: info };
+}
+
+/**
+ * The main bot (libs/main-bot): one conversation that starts, messages and
+ * stops tasks through the same entry points the composer and the phone use.
  */
 function setupMainBotEntry(mainWindow: BrowserWindow): void {
   setupMainBot({
@@ -5410,7 +5498,11 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
   ipcMainHandle('main-bot-cancel-wait', async (_event, id: string) =>
     typeof id === 'string' ? cancelMainBotWait(id) : { ok: false as const, error: 'Bad request.' });
   ipcMainHandle('main-bot-refresh-context', async (): Promise<'done' | 'pending' | 'unavailable'> => refreshMainBotContext());
-  ipcMainHandle('main-bot-open', async (): Promise<SessionInfo> => buildSessionInfoFromRow(ensureMainBotSession()));
+  ipcMainHandle('main-bot-open', async (): Promise<SessionInfo> => buildSessionInfoFromRow(ensureMainBotSession(getAppPreferences().mainBotProvider)));
+  ipcMainHandle('main-bot-set-provider', async (_event, provider: string, model?: string | null) =>
+    typeof provider === 'string'
+      ? switchMainBotProvider(mainWindow, provider, model)
+      : { ok: false as const, error: 'Bad request.' });
   ipcMainHandle('main-bot-session-id', async (): Promise<string | null> => mainBotSession()?.id ?? null);
   ipcMainHandle('main-bot-workflow-cards', async (): Promise<{ tasks: string[]; held: boolean }> => mainBotWorkflowCards());
   ipcMainHandle('main-bot-decide-workflow', async (_event, taskId: string, run: { id: string; revision: number }, start: boolean) =>
@@ -6358,7 +6450,16 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
 
   ipcMainHandle('set-shortcut-capture-active', (event, active) => setShortcutCaptureActive(event.sender, active));
   ipcMainHandle('get-app-preferences', () => getAppPreferences());
-  ipcMainHandle('set-app-preferences', (_, patch) => setAppPreferences(patch));
+  ipcMainHandle('set-app-preferences', async (_, patch) => {
+    if (patch && typeof patch === 'object' && typeof (patch as Record<string, unknown>).mainBotProvider === 'string') {
+      const switched = await switchMainBotProvider(mainWindow, String((patch as Record<string, unknown>).mainBotProvider));
+      if (!switched.ok) throw new Error(switched.error);
+      const rest = { ...(patch as Record<string, unknown>) };
+      delete rest.mainBotProvider;
+      return Object.keys(rest).length > 0 ? setAppPreferences(rest) : getAppPreferences();
+    }
+    return setAppPreferences(patch);
+  });
   ipcMainHandle('get-terminal-shell-options', () => getTerminalShellOptions());
   ipcMainHandle('get-chats-folder', () => chatsFolderInfo());
   ipcMainHandle('get-system-fonts', () => getSystemFonts());
@@ -11232,8 +11333,13 @@ async function handleSessionContinue(
     return false;
   }
   sessionDispatchLeases.add(payload.sessionId);
-  // The main bot's tools exist on Bubble only: its conversation never moves to another agent.
-  if (mainBotSession()?.id === payload.sessionId && payload.provider && payload.provider !== 'bubble') payload = { ...payload, provider: 'bubble', model: undefined };
+  // Aegis stays on the agent it was set to: a message never moves it. Only
+  // Settings → Bots and a failed turn's "Switch Aegis's agent…" do, through
+  // switchMainBotProvider (handoff included); its model may change here.
+  const mainBotRow = mainBotSession();
+  if (mainBotRow?.id === payload.sessionId && payload.provider && payload.provider !== (mainBotRow.provider || 'bubble')) {
+    payload = { ...payload, provider: (mainBotRow.provider || 'bubble') as AgentProvider, model: undefined };
+  }
   // A bot is the agent it was made on, for good: only its model changes.
   if (payload.provider && bots()?.ofSession(payload.sessionId)) {
     const own = sessions.getSession(payload.sessionId)?.provider || 'claude';
@@ -11457,7 +11563,7 @@ async function handleSessionContinueImpl(
     : effectiveRunnerPrompt;
   const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
     : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
-    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
+    await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId, { includeRole: nextProvider !== 'bubble' && nextProvider !== 'claude' && nextProvider !== 'codex' }) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
     historyBeforeContinue
   );
   const previousOpenCodePermissionMode = normalizeOpenCodePermissionMode(session.opencode_permission_mode);
@@ -12813,9 +12919,10 @@ function startRunner(
             localFailureMessage || detectLocalRunnerFailureMessage(extractAssistantText(attributedMessage));
         }
         const shouldPersistMessage = shouldPersistProviderMessage(attributedMessage);
-        // The main bot's context starts afresh by itself once it fills up (libs/main-bot).
-        if (session.session_role === 'main' && attributedMessage.type === 'system' && attributedMessage.subtype === 'token_usage' && !attributedMessage.parentToolUseId) {
-          noteMainBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+        // The main bot's context starts afresh by itself once it fills up (libs/main-bot), on whichever agent it runs.
+        if (session.session_role === 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
+          if (attributedMessage.subtype === 'token_usage') noteMainBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+          else if (attributedMessage.subtype === 'context_usage') noteMainBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
         }
         // So does a bot's own conversation (libs/bots), on whichever agent it runs: Claude and Qoder say it one way, the others another.
         if (session.session_role !== 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {

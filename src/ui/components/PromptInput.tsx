@@ -213,6 +213,7 @@ export function PromptInput({
   const submitInjectedPromptRef = useRef<(text: string, extras?: InjectedPromptExtras) => void>(() => {});
   const isComposingRef = useRef(false);
   const targetSessionId = sessionId ?? activeSessionId;
+  const isMainBotConversation = useAppStore((state) => Boolean(targetSessionId) && state.mainBotSessionId === targetSessionId);
   // A bot is the agent it was made on for good: its composer offers that agent's models only.
   const isBotConversation = useBotStore((state) => Boolean(targetSessionId) && state.bots.some((bot) => bot.sessionId === targetSessionId));
   const imageStudio = useImageStudioStore(state => targetSessionId ? state.sessions[targetSessionId] || EMPTY_IMAGE_STUDIO : EMPTY_IMAGE_STUDIO);
@@ -472,18 +473,23 @@ export function PromptInput({
     },
     [activeSession, handoffSessionToProvider, providerLabel]
   );
+  // Aegis keeps the agent it was set to, like a bot: its composer lists that
+  // agent's models only (onlyAgent), and nothing here moves it to another one.
+  // Settings → Bots and a failed turn's "Switch Aegis's agent…" do.
   const handleAgentChange = useCallback(
     (nextProvider: AgentProvider) => {
+      if (isMainBotConversation) return;
       if (sessionProviderLocked && activeSession?.provider && nextProvider !== activeSession.provider) {
         void requestHandoff(nextProvider);
         return;
       }
       agentSelection.selectAgent(nextProvider);
     },
-    [activeSession?.provider, agentSelection, requestHandoff, sessionProviderLocked]
+    [activeSession?.provider, agentSelection, isMainBotConversation, requestHandoff, sessionProviderLocked]
   );
   const handleModelChange = useCallback(
     (option: ComposerModelOption, targetProvider: AgentProvider = runtimeProvider) => {
+      if (isMainBotConversation && targetProvider !== runtimeProvider) return;
       if (
         sessionProviderLocked &&
         activeSession?.provider &&
@@ -494,10 +500,11 @@ export function PromptInput({
       }
       agentSelection.selectModel(option, targetProvider);
     },
-    [activeSession?.provider, agentSelection, requestHandoff, runtimeProvider, sessionProviderLocked]
+    [activeSession?.provider, agentSelection, isMainBotConversation, requestHandoff, runtimeProvider, sessionProviderLocked]
   );
   const handleAgentConfigurationChange = useCallback(
     (change: ComposerAgentConfigurationChange) => {
+      if (isMainBotConversation && change.provider !== runtimeProvider) return;
       if (
         sessionProviderLocked &&
         activeSession?.provider &&
@@ -508,7 +515,7 @@ export function PromptInput({
       }
       agentSelection.selectAgentConfiguration(change);
     },
-    [activeSession?.provider, agentSelection, requestHandoff, sessionProviderLocked]
+    [activeSession?.provider, agentSelection, isMainBotConversation, requestHandoff, runtimeProvider, sessionProviderLocked]
   );
   const selectedModelLabel = agentSelection.selectedModelLabel;
   const modelSetupRequired = Boolean(agentSelection.modelSetup);
@@ -2144,7 +2151,7 @@ export function PromptInput({
                 modelValue={selectedModel}
                 modelValueByProvider={agentSelection.modelValueByProvider}
                 allAgentModelOptions={agentSelection.allAgentModelOptions}
-                onlyAgent={isBotConversation ? runtimeProvider : undefined}
+                onlyAgent={isBotConversation || isMainBotConversation ? runtimeProvider : undefined}
                 disabled={isBusy}
                 onAgentChange={handleAgentChange}
                 onModelChange={handleModelChange}

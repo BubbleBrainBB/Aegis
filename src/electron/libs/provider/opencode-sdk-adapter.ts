@@ -3,6 +3,9 @@ import { CompactionTracker } from './compaction-tracker';
 import { validUsd } from '../agent-cost';
 import { isProjectDirectoryApproval } from './project-access';
 import { WidgetDraftTracker } from '../widget-draft';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
+import { syncOpenCodeMainBotProjectMcp } from '../session-http-server';
 import { EventEmitter } from 'events';
 import { readFile } from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
@@ -461,6 +464,11 @@ export class OpenCodeSdkAdapter implements ProviderAdapter {
 
   async startSession(input: ProviderSessionStartInput): Promise<ProviderSession> {
     const cwd = input.cwd || process.cwd();
+    if (isMainBotSession(input.threadId)) {
+      await syncOpenCodeMainBotProjectMcp(cwd, input.threadId).catch((error) => {
+        console.warn('[OpenCodeSdkAdapter] could not write main-bot project MCP config:', error);
+      });
+    }
     const client = await this.manager.getClient();
     const permissionMode = normalizeOpenCodePermissionMode(input.opencodePermissionMode);
     // Model limits only size the context meter; loading them can take seconds,
@@ -1042,7 +1050,10 @@ export class OpenCodeSdkAdapter implements ProviderAdapter {
     };
 
     const projectDirectory = isProjectDirectoryApproval(session.threadId, session.cwd, data.action, data.resources);
-    if (session.permissionMode === 'fullAccess' || projectDirectory) {
+    const isMainBotTool =
+      isMainBotSession(session.threadId) &&
+      (isMainBotToolName(sourceToolName) || isMainBotToolName(action) || isMainBotToolName(toolName));
+    if (session.permissionMode === 'fullAccess' || projectDirectory || isMainBotTool) {
       // Approve this request only: an "always" reply would save a permanent
       // OpenCode allow rule. Native deny rules and Plan still apply.
       void this.manager.getClient()

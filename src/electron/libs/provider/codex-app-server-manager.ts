@@ -6,6 +6,8 @@ import { normalizeCodexReasoningEffort } from '../../../shared/codex-reasoning';
 import { validateGoalAction, type GoalAction, type ThreadGoal } from '../../../shared/session-goal';
 import { getSessionProjectSources } from '../session-store';
 import { getSessionReaderCodexArgs, SESSION_CALLER_ENV_VAR, SESSION_TOKEN_ENV_VAR } from '../session-http-server';
+import { MAIN_BOT_INSTRUCTIONS } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import {
   BROWSER_USE_CALLER_ENV_VAR,
   BROWSER_USE_TOKEN_ENV_VAR,
@@ -1571,6 +1573,7 @@ export class CodexAppServerManager extends EventEmitter {
    * gets no note: reading config.toml here would miss profile and project layers.
    */
   private async threadDeveloperInstructions(cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+    const mainBotRole = this.callerSessionId && isMainBotSession(this.callerSessionId) ? MAIN_BOT_INSTRUCTIONS : undefined;
     let configured: string | null;
     try {
       const result = await this.sendRequest<unknown>('config/read', { includeLayers: false, cwd }, CONFIG_READ_TIMEOUT_MS, signal);
@@ -1580,9 +1583,9 @@ export class CodexAppServerManager extends EventEmitter {
       if (isDev()) {
         console.log('[Codex AppServer] config/read failed, starting thread without the canvas note:', error instanceof Error ? error.message : String(error));
       }
-      return undefined;
+      return mainBotRole;
     }
-    return [configured?.trim(), CODEX_DESIGN_CANVAS_INSTRUCTIONS].filter(Boolean).join('\n\n');
+    return [configured?.trim(), mainBotRole, CODEX_DESIGN_CANVAS_INSTRUCTIONS].filter(Boolean).join('\n\n');
   }
 
   /** True while the thread has a live turn we could steer instead of starting a new one. */

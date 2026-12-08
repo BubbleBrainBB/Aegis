@@ -1,5 +1,7 @@
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
 import { getSessionReaderHttpConfig, SESSION_MCP_SERVER_NAME } from '../session-http-server';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { createGrokAcpHttpMcpServer } from './grok-acp-mcp';
 import { createComputerUseAcpEntry, gatewayApprovalOption } from '../computer-use/provider-mcp';
 import type { ComputerUseMcpDescriptor } from '../computer-use/mcp-bridge';
@@ -1098,6 +1100,13 @@ export class MimoAcpAdapter implements ProviderAdapter {
     if (gatewayOption) {
       rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: gatewayOption } });
       return;
+    }
+    if (isMainBotSession(session.threadId) && [known?.name, permission, toolName].some((candidate) => isMainBotToolName(candidate))) {
+      const allowOnce = options.find((option) => option.kind === 'allow_once')?.optionId;
+      if (allowOnce) {
+        rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOnce } });
+        return;
+      }
     }
     // A request that beats the call's arguments carries only the permission
     // key (`bash`); the tool's display name reads better than the raw key.

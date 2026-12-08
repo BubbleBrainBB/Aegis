@@ -21,6 +21,7 @@ import { REPORT_STATUS_TOOL } from '../../shared/turn-report';
 import { PAGE_TOOL_SPECS, pageMcpContent, pageToolAnnotations, runPageTool } from './pages/tools';
 import { pageToolNameOf } from '../../shared/pages';
 import { reportClaudeStatus, reportStatus, reportStatusDescription, reportStatusSchema, type ReportStatusArgs } from './turn-report-tool';
+import { isMainBotSession, MAIN_BOT_TOOL_SPECS, mainBotMcpContent, mainBotToolAnnotations, runMainBotTool } from './main-bot/tools';
 
 export const SESSION_MCP_SERVER_NAME = 'aegis-sessions';
 const schema = {
@@ -164,6 +165,17 @@ export function buildSessionMcpServer(options: {
       }));
     });
   }
+  // Main bot tools: offered strictly to Aegis's own conversation (verified via signed callerSessionId).
+  if (options.callerSessionId && isMainBotSession(options.callerSessionId)) {
+    for (const spec of MAIN_BOT_TOOL_SPECS) {
+      if (!offers(spec.name)) continue;
+      server.registerTool(spec.name, {
+        description: options.compact ? spec.compactDescription : spec.description,
+        inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
+        annotations: mainBotToolAnnotations,
+      }, async (args: Record<string, unknown>) => mainBotMcpContent(await runMainBotTool(spec.name, args)));
+    }
+  }
   return server;
 }
 
@@ -230,6 +242,12 @@ export async function createSessionSdkMcpServer(
           (async (args: Record<string, unknown>, extra: { signal?: AbortSignal } | undefined) =>
             designMcpContent(await runDesignTool(spec.name, options.callerSessionId!, args, { signal: extra?.signal }))) as never,
           { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name), spec.openWorld), alwaysLoad: true }))
+        : []),
+      // Main bot tools: strictly for Aegis's own conversation, always loaded without tool search.
+      ...(options.callerSessionId && isMainBotSession(options.callerSessionId)
+        ? MAIN_BOT_TOOL_SPECS.map((spec) => sdk.tool(spec.name, spec.description, spec.shape,
+          (async (args: Record<string, unknown>) => mainBotMcpContent(await runMainBotTool(spec.name, args))) as never,
+          { annotations: mainBotToolAnnotations, alwaysLoad: true }))
         : []),
     ],
   });

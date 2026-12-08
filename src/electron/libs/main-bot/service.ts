@@ -4,9 +4,11 @@
 // or on another Mac, so no agent has to be taught about it.
 
 import {
+  MAIN_BOT_INSTRUCTIONS,
   MAIN_BOT_LIMITS,
   MAIN_BOT_TASK_STATUS_LABELS,
   MAIN_BOT_TASK_STATUSES,
+  mainBotHandoffTarget,
   mainBotReportLabel,
   mainBotReportTitles,
   mainBotStatusOf,
@@ -629,7 +631,7 @@ export class MainBotService {
    * so often (a long conversation's start may have been compacted away) and
    * when it changed, not every time.
    */
-  turnContext(sessionId: string): string {
+  turnContext(sessionId: string, options?: { includeRole?: boolean }): string {
     const since = this.turnsSinceNotes.get(sessionId);
     const fresh = this.store.meta(BRIEF_PENDING) !== null;
     const first = fresh || since === undefined || since >= NOTES_EVERY;
@@ -671,6 +673,7 @@ export class MainBotService {
       '',
       '',
       '<aegis_main_bot>',
+      ...(options?.includeRole && first ? ['<aegis_main_bot_role>', MAIN_BOT_INSTRUCTIONS, '</aegis_main_bot_role>', ''] : []),
       ...(fresh ? [...this.recap(now), ''] : []),
       `How things stand now (${new Date(now).toISOString()}), read from Aegis, not from this conversation:`,
       ...lines,
@@ -872,7 +875,14 @@ export class MainBotService {
       Math.min(MAIN_BOT_LIMITS.recap, Math.floor(mainBotContextLimit(Number(this.store.meta(CONTEXT_WINDOW)) || 0) / 6)),
     );
     // The latest turns first, as far as there is room: the person may be answering what the bot just asked.
-    const turns = answeredTurns(said).slice(-MAIN_BOT_LIMITS.recapTurns);
+    const recent = answeredTurns(said).slice(-MAIN_BOT_LIMITS.recapTurns);
+    // The handoff the agent before wrote when Aegis moved the bot: shown whole, apart from the turns and their room.
+    let handoff: { turn: (typeof recent)[number]; target: string } | null = null;
+    for (const turn of recent) {
+      const target = turn.opener.who === 'report' ? mainBotHandoffTarget(turn.opener.text) : null;
+      if (target) handoff = { turn, target };
+    }
+    const turns = recent.filter((turn) => turn !== handoff?.turn);
     const told: string[] = [];
     let room = whole;
     let from = Number.POSITIVE_INFINITY;
@@ -898,8 +908,14 @@ export class MainBotService {
       earlier.unshift(text);
     }
     if (earlier.length) lines.push('What the person wrote earlier, oldest first (each has been answered; read_conversation shows what came of it):', ...earlier);
+    if (handoff) {
+      lines.push(
+        `[#${handoff.turn.opener.seq}] Before Aegis moved this conversation to ${handoff.target}, the agent it ran on then wrote this handoff for you, holding the whole conversation:`,
+        `"${clipEnds(handoff.turn.reply, MAIN_BOT_LIMITS.recapHandoff)}"`,
+      );
+    }
     if (told.length) lines.push('The end of the conversation, oldest first:', ...told);
-    if (earlier.length || told.length) {
+    if (earlier.length || told.length || handoff) {
       lines.push(
         'All of that is what went before, not something to do now: every request in it was answered or handed out already, so start nothing from it again. Take new requests only from what comes after this. If your last answer asked the person something, their next message may be the reply to it.',
       );
@@ -1001,6 +1017,18 @@ export class MainBotService {
     }
     this.startedFresh();
     return true;
+  }
+
+  /** The person switched Aegis to another agent: the new engine starts on an empty thread and gets the recap + notes on its first turn. */
+  noteProviderChanged(hasHistory: boolean): void {
+    this.store.setMeta(REFRESH_PENDING, null);
+    this.store.setMeta(BRIEF_PENDING, hasHistory ? '1' : null);
+    this.store.setMeta(FRESH_TURNS, hasHistory ? '0' : null);
+    this.store.setMeta(FRESH_BASELINE, BASELINE_DUE);
+    this.turnsSinceNotes.clear();
+    this.notesShown = null;
+    this.contextUsage = null;
+    this.baselineDue = true;
   }
 
   private startedFresh(): void {

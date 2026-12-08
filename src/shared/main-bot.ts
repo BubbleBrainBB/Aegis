@@ -30,6 +30,28 @@ export const CANCEL_WAIT_TOOL = 'cancel_wait';
 export const LIST_BOTS_TOOL = 'list_bots';
 export const CREATE_BOT_TOOL = 'create_bot';
 
+/** Every tool Aegis gives the main bot across providers. */
+export const MAIN_BOT_TOOL_NAMES = [
+  LIST_HANDED_OUT_TOOL,
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
+  LIST_PROJECTS_TOOL,
+  LIST_BOTS_TOOL,
+  CREATE_BOT_TOOL,
+  START_TASK_TOOL,
+  MESSAGE_TASK_TOOL,
+  STOP_TASK_TOOL,
+  SET_TASK_STATUS_TOOL,
+  CONFIRM_WORKFLOW_TOOL,
+  WAIT_FOR_TOOL,
+  LIST_WAITS_TOOL,
+  CANCEL_WAIT_TOOL,
+  READ_CONVERSATION_TOOL,
+  READ_MEMORY_TOOL,
+  WRITE_MEMORY_TOOL,
+] as const;
+export type MainBotToolName = (typeof MAIN_BOT_TOOL_NAMES)[number];
+
 /** The calls that act on one task, or on one wait: the chat draws each as a line of its own. */
 const TASK_ACTION_TOOLS = [START_TASK_TOOL, MESSAGE_TASK_TOOL, STOP_TASK_TOOL, SET_TASK_STATUS_TOOL, CONFIRM_WORKFLOW_TOOL, WAIT_FOR_TOOL, CANCEL_WAIT_TOOL];
 const LOOKUP_TOOLS = [LIST_TASKS_TOOL, GET_TASK_TOOL, LIST_PROJECTS_TOOL, LIST_HANDED_OUT_TOOL, READ_MEMORY_TOOL, READ_CONVERSATION_TOOL, LIST_WAITS_TOOL, LIST_BOTS_TOOL];
@@ -60,8 +82,32 @@ export function parseMainBotCreatedBot(text: string | null | undefined): MainBot
   }
 }
 
-/** Tool names arrive bare from Bubble, or prefixed by an MCP server elsewhere. */
+/**
+ * Tool names arrive bare from Bubble/Pi, or prefixed by an MCP server elsewhere
+ * (`mcp__aegis-sessions__start_task`, `aegis-sessions_start_task`,
+ * `aegis-main-bot_start_task`, `aegis-design/start_task`, etc.).
+ */
+export function mainBotToolNameOf(name: unknown): MainBotToolName | null {
+  if (typeof name !== 'string') return null;
+  const normalized = name.trim().toLowerCase();
+  for (const tool of MAIN_BOT_TOOL_NAMES) {
+    if (normalized === tool) return tool;
+    if (!normalized.endsWith(tool)) continue;
+    const prefix = normalized.slice(0, -tool.length);
+    if (/^(?:mcp\s*:\s*)?(?:mcp_+)?aegis[-_][a-z]+(?:[-_][a-z]+)*(?:\s*(?:__|[-_./:])\s*)$/.test(prefix)) {
+      return tool;
+    }
+  }
+  return null;
+}
+
+export function isMainBotToolName(name: unknown): boolean {
+  return mainBotToolNameOf(name) !== null;
+}
+
 function bareToolName(name: unknown): string {
+  const matched = mainBotToolNameOf(name);
+  if (matched) return matched;
   return typeof name === 'string' ? name.replace(/^mcp__.+?__/, '') : '';
 }
 
@@ -177,6 +223,11 @@ export const MAIN_BOT_LIMITS = {
   recapReply: 2_000,
   /** The bot's last answer, which the person may be replying to. */
   recapLatest: 4_000,
+  /** The handoff the agent the bot left wrote for the next one: asked for in words, shown in characters, on top of the turns. */
+  handoffWords: 600,
+  recapHandoff: 6_000,
+  /** How long Aegis waits for that handoff before it moves the bot without it. */
+  handoffMs: 180_000,
   /** What the person wrote before those turns: a share of that room on top, the messages listed, and the characters of one. */
   recapEarlierShare: 0.25,
   recapEarlier: 40,
@@ -314,6 +365,28 @@ const REPORT_LABEL = /^Task reports?: ([\s\S]*)$/;
 export function mainBotReportTitles(text: string): string[] | null {
   const match = REPORT_LABEL.exec(text);
   return match ? match[1].split(' · ').filter(Boolean) : null;
+}
+
+/** The turn Aegis sends the bot's agent just before it moves the bot to another agent. */
+export function mainBotHandoffLabel(nextAgent: string): string {
+  return `Handoff to ${nextAgent}`;
+}
+
+const HANDOFF_LABEL = /^Handoff to (.+)$/;
+
+/** The agent a handoff turn was written for; null for any other prompt. */
+export function mainBotHandoffTarget(text: string): string | null {
+  const match = HANDOFF_LABEL.exec(text.trim());
+  return match ? match[1] : null;
+}
+
+/** What the agent the bot leaves reads in that turn: it alone holds the whole conversation, so it writes what the next one needs. */
+export function mainBotHandoffPrompt(nextAgent: string): string {
+  return [
+    `Aegis is about to move you to ${nextAgent}. That agent starts with none of this conversation: it gets your notes, how things stand, the last few turns, and what you write now.`,
+    'Write the handoff it needs, as your whole answer: what the person is after and asked of you that is still open, what you promised them or are waiting on, how they like things done that is not in your notes yet, and anything you were in the middle of.',
+    `Plain text, at most about ${MAIN_BOT_LIMITS.handoffWords} words. Start no tasks, send no messages and make no waits in this turn. Save a note with write_memory only for something the person will want kept for good.`,
+  ].join('\n\n');
 }
 
 /**

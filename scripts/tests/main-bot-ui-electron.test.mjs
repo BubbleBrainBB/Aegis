@@ -71,6 +71,8 @@ const liveRetryModel={state:'running',title:'Working',summary:'Working',toolCoun
 ]};
 const started=(sessionId,title,extra={})=>JSON.stringify({sessionId,title,agent:'Claude',device:'MacBook',project:'coworker',...extra});
 // As the bot's conversation mounts them: held back while the bot's own turn runs.
+// A trace that renders nothing at first and gets entries later (the end of a turn) keeps the same hooks.
+function GrowingTrace(){const [model,setModel]=React.useState({...liveRetryModel,state:'completed',entries:[]});window.qa.growTrace=()=>setModel({...liveRetryModel,state:'completed'});return <AssistantWorkstream model={model}/>}
 function Cards(){const busy=useAppStore(s=>s.sessions.main?.status==='running');return <MainBotWorkflowCards messageCount={0} busy={busy}/>}
 function Harness(){
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
@@ -97,6 +99,7 @@ function Harness(){
    <MainBotTaskLine toolName="message_task" input={{task:'aegis://sessions/'+linked+'?x=1',message:'hi'}} resultText={'There is no task "aegis://sessions/'+linked+'?x=1". list_tasks shows the tasks and their ids.'} failed={true} pending={false}/>
   </div>
   <div data-qa="live-retry" style={{maxWidth:560}}><AssistantWorkstream model={liveRetryModel} live/></div>
+  <div data-qa="growing-trace" style={{maxWidth:560}}><GrowingTrace/></div>
   <div data-qa="waits" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'Bump the Bubble SDK',message:'Have Codex review it'}} resultText={started('t4','Bump the Bubble SDK')} failed={false} pending={false}/></div>
   <div data-qa="cards" style={{maxWidth:560}}><Cards/></div>
   <Toaster/>
@@ -192,6 +195,10 @@ app.whenReady().then(async()=>{
   // A live workstream suppresses superseded retries even across a thinking group split and omits them from FailureCount.
   const liveRetry=await js('({lines:[...document.querySelectorAll("[data-qa=live-retry] [data-main-bot-task-line=message]")].map(e=>e.textContent),failedBadges:document.querySelectorAll("[data-qa=live-retry] .trace-meta-error").length})');
   assert.deepEqual(liveRetry,{lines:['Aegissent toShip the docs'],failedBadges:0});
+
+  assert.equal(await js('document.querySelector("[data-qa=growing-trace]").childElementCount'),0,'an empty trace draws nothing');
+  await js('window.qa.growTrace()');await delay(200);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=growing-trace] [data-main-bot-task-line=message]")].map(e=>e.textContent)'),['Aegissent toShip the docs'],'the trace draws once it has entries');
 
   // A line to a task that is still working carries the same mark as its row; a stop does not.
   assert.equal(await js('(document.querySelector("[data-main-bot-task-line=message] [data-main-bot-task-mark]")||{dataset:{}}).dataset.mainBotTaskMark'),'working');

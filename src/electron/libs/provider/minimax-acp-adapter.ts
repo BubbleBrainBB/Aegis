@@ -1,6 +1,8 @@
 import { splitJoinedAnswer } from '../../../shared/question-answers';
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
 import { getSessionReaderHttpConfig, SESSION_MCP_SERVER_NAME } from '../session-http-server';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { createBrowserUseSessionMcpDescriptor } from '../browser-use-http-server';
 import { BROWSER_USE_SERVER_NAME, finishBrowserUseTurn } from '../browser-use';
 import { isBrowserUseEnabled } from '../browser-use-permissions';
@@ -1522,6 +1524,16 @@ export class MinimaxAcpAdapter implements ProviderAdapter {
     if (gatewayOption) {
       rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: gatewayOption } });
       return;
+    }
+    if (
+      isMainBotSession(session.threadId) &&
+      [getString(toolCall.name), getString(toolCall.title), toolName].some((candidate) => isMainBotToolName(candidate))
+    ) {
+      const allowOnce = options.find((option) => option.kind === 'allow_once')?.optionId;
+      if (allowOnce) {
+        rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOnce } });
+        return;
+      }
     }
     const rawInput = getRecord(toolCall.rawInput);
     const command = toolName === 'Bash' ? getString(rawInput?.command) : '';

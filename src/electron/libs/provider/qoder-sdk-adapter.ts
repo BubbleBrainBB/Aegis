@@ -7,6 +7,8 @@ import { BROWSER_USE_SERVER_NAME } from '../browser-use';
 import { createQoderBrowserUseMcpServer } from '../browser-use-mcp';
 import { AEGIS_COMPUTER_USE_SERVER_NAME } from '../../../shared/computer-use';
 import { createComputerUseSessionEntry, isGatewayToolCall, releaseComputerUseSessionEntry } from '../computer-use/provider-mcp';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import type { ComputerUseMcpDescriptor } from '../computer-use/mcp-bridge';
 import { isBrowserUseEnabled } from '../browser-use-permissions';
 import { browserManager } from '../../browserManager';
@@ -842,6 +844,9 @@ export class QoderSdkAdapter implements ProviderAdapter {
     // was handed and has reached: without that entry, the same name is some
     // other server's tool and gets the ordinary card.
     if (isGatewayToolCall(session.computerUse, toolName)) {
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
+    if (isMainBotSession(threadId) && isMainBotToolName(toolName)) {
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
 
