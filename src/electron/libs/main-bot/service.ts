@@ -18,6 +18,7 @@ import {
   type MainBotWaitResult,
   type MainBotWaitView,
 } from '../../../shared/main-bot';
+import { parseSessionReferenceLink } from '../../../shared/session-links';
 import type { MainBotMemory, MainBotNote } from './memory';
 import type { MainBotDispatch, MainBotRan, MainBotReport, MainBotStore, MainBotWait, MainBotWatch } from './store';
 import {
@@ -1299,7 +1300,9 @@ export class MainBotService {
     this.store.record({ taskId: started.id, title, device: device.name, project: project?.name ?? null, agent: picked.label, goal, origin: 'started', at: this.host.now() });
     // What it was started on: the task as it now stands, else what it was asked to start on.
     this.store.arm({ taskId: started.id, title, device: device.name, at: this.host.now(), ran: this.ranNow(started.id) ?? { agent: picked.label, model: model ?? null } });
-    const result: MainBotTaskResult & { link?: string; where: string; goal: string } = {
+    const startedTask = this.host.tasks().find((entry) => entry.id === started.id);
+    const result: MainBotTaskResult & { id: string; link?: string; where: string; goal: string } = {
+      id: startedTask ? this.refOf(startedTask) : started.id,
       sessionId: started.id,
       title,
       agent: picked.label,
@@ -1399,7 +1402,8 @@ export class MainBotService {
     // Once the message is on its way, the task is one the bot has taken on.
     const taken = () =>
       this.store.record({ taskId: found.id, title: found.title, device: found.device, project: found.project, agent: found.agent, goal: found.title, origin: 'adopted', at: this.host.now() });
-    const base: MainBotTaskResult & { link?: string } = {
+    const base: MainBotTaskResult & { id: string; link?: string } = {
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       agent: found.agent,
@@ -1502,6 +1506,7 @@ export class MainBotService {
     if (done) return fail(done.error);
     this.store.record({ taskId: found.id, title: found.title, device: found.device, project: found.project, agent: found.agent, goal: found.title, origin: 'adopted', at: this.host.now() });
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       agent: found.agent,
@@ -1530,7 +1535,7 @@ export class MainBotService {
     if (found.state !== 'working' && found.state !== 'needs approval') {
       // A report it already gave still reaches the bot.
       this.store.disarm(found.id);
-      return json({ sessionId: found.id, title: found.title, device: found.device, note: 'It was not working, so there was nothing to stop.' });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, note: 'It was not working, so there was nothing to stop.' });
     }
     const stopped = await this.host.stop(found.id);
     if ('error' in stopped) return fail(stopped.error);
@@ -1538,6 +1543,7 @@ export class MainBotService {
     this.store.disarm(found.id);
     this.seenWorking.delete(found.id);
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       device: found.device,
@@ -1564,11 +1570,12 @@ export class MainBotService {
     if (found.state === 'working') return fail(`"${found.title}" is still working. It can be marked ${label} once it has finished.`);
     if (found.state === 'needs approval') return fail(`"${found.title}" waits for the person${found.waitingOn ? ` (${found.waitingOn})` : ''}. It can be marked ${label} once that is answered.`);
     if (found.markedAs === status) {
-      return json({ sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
     }
     const done = await this.host.setStatus(found.id, status).catch((failure): Done => ({ error: failure instanceof Error ? failure.message : String(failure) }));
     if ('error' in done) return fail(done.error);
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       device: found.device,
@@ -1775,9 +1782,14 @@ export class MainBotService {
         : `${ready.length === 1 ? 'A task you handed work to has finished a turn' : `${ready.length} tasks you handed work to have finished a turn`} and reported back. This message comes from Aegis, not from the person.`,
     ];
     const thisMac = this.host.devices().find((device) => device.id === null)?.name;
+    const live = new Map(this.host.tasks().map((task) => [task.id, task]));
     for (const watch of ready) {
       const where = watch.device && watch.device !== thisMac ? ` on ${watch.device}` : '';
-      const link = isSessionId(watch.taskId) ? ` (aegis://sessions/${watch.taskId})` : '';
+      const task = live.get(watch.taskId);
+      const ref = task?.deviceId === null && task.number ? `#${task.number}` : '';
+      const sessionLink = isSessionId(watch.taskId) ? `aegis://sessions/${watch.taskId}` : '';
+      const meta = [sessionLink, ref].filter(Boolean).join(', ');
+      const link = meta ? ` (${meta})` : '';
       const goal = this.store.dispatch(watch.taskId)?.goal ?? '';
       const part = goal && !same(goal, watch.title) ? ` Part of "${goal}".` : '';
       // A task written to again before its report was taken: that turn's reply first, then the latest.
@@ -2470,7 +2482,11 @@ export class MainBotService {
     try {
       this.store.setMeta(WAIT_TURN, JSON.stringify(began));
       this.store.setMeta(WAITS_TOLD, JSON.stringify({ ids: fired.map((wait) => wait.id), at: now }));
-      sent = await this.host.tellMain(mainBotWaitLabel(fired.map((wait) => wait.label)), waitOverText(fired, now));
+      const taskNumbers = new Map<string, number>();
+      for (const task of this.host.tasks()) {
+        if (task.deviceId === null && task.number) taskNumbers.set(task.id, task.number);
+      }
+      sent = await this.host.tellMain(mainBotWaitLabel(fired.map((wait) => wait.label)), waitOverText(fired, now, taskNumbers));
     } catch (failure) {
       console.error('[main-bot] could not tell of a wait that ended:', failure);
     } finally {
@@ -2611,17 +2627,19 @@ export class MainBotService {
     return { error: `The person has no project "${wanted}"${deviceRef?.trim() ? ` on ${among[0].name}` : ''}. Their projects: ${known}. Ask them if none of these is meant.` };
   }
 
-  /** A task by `#128`, its session id, or its exact title. */
+  /** A task by `#128`, its session id or `aegis://sessions/<id>` link, or its exact title. */
   private findTask(reference: string): MainBotTask | { error: string } {
     const wanted = reference?.trim() ?? '';
-    if (!wanted) return { error: '"task" is required: the id list_tasks gives, or the exact title.' };
+    if (!wanted) return { error: '"task" is required: the id list_tasks gives (such as #128), its session link, or the exact title.' };
     const tasks = this.host.tasks();
     const numbered = /^#?(\d{1,9})$/.exec(wanted);
     if (numbered) {
       const task = tasks.find((entry) => entry.deviceId === null && entry.number === Number(numbered[1]));
       return task ?? { error: `There is no task #${numbered[1]} on this Mac.` };
     }
-    const byId = tasks.find((task) => task.id === wanted);
+    const linkedId = parseSessionReferenceLink(wanted);
+    const candidateId = linkedId ?? wanted;
+    const byId = tasks.find((task) => task.id === candidateId || (isSessionId(candidateId) && task.id.toLowerCase() === candidateId.toLowerCase()));
     if (byId) return byId;
     const byTitle = tasks.filter((task) => same(task.title, wanted));
     if (byTitle.length === 1) return byTitle[0];

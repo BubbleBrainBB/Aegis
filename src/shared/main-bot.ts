@@ -212,6 +212,8 @@ export type MainBotTaskState = 'working' | 'needs approval' | 'asks' | 'failed' 
 
 /** What a task action's result carries for the chat line. */
 export interface MainBotTaskResult {
+  /** The short task reference (`#128`) on this Mac, or the session id. */
+  id?: string;
   /** The session id here; `rh-…` for a session on another Mac. */
   sessionId?: string;
   title?: string;
@@ -228,7 +230,7 @@ export function parseMainBotTaskResult(text: string | null | undefined): MainBot
   try {
     const value = JSON.parse(text) as Record<string, unknown>;
     const field = (name: string) => (typeof value[name] === 'string' ? (value[name] as string) : undefined);
-    return { sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), bot: field('bot'), note: field('note') };
+    return { id: field('id'), sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), bot: field('bot'), note: field('note') };
   } catch {
     return {};
   }

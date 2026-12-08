@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MAIN_BOT_BUILTIN_TOOLS, MAIN_BOT_INSTRUCTIONS, MAIN_BOT_LIMITS, isMainBotCreateBotToolName, isMainBotLookupToolName, isMainBotTaskActionToolName, mainBotReportTitles, parseMainBotCreatedBot, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../src/shared/main-bot';
+import { supersededMainBotFailedIds } from '../../src/ui/utils/follow-up-entries';
 import {
   MainBotService,
   NOT_SIGNED_IN,
@@ -698,6 +699,178 @@ async function main() {
     assert.match(world.told[1].text, /your message to it was not delivered/);
     assert.match(error(await bot.messageTask({ task: 'Nothing like it', message: 'hi' })), /no task "Nothing like it"/);
     assert.match(error(await bot.messageTask({ task: '#999', message: 'hi' })), /no task #999 on this Mac/);
+  }
+
+  // --- Task references: session links, Markdown links, uppercase UUIDs and #number consistency ---
+  {
+    const { bot, world } = setup();
+    const started = ok(await bot.startTask({ title: 'Investigate session link', prompt: 'Look into it', project: 'notes' }));
+    const sid = started.sessionId as string;
+    assert.equal(started.id, '#101', 'start_task returns the short #number alongside sessionId and link');
+    assert.equal(started.link, `aegis://sessions/${sid}`);
+    world.replies.set(sid, { asked: 'Look into it', reply: 'Found the root cause.' });
+    finish(world.tasks.find((task) => task.id === sid));
+    await bot.onTaskTurnEnded(sid, 'completed');
+    assert.match(
+      world.told[0].text,
+      new RegExp(`\\[Report from "Investigate session link"\\] \\(aegis://sessions/${sid}, #101\\)`),
+      'report header carries both the session link and the short #number',
+    );
+    // All task-taking tools accept plain session links, angle-bracket links, Markdown links and uppercase UUIDs.
+    const upper = sid.toUpperCase();
+    for (const ref of [
+      `aegis://sessions/${sid}`,
+      `aegis://sessions/${upper}`,
+      `<aegis://sessions/${sid}>`,
+      `[Investigate session link](aegis://sessions/${sid})`,
+      `[Investigate session link](aegis://sessions/${upper})`,
+      `[[iOS] Investigate session link](aegis://sessions/${sid})`,
+      upper,
+    ]) {
+      const got = ok(await bot.getTask({ task: ref }));
+      assert.equal(got.id, '#101', `get_task resolves ${ref}`);
+      assert.equal(got.link, `aegis://sessions/${sid}`, `get_task link for ${ref}`);
+    }
+    const viaLink = ok(await bot.messageTask({ task: `aegis://sessions/${sid}`, message: 'Follow up 1' }));
+    assert.equal(viaLink.id, '#101');
+    assert.equal(viaLink.sessionId, sid);
+    const viaMd = ok(await bot.messageTask({ task: `[Investigate session link](aegis://sessions/${upper})`, message: 'Follow up 2' }));
+    assert.equal(viaMd.sessionId, sid);
+    assert.equal(ok(await bot.stopTask({ task: `aegis://sessions/${sid}` })).id, '#101');
+    finish(world.tasks.find((task) => task.id === sid));
+    assert.equal(ok(await bot.setTaskStatus({ task: `aegis://sessions/${upper}`, status: 'completed' })).id, '#101');
+    // Malformed session URLs with query strings or extra path segments are still rejected.
+    assert.match(error(await bot.messageTask({ task: `aegis://sessions/${sid}?x=1`, message: 'nope' })), /no task/);
+    assert.match(error(await bot.messageTask({ task: `aegis://sessions/${sid}/extra`, message: 'nope' })), /no task/);
+  }
+
+  // --- UI retry convergence: superseded failed task calls in the same turn are hidden ---
+  {
+    const sid = LOCAL_ID(55);
+    const sid2 = LOCAL_ID(56);
+    const sid3 = LOCAL_ID(57);
+    const hidden = supersededMainBotFailedIds([
+      // 1. Wrong session link format in step 1 -> retried with #55 in step 2: suppressed by sessionId.
+      {
+        toolUseId: 'c1',
+        toolName: 'message_task',
+        stepKey: 's1',
+        input: { task: `aegis://sessions/${sid}`, message: 'Please check' },
+        resultText: `There is no task "aegis://sessions/${sid}". list_tasks shows the tasks and their ids.`,
+        failed: true,
+      },
+      {
+        toolUseId: 'c2',
+        toolName: 'message_task',
+        stepKey: 's2',
+        input: { task: '#55', message: 'Please check (reworded)' },
+        resultText: JSON.stringify({ id: '#55', sessionId: sid, title: 'Fix bug' }),
+        failed: false,
+      },
+      // 2. Wrong title lookup failure in step 3 -> retried with identical message in step 4: suppressed.
+      {
+        toolUseId: 'c3',
+        toolName: 'message_task',
+        stepKey: 's3',
+        input: { task: 'Hano', message: 'Run the tests' },
+        resultText: 'There is no task "Hano". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'c4',
+        toolName: 'message_task',
+        stepKey: 's4',
+        input: { task: '#56', message: 'Run the tests' },
+        resultText: JSON.stringify({ id: '#56', sessionId: sid2, title: 'Other task' }),
+        failed: false,
+      },
+      // 3. #number failure in step 5 -> retried by title in step 6 (matched via result.id): suppressed.
+      {
+        toolUseId: 'c5',
+        toolName: 'set_task_status',
+        stepKey: 's5',
+        input: { task: '#55', status: 'completed' },
+        resultText: '"Fix bug" is still working.',
+        failed: true,
+      },
+      {
+        toolUseId: 'c6',
+        toolName: 'set_task_status',
+        stepKey: 's6',
+        input: { task: 'Fix bug', status: 'completed' },
+        resultText: JSON.stringify({ id: '#55', sessionId: sid, title: 'Fix bug', status: 'completed' }),
+        failed: false,
+      },
+      // 4. Anti-regression: broadcast same message to two distinct tasks where the first fails with a runtime refusal.
+      {
+        toolUseId: 'b1',
+        toolName: 'message_task',
+        stepKey: 'b1',
+        input: { task: sid, message: 'Broadcast ping' },
+        resultText: 'It is running a workflow, which sends it its part of the work.',
+        failed: true,
+      },
+      {
+        toolUseId: 'b2',
+        toolName: 'message_task',
+        stepKey: 'b2',
+        input: { task: sid3, message: 'Broadcast ping' },
+        resultText: JSON.stringify({ id: '#57', sessionId: sid3, title: 'Third task' }),
+        failed: false,
+      },
+      // 5. Anti-regression: parallel calls in the SAME assistant message (same stepKey) never suppress each other.
+      {
+        toolUseId: 'p1',
+        toolName: 'start_task',
+        stepKey: 'parallel-step',
+        input: { title: 'Deploy', prompt: 'Deploy it', device: 'Mac mini' },
+        resultText: 'Mac mini is offline, so nothing can start there now.',
+        failed: true,
+      },
+      {
+        toolUseId: 'p2',
+        toolName: 'start_task',
+        stepKey: 'parallel-step',
+        input: { title: 'Deploy', prompt: 'Deploy it', device: 'MacBook' },
+        resultText: JSON.stringify({ id: '#58', sessionId: LOCAL_ID(58), title: 'Deploy' }),
+        failed: false,
+      },
+      // 6. Anti-regression: many-to-one consumption (2 failed lookups + 1 later success -> only 1 hidden).
+      {
+        toolUseId: 'm1',
+        toolName: 'message_task',
+        stepKey: 'm1',
+        input: { task: 'GhostA', message: 'Same note' },
+        resultText: 'There is no task "GhostA". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'm2',
+        toolName: 'message_task',
+        stepKey: 'm1',
+        input: { task: 'GhostB', message: 'Same note' },
+        resultText: 'There is no task "GhostB". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'm3',
+        toolName: 'message_task',
+        stepKey: 'm2',
+        input: { task: '#57', message: 'Same note' },
+        resultText: JSON.stringify({ id: '#57', sessionId: sid3, title: 'Third task' }),
+        failed: false,
+      },
+      // 7. Unrelated failure targeting a different task stays visible.
+      {
+        toolUseId: 'u1',
+        toolName: 'message_task',
+        stepKey: 'u1',
+        input: { task: 'Nonexistent', message: 'Unrelated message' },
+        resultText: 'There is no task "Nonexistent".',
+        failed: true,
+      },
+    ]);
+    assert.deepEqual([...hidden].sort(), ['c1', 'c3', 'c5', 'm1']);
   }
 
   // --- stop_task: the bot stopped it, so no report follows ---
@@ -1884,7 +2057,7 @@ async function main() {
     assert.equal(isMainBotLookupToolName('read_conversation'), true);
   }
 
-  assert.deepEqual(parseMainBotTaskResult('{"sessionId":"s","title":"T","agent":"Claude"}'), { sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, bot: undefined, note: undefined });
+  assert.deepEqual(parseMainBotTaskResult('{"id":"#12","sessionId":"s","title":"T","agent":"Claude"}'), { id: '#12', sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, bot: undefined, note: undefined });
   assert.equal(parseMainBotTaskResult('{"sessionId":"s","bot":"Ada"}').bot, 'Ada');
   assert.deepEqual(parseMainBotTaskResult('not json'), {});
   console.log('main-bot: ok');

@@ -13,6 +13,36 @@ export function parseSessionLink(value: string): string | null {
   return match && SESSION_ID.test(match[1]) ? match[1].toLowerCase() : null;
 }
 
+/**
+ * Extract a session id (and optional Markdown label) from a plain
+ * `aegis://sessions/<id>` link, angle-bracket link `<aegis://sessions/<id>>`,
+ * or Markdown link `[title](aegis://sessions/<id>)` (supporting one level of
+ * balanced square brackets in the title, e.g. `[[iOS] Fix crash](...)`).
+ */
+export function parseSessionReference(value: string): { sessionId: string; label?: string } | null {
+  const trimmed = value.trim();
+  const direct = parseSessionLink(trimmed);
+  if (direct) return { sessionId: direct };
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    const inner = parseSessionLink(trimmed.slice(1, -1).trim());
+    if (inner) return { sessionId: inner };
+  }
+  const markdown = /^\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?([^)\s>]+)>?\s*\)$/.exec(trimmed);
+  if (!markdown) return null;
+  const sessionId = parseSessionLink(markdown[2]);
+  if (!sessionId) return null;
+  const label = markdown[1].trim();
+  return label ? { sessionId, label } : { sessionId };
+}
+
+/**
+ * Extract a session id from a plain `aegis://sessions/<id>` link, angle-bracket
+ * link `<aegis://sessions/<id>>`, or Markdown link `[title](aegis://sessions/<id>)`.
+ */
+export function parseSessionReferenceLink(value: string): string | null {
+  return parseSessionReference(value)?.sessionId ?? null;
+}
+
 export function extractSessionLinks(text: string) {
   const result: Array<{ sessionId: string; raw: string; start: number; end: number }> = [];
   for (const match of text.matchAll(/(?<![\w/:])aegis:\/\/sessions\/[^\s<>"'`\[\]()，。！？；、]+/gi)) {

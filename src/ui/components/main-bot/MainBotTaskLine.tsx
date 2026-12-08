@@ -11,6 +11,7 @@
 // line of the same kind, drawn by MainBotWaitLine.
 
 import { MAIN_BOT_NAME, MAIN_BOT_TASK_STATUS_LABELS, mainBotStatusOf, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../../shared/main-bot';
+import { parseSessionReference } from '../../../shared/session-links';
 import { turnReportNeedsUser } from '../../../shared/turn-report';
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -32,9 +33,69 @@ const DOT: Record<Exclude<Tone, 'none'>, string> = {
   danger: 'bg-[var(--error)]',
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SESSION_LINK_LIKE_RE = /^<?aegis:\/\/sessions\//i;
+const MARKDOWN_SESSION_LINK_LIKE_RE = /^\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\s*<?aegis:\/\/sessions\/[^)\s>]+>?\s*\)$/i;
+
 function field(input: unknown, name: string): string {
   const value = input && typeof input === 'object' ? (input as Record<string, unknown>)[name] : null;
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function parseTaskInputRef(rawTask: string): { sessionId: string; taskNumber: number | null; fallbackTitle: string } {
+  if (!rawTask) return { sessionId: '', taskNumber: null, fallbackTitle: '' };
+  const parsed = parseSessionReference(rawTask);
+  if (parsed) {
+    return { sessionId: parsed.sessionId, taskNumber: null, fallbackTitle: parsed.label ?? '' };
+  }
+  const malformedMd = MARKDOWN_SESSION_LINK_LIKE_RE.exec(rawTask);
+  if (malformedMd) {
+    return { sessionId: '', taskNumber: null, fallbackTitle: malformedMd[1].trim() };
+  }
+  if (SESSION_LINK_LIKE_RE.test(rawTask)) {
+    return { sessionId: '', taskNumber: null, fallbackTitle: '' };
+  }
+  if (UUID_RE.test(rawTask)) {
+    return { sessionId: rawTask.toLowerCase(), taskNumber: null, fallbackTitle: '' };
+  }
+  const numbered = /^#?(\d{1,9})$/.exec(rawTask);
+  if (numbered) {
+    return { sessionId: '', taskNumber: Number(numbered[1]), fallbackTitle: `#${numbered[1]}` };
+  }
+  return { sessionId: '', taskNumber: null, fallbackTitle: rawTask };
+}
+
+const MODEL_GUIDANCE_SUFFIX =
+  /(?<=[.!?])\s+(?:list_tasks shows the tasks and their ids\.|Pass the id of one\.|Pass "[^"]+"[^.]*\.|Tell (?:them|the person) [^.]*\.|Ask (?:them|the person) [^.]*\.|Leave "[^"]+" out[^.]*\.)$/i;
+
+/**
+ * Strip model-directed tool instructions and raw `aegis://sessions/...` URIs
+ * from a failed message_task error before showing it inline to the user.
+ */
+export function formatMainBotMessageError(reason: string | null, resolvedTaskTitle?: string | null): string | null {
+  const raw = reason?.trim() ?? '';
+  if (!raw) return null;
+  let cleaned = raw
+    .replace(/,\s*or tell the person to\./gi, '.')
+    .replace(/:\s*(?:tell|ask) (?:them|the person) [^.]*\./gi, '.');
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(MODEL_GUIDANCE_SUFFIX, '').trim();
+  }
+  if (/^"task" is required/i.test(cleaned)) return 'Missing task reference.';
+  if (/^"message" is required/i.test(cleaned)) return 'Message cannot be empty.';
+
+  const target = resolvedTaskTitle && resolvedTaskTitle !== 'a task' ? resolvedTaskTitle : null;
+  const notFound = /^There is no task "(.+)"\.?$/i.exec(cleaned);
+  if (notFound) {
+    const ref = notFound[1];
+    if (parseSessionReference(ref) || UUID_RE.test(ref) || SESSION_LINK_LIKE_RE.test(ref) || MARKDOWN_SESSION_LINK_LIKE_RE.test(ref)) {
+      return target ? `There is no task "${target}".` : 'That task could not be found.';
+    }
+  }
+  cleaned = cleaned.replace(/\[(?:[^[\]]|\[[^[\]]*\])*\]\(\s*<?aegis:\/\/sessions\/[^)\s>]+>?\s*\)|<?aegis:\/\/sessions\/[^\s"'`<>)]+>?/gi, target ?? 'that task');
+  return cleaned || raw;
 }
 
 interface MainBotLineProps {
@@ -53,9 +114,18 @@ export function MainBotTaskLine(props: MainBotLineProps) {
 function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineProps) {
   const kind = mainBotToolKind(toolName);
   const result = failed ? {} : parseMainBotTaskResult(resultText);
-  const sessionId = result.sessionId ?? '';
-  const session = useAppStore((state) => (sessionId ? state.sessions[sessionId] : undefined));
-  const title = session?.title || result.title || field(input, 'title') || field(input, 'task') || 'a task';
+  const rawTask = field(input, 'task');
+  const parsedRef = parseTaskInputRef(rawTask);
+  const lookupId = result.sessionId || parsedRef.sessionId;
+  const session = useAppStore((state) => {
+    if (lookupId) return state.sessions[lookupId];
+    if (parsedRef.taskNumber !== null) {
+      return Object.values(state.sessions).find((entry) => !entry.device && entry.number === parsedRef.taskNumber);
+    }
+    return undefined;
+  });
+  const sessionId = result.sessionId || session?.id || parsedRef.sessionId;
+  const title = session?.title || result.title || field(input, 'title') || parsedRef.fallbackTitle || 'a task';
   const workflowWaits = useWorkflowWaitingSessions().has(sessionId);
   // A workflow it started works on after its own turn has ended.
   const workflowRuns = useWorkflowRunningSessions().has(sessionId);
@@ -174,6 +244,8 @@ function MessageLine({
   });
   const verb = pending ? 'sending to' : failed ? 'could not send to' : 'sent to';
   const to = bot ? bot.name : title;
+  // A session link names the task, never the bot that owns it.
+  const displayError = failed ? formatMainBotMessageError(reason, sessionId ? title : null) : null;
   const row = (
     <>
       <BotAvatar shape="circle" color="black" size={14} />
@@ -201,7 +273,7 @@ function MessageLine({
       ) : (
         <div className={className} title={facts || undefined}>{row}</div>
       )}
-      {failed && reason ? <span className="max-w-full truncate text-[12px] leading-[18px] text-[var(--error)]" data-main-bot-message-error>{reason}</span> : null}
+      {failed && displayError ? <span className="max-w-full truncate text-[12px] leading-[18px] text-[var(--error)]" data-main-bot-message-error>{displayError}</span> : null}
     </div>
   );
 }

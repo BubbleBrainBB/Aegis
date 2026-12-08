@@ -43,7 +43,7 @@ export function isMainBotSession(sessionId: string | null | undefined): boolean 
   return Boolean(sessionId) && mainSessionId?.() === sessionId;
 }
 
-const TASK_REF = 'The task: the id list_tasks gives (such as #128), or its exact title.';
+const TASK_REF = 'The task: the id list_tasks gives (such as #128), its aegis://sessions/<id> link or session id, or its exact title.';
 const NOTE_NAME = 'Lowercase letters, digits and hyphens, such as "person" or "project-coworker".';
 
 const SPECS: Array<{
@@ -243,7 +243,7 @@ const SPECS: Array<{
         },
         by: { type: 'string', description: 'A date and time with its offset, such as 2026-11-06T17:00:00-05:00. The note from Aegis says what the person\'s clock reads.' },
         note: { type: 'string', maxLength: MAIN_BOT_LIMITS.waitNote, description: 'For yourself when it wakes you, when this conversation may be gone: what the person asked for and what they need to hear.' },
-        task: { type: 'string', description: 'The task it belongs to, when there is one: the id list_tasks gives, or its exact title.' },
+        task: { type: 'string', description: 'The task it belongs to, when there is one: the id list_tasks gives (such as #128), its aegis://sessions/<id> link or session id, or its exact title.' },
       },
     },
     run: (bot, args) => bot.waitFor(args as unknown as WaitForArgs),

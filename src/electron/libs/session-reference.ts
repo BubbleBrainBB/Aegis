@@ -1,4 +1,4 @@
-import { extractSessionLinks, getSessionReferenceCapabilityError } from '../../shared/session-links';
+import { extractSessionLinks, getSessionReferenceCapabilityError, parseSessionReferenceLink } from '../../shared/session-links';
 import * as sessions from './session-store';
 import type { StreamMessage } from '../../shared/types';
 import { narrationText } from '../../shared/narration-block';
@@ -25,13 +25,19 @@ function summarizeMessage(message: StreamMessage, maxMessageChars: number) {
 }
 
 /**
- * `reference` is a session id, or the short number the user knows a task by
- * ("#128" or "128"): a number typed in a message is plain text, and the agent
- * that takes it for a task asks for it this way.
+ * `reference` is a session id, an `aegis://sessions/<id>` (or Markdown) link,
+ * or the short number the user knows a task by ("#128" or "128"): a number
+ * typed in a message is plain text, and the agent that takes it for a task
+ * asks for it this way.
  */
 export function readReferencedSession(reference: string, cursor?: string, limit = 10, maxMessageChars = 3000) {
-  const numbered = /^#?(\d{1,9})$/.exec(reference.trim());
-  const session = numbered ? sessions.getSessionByTaskNumber(Number(numbered[1])) : sessions.getSession(reference);
+  const trimmed = reference.trim();
+  const numbered = /^#?(\d{1,9})$/.exec(trimmed);
+  const linkedId = numbered ? null : parseSessionReferenceLink(trimmed);
+  const session = numbered
+    ? sessions.getSessionByTaskNumber(Number(numbered[1]))
+    : sessions.getSession(linkedId ?? trimmed)
+      ?? (!linkedId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed) ? sessions.getSession(trimmed.toLowerCase()) : undefined);
   if (!session || session.hidden_from_threads) {
     throw new Error(numbered ? `There is no task #${numbered[1]} on this Mac.` : 'The referenced conversation is no longer available.');
   }
