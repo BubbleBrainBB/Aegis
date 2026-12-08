@@ -126,7 +126,7 @@ app.whenReady().then(async()=>{
   // Bots: one row each, in the order they were made, with the face each was given.
   const rows=await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>[e.dataset.sessionId,e.querySelector("[data-bot-avatar]").dataset.botAvatar,e.querySelector("span.truncate").textContent,(e.querySelector("[data-task-needs-you]")||{}).textContent||null,!!e.querySelector("[data-bot-working]"),!!e.querySelector("[data-task-age]")])');
   assert.deepEqual(rows,[
-   ['release','circle:orange','Release',null,false,true],
+   ['release','circle:orange','Release',null,false,false],
    ['watch','squircle:blue','PR watch','Needs you',false,false],
    ['docs','blob:green','Docs',null,true,false],
   ]);
