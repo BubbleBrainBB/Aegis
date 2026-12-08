@@ -32,6 +32,20 @@ try {
 const parsed = describeError(parseError);
 assert.match(parsed, /^SyntaxError: invalid JSON/);
 assert.doesNotMatch(parsed, /identity|c2VjcmV0/);
+// The stack starts with that message too: decrypted lines that look like frames stay out.
+let multiline: unknown;
+try {
+  JSON.parse('{"note":\n  at sample-secret\n    at another-secret (x:1:1)\n');
+} catch (error) {
+  multiline = error;
+}
+const multilineDescribed = describeError(multiline);
+assert.match(multilineDescribed, /^SyntaxError: invalid JSON \(at JSON\.parse /);
+assert.doesNotMatch(multilineDescribed, /secret/);
+// A stack that does not start with the message gives no frames rather than guessing.
+const rewritten = new Error('second');
+rewritten.stack = 'Error: first\n  at leaked-line\n    at frame (x.js:1:1)';
+assert.equal(describeError(rewritten), 'Error: second');
 
 // Token-like runs in a message are masked; ordinary words and paths are not.
 const token = '9f3a7c1e5b2d8f4a6c0e3b9d7f1a5c2e';

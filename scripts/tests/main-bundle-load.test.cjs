@@ -14,6 +14,7 @@ const { builtinModules } = require('node:module');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { BUNDLE_DIR, BUNDLE_EXTERNAL_PACKAGES } = require('../electron-bundle-externals.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
@@ -103,7 +104,8 @@ assert.ok(!/\bwrapper_default\.Server\b/.test(source), 'the bundle must not read
 
 async function remoteLanListener() {
   const { build: esbuild } = require('esbuild');
-  const { mainBundleOptions } = await import(path.join(root, 'scripts', 'electron-bundle-options.mjs'));
+  // A file URL: import() reads a Windows drive letter as a URL scheme.
+  const { mainBundleOptions } = await import(pathToFileURL(path.join(root, 'scripts', 'electron-bundle-options.mjs')).href);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-gateway-bundle-'));
   try {
     const { metafile } = await esbuild(mainBundleOptions({
