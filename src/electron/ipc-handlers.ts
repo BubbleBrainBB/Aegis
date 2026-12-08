@@ -206,7 +206,9 @@ import {
   saveFontSelections,
 } from './libs/font-settings';
 import { getUserProfile, saveUserProfile } from './libs/user-profile';
-import { getAgentRuntimeDirectory, installAgentRuntime } from './libs/agent-runtime-directory';
+import { getAgentRuntimeDirectory, installAgentRuntime, probeAgentRuntime } from './libs/agent-runtime-directory';
+import { machineName } from './remote/relay-auth';
+import type { RemoteTaskSettings } from '../shared/remote/protocol';
 import {
   addPullRequestComment,
   getPullRequestCommits,
@@ -225,7 +227,7 @@ import { normalizeCodexReasoningEffort as normalizeCodexReasoningEffortShared } 
 import { normalizeDeepseekAgentPreset } from '../shared/deepseek-agent-preset';
 import { buildWarmSendOptions } from './libs/warm-send-options';
 import { findMachineQoderCli } from './libs/provider/qoder-sdk-loader';
-import { getCodexRuntimeStatus } from './libs/codex-runtime-status';
+import { codexSignedOut, getCodexRuntimeStatus } from './libs/codex-runtime-status';
 import { getClaudePlanUsage } from './libs/claude-plan-usage';
 import { getDevinPlanUsage } from './libs/devin-plan-usage';
 import { getGrokPlanUsage } from './libs/grok-plan-usage';
@@ -312,7 +314,7 @@ import {
 import { expandClaudeSkillPrompt, listClaudeSkills } from './libs/claude-skills';
 import { captureFeishuEvent, closeFeishu, setupFeishu } from './feishu/integration';
 import { getMemoryWorkspace, saveMemoryDocument } from './libs/memory-store';
-import { formatClaudeRuntimeBlockingMessage, getClaudeRuntimeStatus, getClaudeRuntimeStatusCached } from './libs/claude-runtime-status';
+import { formatClaudeRuntimeBlockingMessage, getClaudeRuntimeStatus, getClaudeRuntimeStatusCached, invalidateClaudeRuntimeCache } from './libs/claude-runtime-status';
 import { noteClaudeBackgroundTasks, selectClaudeRunnersToReap, type ClaudeRunnerSnapshot } from './libs/claude-runner-pool';
 import { openSelfStartedTurn, settleClaudeResult, withdrawClaudePrompts } from './libs/claude-turn-accounting';
 import {
@@ -5311,9 +5313,10 @@ function mainBotBots(): MainBotBots {
   const brief = (bot: BotInfo): MainBotBot => {
     const row = sessions.getSession(bot.sessionId);
     const provider = row?.provider || 'claude';
+    const remote = remoteHostSessions();
     const working = (bots()?.tasks() ?? [])
       .filter((task) => task.botId === bot.id)
-      .map((task) => sessions.getSession(task.sessionId))
+      .map((task) => sessions.getSession(task.sessionId) ?? remote.find((entry) => entry.id === task.sessionId))
       .filter((task) => task?.status === 'running')
       .map((task) => task!.title);
     return {
@@ -5336,9 +5339,9 @@ function mainBotBots(): MainBotBots {
       const made = await service.create({ name: input.name, role: input.role, instructions: input.instructions, provider: input.agent, madeByMainBot: { brief: input.brief } });
       return made.ok ? { bot: brief(made.bot) } : { error: made.error };
     },
-    taskContext: (botId) => bots()?.taskContext(botId) ?? '',
+    taskContext: (botId, elsewhere) => bots()?.taskContext(botId, undefined, elsewhere) ?? '',
     assign: (botId, taskId) => {
-      const result = bots()?.assignTask(botId, taskId, 'aegis');
+      const result = bots()?.assignTask(botId, taskId, 'aegis', { elsewhere: isRemoteSessionId(taskId) });
       if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
     },
   };
@@ -5467,14 +5470,48 @@ function agentThreadIdOf(session: NonNullable<ReturnType<typeof sessions.getSess
  * whatever agent their conversation runs on, through the same entry points
  * the composer uses. What a bot does on a schedule is an automation it runs.
  */
+/**
+ * Why an agent of this Mac cannot take a task another device starts here;
+ * null when it can, or when this Mac cannot tell. Judged on the model the
+ * start itself will run (remoteTaskPayload, as `start` uses it), and for that
+ * agent alone, so the answer comes well before the other side stops waiting.
+ * A no is looked at again past what the checks keep: someone may just have
+ * signed in, having been asked to.
+ */
+export async function remoteStartRefusal(provider: string, settings?: RemoteTaskSettings): Promise<string | null> {
+  if (!AGENT_PROVIDERS.includes(provider as AgentProvider)) return null;
+  const model = remoteTaskPayload(provider, { settings }).model;
+  const why = async (force: boolean): Promise<string | null> => {
+    if (provider === 'claude') {
+      if (force) invalidateClaudeRuntimeCache();
+      // The check a Claude start makes, on the same model.
+      const status = await getClaudeRuntimeStatusCached(normalizeProviderModel('claude', model) || null);
+      return status.ready ? null : status.kind === 'login_required' ? 'not signed in' : status.summary || 'not ready';
+    }
+    const entry = await probeAgentRuntime(provider as AgentProvider, force);
+    if (entry.state === 'not_installed') return 'not installed';
+    // Codex's directory entry asks for a config in ~/.codex, not whether it can sign in: with the CLI
+    // running, Codex itself answers that (another CODEX_HOME, an API key, the keychain).
+    if (provider === 'codex' && entry.state !== 'error') return (await codexSignedOut()) ? 'not signed in' : null;
+    if (entry.state === 'login_required') return 'not signed in';
+    if (entry.state !== 'ready') return entry.summary || 'not working';
+    return null;
+  };
+  const reason = (await why(false).catch(() => null)) && (await why(true).catch(() => null));
+  return reason ? `${PROVIDER_LABELS[provider as AgentProvider] ?? provider} can't take work on ${machineName()} now: ${reason}.` : null;
+}
+
 function setupBotsEntry(mainWindow: BrowserWindow): void {
   const service = setupBots({
     db: sessions.getDatabase(),
     botsRoot: () => join(chatsRoot(), 'Bots'),
     session: (sessionId) => {
       const row = sessions.getSession(sessionId);
-      return row
-        ? { id: row.id, title: row.title, provider: row.provider || 'claude', model: row.model ?? null, number: row.task_number ?? null, cwd: row.cwd ?? null, busy: row.status === 'running', hidden: row.hidden_from_threads === 1 }
+      if (row) return { id: row.id, title: row.title, provider: row.provider || 'claude', model: row.model ?? null, number: row.task_number ?? null, cwd: row.cwd ?? null, busy: row.status === 'running', hidden: row.hidden_from_threads === 1 };
+      // A task a bot does on another Mac.
+      const remote = isRemoteSessionId(sessionId) ? remoteHostSessions().find((entry) => entry.id === sessionId) : undefined;
+      return remote
+        ? { id: remote.id, title: remote.title, provider: remote.provider || 'claude', model: remote.model ?? null, number: null, cwd: null, busy: remote.status === 'running', hidden: false, device: remote.device?.name ?? null }
         : null;
     },
     ineligible: (sessionId) => {
@@ -5722,7 +5759,8 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     hasBackgroundWork: hasSessionBackgroundWork,
     start: async (project, provider, prompt, extras) => {
       const payload: SessionStartPayload = {
-        cwd: project.path, projectCwd: project.path, provider, prompt, title: prompt.slice(0, 60), skipTitleGeneration: true,
+        cwd: project.path, projectCwd: project.path, provider, prompt, title: extras?.title || prompt.slice(0, 60), skipTitleGeneration: true,
+        ...(extras?.brief ? { effectivePrompt: extras.brief } : {}),
         envMode: 'local', createIsolatedWorkspace: extras?.worktree || undefined, scope: 'project', teamMode: 'solo', teamId: null,
         ...remoteTaskPayload(provider, extras),
         ...(provider === 'codex' ? await codexReferences(prompt, project.path) : {}),
@@ -5733,6 +5771,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         handleSessionStart(mainWindow, payload, resolve).then(resolve, reject);
       });
     },
+    refuseStart: (provider, settings) => remoteStartRefusal(provider, settings),
     send: async (sessionId, prompt, extras) => {
       const session = sessions.getSession(sessionId);
       const provider = session?.provider || 'claude';

@@ -115,7 +115,7 @@ const SPECS: Array<{
     description:
       'Make a bot: a role the person keeps, with a name, standing instructions and notes of its own, on one agent, which is its for good. ' +
       'A bot is a job (developer, tester, writer), not a project: it takes that kind of work in every project, so name no project in it. ' +
-      'Only when no bot\'s role covers the work and it is the kind that will come again, and only in a turn the person wrote. ' +
+      'Every task goes to a bot, so make one when no bot\'s role covers the work; only in a turn the person wrote (in any other, tell them which bot you would make). ' +
       'It greets the person in a conversation of its own; give it its task afterwards with start_task (bot).',
     parameters: {
       type: 'object',
@@ -147,9 +147,10 @@ const SPECS: Array<{
         prompt: { type: 'string', maxLength: MAIN_BOT_LIMITS.prompt, description: 'The brief, for an agent that has not seen this conversation: the goal, where to look, what done means.' },
         project: { type: 'string', description: "The project it works in: a folder name list_projects gives, or a full path on this Mac. Left out: a conversation with no project, for work that needs no project's files." },
         device: { type: 'string', description: 'The Mac it runs on, by name. Needed only when the project is on several.' },
-        bot: { type: 'string', description: 'The bot that does the task, by name: the one whose role covers the work. It runs on that bot\'s agent, as a task of its own. Left out: an agent does it, without a bot. A bot works on this Mac only.' },
-        agent: { type: 'string', description: 'Only when the person named one (Claude, Codex, …), and never with bot. Left out: the agent they use in that project.' },
-        model: { type: 'string', description: "Only when the person named one. Left out: that agent's usual model." },
+        bot: { type: 'string', description: 'The bot that does the task, by name: the one whose role covers the work. Every task goes to a bot, on this Mac or another: it runs on that bot\'s agent, as a task of its own.' },
+        agent: { type: 'string', description: 'Leave out: a bot keeps its agent, so for another agent give the task to a bot that runs on it. Only on a Mac without bots, when the person named one (Claude, Codex, …).' },
+        model: { type: 'string', description: "Only when the person named one; with bot, the task runs on it and stays the bot's. Never your own choice, not even when the usual model hit a usage limit: ask the person. Left out: the bot's (or that agent's) usual model." },
+        follows: { type: 'string', description: `Only in a turn a report began, not one the person wrote: the task whose report this work goes on from, by the id or number list_tasks gives. Needed when several reported. The work runs on the agent and model that task ran on; anything else is the person's to decide.` },
         worktree: { type: 'boolean', description: 'Leave out. false only when the person wants the work done in the project folder itself.' },
       },
     },

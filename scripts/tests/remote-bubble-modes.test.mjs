@@ -149,7 +149,8 @@ async function thisMac() {
   }));
   require(path.join(root, 'dist-electron/electron/remote/relay-auth.js')).machineName = () => 'MacBook';
   const app = require(path.join(root, 'dist-electron/electron/ipc-handlers.js'));
-  require(path.join(root, 'dist-electron/electron/libs/session-store.js')).initialize();
+  const store = require(path.join(root, 'dist-electron/electron/libs/session-store.js'));
+  store.initialize();
   const { window, invoke } = appWindow();
   app.setupIPCHandlers(window);
   const tools = require(path.join(root, 'dist-electron/electron/libs/main-bot/tools.js')).createMainBotTools();
@@ -160,6 +161,20 @@ async function thisMac() {
       return (await invoke('remote-hosts', 'list')).find((entry) => entry.id === added.id);
     },
     tool: ({ name, args }) => tools.find((tool) => tool.name === name).execute(args),
+    // One of the person's bots, made from a conversation of theirs: every task the main bot starts is a bot's.
+    makeBot: async ({ name, role }) => {
+      const conversation = store.createSession({ title: name, cwd: tmp, provider: 'bubble' });
+      const made = await invoke('bot-make', conversation.id, { name, role, instructions: 'Install and test the projects.' });
+      if (!made?.ok) throw new Error(JSON.stringify(made));
+      return made.bot;
+    },
+    botTasks: () => invoke('bots-tasks'),
+    // The person writes to the main bot: its tools run in the turn their words begin.
+    say: ({ prompt }) => {
+      const main = require(path.join(root, 'dist-electron/electron/libs/main-bot/index.js')).ensureMainBotSession();
+      store.addMessage(main.id, { type: 'user_prompt', prompt, createdAt: Date.now() });
+      return true;
+    },
     exit: async () => {
       setImmediate(() => {
         try { app.cleanup(); } catch { /* closing */ }
@@ -216,6 +231,16 @@ try {
     return runTurn(sessionId, options);
   };
   loader.getBubbleSdk = async () => sdk;
+  // Whether an agent can take work on that Mac, as its check says: the scripted model needs no sign-in, so the
+  // check is what is set. A task another Mac starts there is refused before anything is made. `looks`: which
+  // agents were looked at, and whether past what their check keeps.
+  let bubbleState = 'ready';
+  let codexState = 'ready';
+  const looks = [];
+  require(path.join(root, 'dist-electron/electron/libs/agent-runtime-directory.js')).probeAgentRuntime = async (provider, force) => {
+    looks.push(`${provider}${force ? ' (again, in full)' : ''}`);
+    return { provider, title: provider, state: provider === 'bubble' ? bubbleState : provider === 'codex' ? codexState : 'ready' };
+  };
 
   ipc = require(path.join(root, 'dist-electron/electron/ipc-handlers.js'));
   const store = require(path.join(root, 'dist-electron/electron/libs/session-store.js'));
@@ -532,16 +557,30 @@ try {
     const paired = await ask('pair', { link: (await invoke('remote-companion', 'pair')).url });
     assert.equal(paired.name, 'Mac mini');
 
+    // The task goes to a bot of this Mac, which works over there, on its own agent.
+    const builder = await ask('makeBot', { name: 'Builder', role: 'Developer' });
+    await ask('say', { prompt: 'Install the dependencies on the Mac mini, then run the tests.' });
     const beforeBot = turns.length;
-    script.push(text('Dependencies installed.'));
-    const begun = await ask('tool', { name: 'start_task', args: { title: 'Install the dependencies', goal: 'A working checkout', prompt: 'Run npm ci.', project: 'project', device: 'Mac mini', agent: 'Bubble' } });
+    let read = null;
+    script.push(async (messages) => { read = JSON.stringify(messages); return text('Dependencies installed.'); });
+    const begun = await ask('tool', { name: 'start_task', args: { title: 'Install the dependencies', goal: 'A working checkout', prompt: 'Run npm ci.', project: 'project', device: 'Mac mini', bot: 'Builder' } });
     assert.equal(begun.isError, false, begun.content);
+    assert.equal(JSON.parse(begun.content).bot, 'Builder');
     await until(() => turns.length === beforeBot + 1, 'the bot\'s task started on the other Mac');
     assert.equal(turns[beforeBot].mode, 'bypassPermissions', 'start_task starts the task in the composer\'s Full Access');
     // The bot is told the task's id, as it names it from then on.
     const botTask = JSON.parse(begun.content).sessionId;
     const task = store.getSession(botTask.replace(/^rh-[a-f0-9]{12}-/, ''));
     assert.equal(task?.bubble_permission_mode, 'bypassPermissions');
+    // Over there the task is named and shows the brief; its agent also reads who the bot is, and where it works.
+    assert.equal(task.title, 'Install the dependencies');
+    assert.equal(store.getSessionHistory(task.id).find((m) => m.type === 'user_prompt')?.prompt, 'Run npm ci.');
+    await until(() => read !== null, 'the model was asked');
+    assert.match(read, /Run npm ci\./);
+    assert.match(read, /You do this task as \\"Builder\\"/);
+    assert.match(read, /This task runs on Mac mini, which is not the computer you live on/);
+    // On this Mac the task is the bot's.
+    assert.ok((await ask('botTasks')).some((entry) => entry.sessionId === botTask && entry.botId === builder.id && entry.givenBy === 'aegis'), 'the task is listed under its bot');
     await until(() => store.getSession(task.id).status !== 'running', 'the bot\'s task finished its turn');
     // The bot sees a task it may write to once this Mac has heard that the turn ended.
     script.push(text('Tests pass.'));
@@ -554,6 +593,103 @@ try {
     assert.equal(turns[beforeBot + 1].mode, 'bypassPermissions', 'message_task keeps the task in Full Access');
     await until(() => store.getSession(task.id).status !== 'running', 'that turn ended');
     await ask('exit');
+  }
+
+  // ── 6. A Mac on an older Aegis refuses what Aegis adds to a task's first message as a field of its own. ──
+  // Its schema is strict, so the whole command is refused and nothing runs: the person is told to update Aegis there.
+  {
+    const protocol = require(path.join(root, 'dist-electron/shared/remote/protocol.js'));
+    const safeParse = protocol.requestSchema.safeParse.bind(protocol.requestSchema);
+    let refused = 0;
+    protocol.requestSchema.safeParse = (data) => {
+      // That Mac's check; this side's own (id "check") is this version's and passes.
+      if (data?.method === 'create' && data.id !== 'check' && ('brief' in data || 'title' in data)) { refused += 1; return { success: false }; }
+      return safeParse(data);
+    };
+    try {
+      const before = store.listSessions().length;
+      const turnsBefore = turns.length;
+      const begun = await bridge.createTask(host.id, { projectId, provider: 'bubble', prompt: 'Run the tests.', brief: 'Run the tests.\n\n<aegis_bot>You are Builder.</aegis_bot>', title: 'Run the tests' });
+      assert.match(begun.error ?? '', /Mac mini runs an older version of Aegis, which can’t take this task\. Update Aegis on Mac mini, then try again\./, JSON.stringify(begun));
+      assert.equal(refused, 1, 'asked once, not again in another form');
+      assert.equal(store.listSessions().length, before, 'nothing ran there');
+      assert.equal(turns.length, turnsBefore);
+    } finally {
+      protocol.requestSchema.safeParse = safeParse;
+    }
+  }
+
+  // ── 7. The agent cannot run on that Mac: refused with why, before a session or a worktree is made. ──
+  {
+    bubbleState = 'login_required';
+    looks.length = 0;
+    const before = store.listSessions().length;
+    const refused = await bridge.createTask(host.id, { projectId, provider: 'bubble', prompt: 'Run the tests.', title: 'Run the tests', worktree: true });
+    assert.match(refused.error ?? '', /Bubble can't take work on Mac mini now: not signed in\./, JSON.stringify(refused));
+    assert.equal(store.listSessions().length, before, 'nothing was made for it');
+    assert.deepEqual(looks, ['bubble', 'bubble (again, in full)'], 'that agent alone, and a no looked at again in full');
+    // Signed in once asked: the next try goes through at once.
+    bubbleState = 'ready';
+    looks.length = 0;
+    const turnsBefore = turns.length;
+    script.push(text('Signed in now.'));
+    const begun = await bridge.createTask(host.id, { projectId, provider: 'bubble', prompt: 'Run the tests.', title: 'Run the tests' });
+    assert.ok(begun.id, JSON.stringify(begun));
+    assert.deepEqual(looks, ['bubble']);
+    await until(() => turns.length === turnsBefore + 1, 'that task started');
+    await idle(begun.id);
+  }
+
+  // ── 7b. Codex: whether it can sign in is Codex's to say, not whether ~/.codex has a config. ──
+  {
+    const saved = process.env.OPENAI_API_KEY;
+    try {
+      // No config where the directory looks (another CODEX_HOME, say), and a key that signs it in: it starts.
+      codexState = 'login_required';
+      process.env.OPENAI_API_KEY = 'test-key-0123';
+      assert.equal(await ipc.remoteStartRefusal('codex', {}), null);
+      codexState = 'not_installed';
+      assert.match(await ipc.remoteStartRefusal('codex', {}), /Codex can't take work on Mac mini now: not installed\./);
+    } finally {
+      codexState = 'ready';
+      if (saved === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = saved;
+    }
+    // What this side would refuse is said as it is, not as an older Aegis there.
+    const bad = await bridge.createTask(host.id, { projectId, provider: 'bubble', prompt: 'x', title: 'x', settings: { model: 'm'.repeat(201) } });
+    assert.match(bad.error ?? '', /can’t be sent to Mac mini: settings\.model/, JSON.stringify(bad));
+    assert.doesNotMatch(bad.error ?? '', /older version/);
+  }
+
+  // ── 8. No answer in time on a connection that holds: this Mac asks how the command ended, and the task is known. ──
+  {
+    const client = bridge.hosts.get(host.id).client;
+    const request = client.request.bind(client);
+    let timedOut = 0;
+    let asked = 0;
+    client.request = (fields, timeout) => {
+      if (fields.method === 'command.get') asked += 1;
+      if (fields.method !== 'create' || timedOut) return request(fields, timeout);
+      // It reaches that Mac and runs there; only the answer is too late.
+      timedOut += 1;
+      void request(fields, timeout).catch(() => {});
+      return Promise.reject(new Error('TIMEOUT'));
+    };
+    try {
+      const before = store.listSessions().length;
+      const turnsBefore = turns.length;
+      script.push(text('Ran once.'));
+      const begun = await bridge.createTask(host.id, { projectId, provider: 'bubble', prompt: 'Once only.', title: 'Once only' });
+      assert.ok(begun.id, JSON.stringify(begun));
+      assert.equal(timedOut, 1);
+      assert.ok(asked >= 1, 'asked how it ended');
+      assert.equal(store.listSessions().length, before + 1, 'one task, the one that ran');
+      assert.equal(row(begun.id)?.title, 'Once only');
+      await until(() => turns.length === turnsBefore + 1, 'it ran');
+      await idle(begun.id);
+    } finally {
+      client.request = request;
+    }
   }
 
   // Nothing outside the temporary home was written, whatever the inherited environment pointed at.

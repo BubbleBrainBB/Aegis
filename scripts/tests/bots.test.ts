@@ -410,6 +410,59 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(given?.askedByBotId, null);
     assert.equal(given?.automationName, null);
   }],
+  ['a task a bot does on another Mac is its own, and is told what it cannot reach from there', () => {
+    const t = setup();
+    const bot = make(t);
+    t.service.make('s2', { name: 'PR watch', role: 'Pull requests', instructions: 'Watch open pull requests.' });
+    t.notes.set('/bots/release/notes', new Map([['release', { description: 'How a release goes', content: 'Tag only after the person says so.', updatedAt: 5 }]]));
+    t.sessions.set('task-1', { id: 'task-1', title: 'Fix the flaky test', provider: 'codex', cwd: '/repo', busy: false, number: 128 });
+    t.service.assignTask(bot.id, 'task-1', 'aegis');
+    // Just started over there: that Mac has yet to list it, and it is the bot's all the same.
+    const remote = 'rh-mini-abc';
+    assert.equal(t.service.assignTask(bot.id, remote, 'aegis').ok, false, 'a task that is nowhere is no task');
+    assert.ok(t.service.assignTask(bot.id, remote, 'aegis', { elsewhere: true }).ok);
+    assert.equal(t.service.ofTask(remote)?.id, bot.id);
+    // Its brief: who it is and its notes as they are now, which it cannot change from there; no paths, no read_session, no other bots to ask.
+    const away = t.service.taskContext(bot.id, undefined, 'Mac\nmini');
+    assert.match(away, /You do this task as "Release"/);
+    assert.match(away, /Aegis releases: bump, CI, tag and notes\./);
+    assert.match(away, /This task runs on Mac mini, which is not the computer you live on\. Your notes stay there, so you cannot change them from here/);
+    assert.match(away, /Tag only after the person says so/);
+    assert.doesNotMatch(away, /\/bots\/release\/notes/);
+    assert.doesNotMatch(away, /read_session/);
+    assert.doesNotMatch(away, /The other bots/);
+    assert.match(away, /They are not on this computer, so you cannot open them from here/);
+    assert.match(away, /- #128 "Fix the flaky test"/);
+    assert.doesNotMatch(t.service.taskContext(bot.id), /One done on another computer/, 'said only once one is listed');
+    // Once that Mac lists it, the tasks the bot did before say where it ran, and that it cannot be read from here.
+    t.sessions.set(remote, { id: remote, title: 'Run the suite', provider: 'codex', cwd: null, busy: true, number: null, device: 'Mac mini' });
+    const here = t.service.taskContext(bot.id);
+    assert.match(here, /- "Run the suite" \(.*, on Mac mini, still working\)/);
+    assert.match(here, /\/bots\/release\/notes/);
+    assert.match(here, /read_session takes a task's number.*One done on another computer has no number and cannot be read from here/);
+    assert.match(t.service.turnContext('s1'), /One done on another computer has no number/, 'its own conversation is told the same');
+
+    // Notes past what a task here gets whole: a task here opens them itself, one over there gets them whole while they fit.
+    const long = `Releases need the person's approval first.\n${'Checklist line.\n'.repeat(330)}`;
+    t.notes.set('/bots/release/notes', new Map([
+      ['release', { description: 'The release checklist', content: long, updatedAt: 6 }],
+      ['person', { description: 'How the person likes it', content: 'Short answers.', updatedAt: 6 }],
+    ]));
+    assert.doesNotMatch(t.service.taskContext(bot.id), /need the person's approval first/, 'here: listed, to be opened');
+    const whole = t.service.taskContext(bot.id, undefined, 'Mac mini');
+    assert.match(whole, /## release\.md\nReleases need the person's approval first\./);
+    assert.match(whole, /## person\.md\nShort answers\./);
+    assert.doesNotMatch(whole, /too long to send/);
+    // Past what can go over at all: the small ones whole, the rest named, with what to do about them.
+    t.notes.set('/bots/release/notes', new Map([
+      ['release', { description: 'The release checklist', content: 'x'.repeat(45_000), updatedAt: 7 }],
+      ['person', { description: 'How the person likes it', content: 'Short answers.', updatedAt: 7 }],
+    ]));
+    const cut = t.service.taskContext(bot.id, undefined, 'Mac mini');
+    assert.match(cut, /## person\.md\nShort answers\./);
+    assert.match(cut, /These notes were too long to send to this computer.*ask the person before doing what one may cover:\n- release\.md: The release checklist/s);
+    assert.doesNotMatch(cut, /x{1000}/);
+  }],
   ['a task an automation started is the bot\'s, says which automation, and is told nobody is there', () => {
     const t = setup();
     const bot = make(t);

@@ -353,8 +353,8 @@ async function probeDeepseek(): Promise<AgentRuntimeEntry> {
   }
 }
 
-async function probeDevin(): Promise<AgentRuntimeEntry> {
-  const status = await getDevinRuntimeStatus();
+async function probeDevin(force = false): Promise<AgentRuntimeEntry> {
+  const status = await getDevinRuntimeStatus(force);
   if (!status.cliAvailable) {
     return entry('devin', 'not_installed', {
       detail: `Install the Devin CLI with \`${DEVIN_INSTALL_COMMAND}\`, then re-detect.`,
@@ -373,8 +373,8 @@ async function probeDevin(): Promise<AgentRuntimeEntry> {
   });
 }
 
-async function probeMimo(): Promise<AgentRuntimeEntry> {
-  const status = await getMimoRuntimeStatus();
+async function probeMimo(force = false): Promise<AgentRuntimeEntry> {
+  const status = await getMimoRuntimeStatus(force);
   if (!status.cliAvailable) {
     return entry('mimo', 'not_installed', {
       detail: `Install MiMo Code from ${MIMO_DOCS_URL}, then re-detect.`,
@@ -393,8 +393,8 @@ async function probeMimo(): Promise<AgentRuntimeEntry> {
   });
 }
 
-async function probeMinimax(): Promise<AgentRuntimeEntry> {
-  const status = await getMinimaxRuntimeStatus();
+async function probeMinimax(force = false): Promise<AgentRuntimeEntry> {
+  const status = await getMinimaxRuntimeStatus(force);
   if (!status.cliAvailable) {
     return entry('minimax', 'not_installed', {
       detail: `Install MiniMax Code with \`${MINIMAX_INSTALL_COMMAND}\`, then re-detect.`,
@@ -432,6 +432,28 @@ async function probeAntigravity(force: boolean): Promise<AgentRuntimeEntry> {
     detail: status.detail,
     loginCommand: status.loginCommand,
   });
+}
+
+/**
+ * One agent, as the directory would show it. `force` looks past what its
+ * check keeps, for the agents whose check keeps anything.
+ */
+export function probeAgentRuntime(provider: AgentProvider, force = false): Promise<AgentRuntimeEntry> {
+  switch (provider) {
+    case 'claude': return probeClaude(force);
+    case 'codex': return probeCodex();
+    case 'opencode': return probeOpencode();
+    case 'kimi': return probeKimi();
+    case 'grok': return probeGrok();
+    case 'pi': return probePi();
+    case 'qoder': return probeQoder();
+    case 'bubble': return probeBubble();
+    case 'deepseek': return probeDeepseek();
+    case 'devin': return probeDevin(force);
+    case 'mimo': return probeMimo(force);
+    case 'minimax': return probeMinimax(force);
+    case 'antigravity': return probeAntigravity(force);
+  }
 }
 
 export async function getAgentRuntimeDirectory(force = false): Promise<AgentRuntimeDirectoryReport> {

@@ -181,7 +181,7 @@
     "verify:sidebar-usage": "npx tsx scripts/tests/usage-menu-model.test.ts && npx tsx scripts/tests/plan-usage-cache.test.ts && node scripts/tests/sidebar-profile-usage-electron.test.mjs",
     "verify:session-continue-permissions": "npx tsx scripts/tests/session-continue-permissions.test.ts",
     "verify:remote-permission-modes": "npm run transpile:electron && node scripts/tests/remote-permission-modes.test.cjs && npx tsx scripts/tests/remote-selection.test.tsx",
-    "verify:remote-bubble-modes": "npm run transpile:electron && node scripts/tests/remote-bubble-modes.test.mjs",
+    "verify:remote-bubble-modes": "npm run transpile:electron && node scripts/tests/remote-bubble-modes.test.mjs && npx tsx scripts/tests/codex-signed-out.test.ts",
     "verify:workstream-stages": "node scripts/verify-workstream-stages.mjs",
     "verify:workstream-preamble-order": "node scripts/verify-workstream-preamble-order.mjs",
     "verify:workstream-execution": "npm run transpile:electron && npx tsx scripts/tests/workstream-execution.test.ts",

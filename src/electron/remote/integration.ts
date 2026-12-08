@@ -210,7 +210,7 @@ export function setupRemoteIPC(
   window: BrowserWindow,
   actions: Pick<
     RemoteRuntime,
-    "start" | "send" | "stop" | "permission" | "hasPermission"
+    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart"
   > & { hasBackgroundWork(id: string): boolean },
 ) {
   const file = join(app.getPath("userData"), "remote-companion.enc");

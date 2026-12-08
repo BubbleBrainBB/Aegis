@@ -26,6 +26,29 @@ export interface MainBotReport {
   status: string;
   text: string;
   at: number;
+  /** What the turn it reports ran on, as it was when it ended; unset when not known, or for a note from Aegis. */
+  ran?: MainBotRan;
+}
+
+/** The agent (its label) and model a task's turn ran on; model null when it named none. */
+export interface MainBotRan {
+  agent: string;
+  model: string | null;
+}
+
+function ranOf(text: string | null): { ran?: MainBotRan } {
+  try {
+    const ran = ranFrom(text ? JSON.parse(text) : null);
+    return ran ? { ran } : {};
+  } catch {
+    return {};
+  }
+}
+
+function ranFrom(value: unknown): MainBotRan | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { agent, model } = value as Record<string, unknown>;
+  return typeof agent === 'string' && agent ? { agent, model: typeof model === 'string' && model ? model : null } : undefined;
 }
 
 export interface MainBotWatch {
@@ -34,6 +57,8 @@ export interface MainBotWatch {
   device: string;
   /** When the bot last started or wrote to the task. */
   armedAt: number;
+  /** What the task was set to run on then; unset when not known. */
+  armedRan?: MainBotRan;
   /** Messages for a task that was working; it gets them when its turn ends. */
   held: string[];
   /** Set once the turn ended: how, and what the agent said. */
@@ -219,6 +244,8 @@ interface Row {
   report_status: string | null;
   report_text: string | null;
   reported_at: number | bigint | null;
+  report_ran: string | null;
+  armed_ran: string | null;
   earlier: string | null;
 }
 
@@ -226,10 +253,15 @@ function reportsFrom(text: string | null): MainBotReport[] {
   try {
     const parsed = text ? (JSON.parse(text) as unknown) : [];
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is MainBotReport =>
-        Boolean(item) && typeof item.status === 'string' && typeof item.text === 'string' && typeof item.at === 'number',
-    );
+    return parsed
+      .filter(
+        (item): item is MainBotReport =>
+          Boolean(item) && typeof item.status === 'string' && typeof item.text === 'string' && typeof item.at === 'number',
+      )
+      .map((item) => {
+        const ran = ranFrom(item.ran);
+        return { status: item.status, text: item.text, at: item.at, ...(ran ? { ran } : {}) };
+      });
   } catch {
     // An unreadable list holds nothing.
     return [];
@@ -249,8 +281,9 @@ function fromRow(row: Row): MainBotWatch {
     title: row.title,
     device: row.device,
     armedAt: Number(row.armed_at),
+    ...(ranOf(row.armed_ran).ran ? { armedRan: ranOf(row.armed_ran).ran } : {}),
     held,
-    report: row.report_status === null ? null : { status: row.report_status, text: row.report_text ?? '', at: Number(row.reported_at ?? 0) },
+    report: row.report_status === null ? null : { status: row.report_status, text: row.report_text ?? '', at: Number(row.reported_at ?? 0), ...ranOf(row.report_ran) },
     earlier: reportsFrom(row.earlier),
   };
 }
@@ -267,11 +300,15 @@ export class MainBotStore {
         report_status TEXT,
         report_text TEXT,
         reported_at INTEGER,
-        earlier TEXT
+        earlier TEXT,
+        report_ran TEXT,
+        armed_ran TEXT
       )
     `);
     const columns = db.prepare('PRAGMA table_info(main_bot_watches)').all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === 'earlier')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN earlier TEXT');
+    if (!columns.some((column) => column.name === 'report_ran')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN report_ran TEXT');
+    if (!columns.some((column) => column.name === 'armed_ran')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN armed_ran TEXT');
     db.exec(`
       CREATE TABLE IF NOT EXISTS main_bot_dispatches (
         task_id TEXT PRIMARY KEY,
@@ -338,29 +375,34 @@ export class MainBotStore {
     return (this.db.prepare('SELECT * FROM main_bot_watches ORDER BY armed_at').all() as Row[]).map(fromRow);
   }
 
-  /** Watch a task from now. A report the bot has not taken yet stays, to go with what comes next. */
-  arm(input: { taskId: string; title: string; device: string; at: number }): void {
+  /**
+   * Watch a task from now. A report the bot has not taken yet stays, to go
+   * with what comes next. `ran`: what the task is set to run on as the bot
+   * starts or writes to it; left out, what was known before stays.
+   */
+  arm(input: { taskId: string; title: string; device: string; at: number; ran?: MainBotRan }): void {
     const before = this.get(input.taskId);
     const earlier = before ? [...before.earlier, ...(before.report ? [before.report] : [])] : [];
     this.db
       .prepare(
-        `INSERT INTO main_bot_watches (task_id, title, device, armed_at, earlier)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO main_bot_watches (task_id, title, device, armed_at, earlier, armed_ran)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(task_id) DO UPDATE SET
            title = excluded.title, device = excluded.device, armed_at = excluded.armed_at, earlier = excluded.earlier,
-           report_status = NULL, report_text = NULL, reported_at = NULL`,
+           armed_ran = COALESCE(excluded.armed_ran, main_bot_watches.armed_ran),
+           report_status = NULL, report_text = NULL, reported_at = NULL, report_ran = NULL`,
       )
-      .run(input.taskId, input.title, input.device, input.at, earlier.length ? JSON.stringify(earlier) : null);
+      .run(input.taskId, input.title, input.device, input.at, earlier.length ? JSON.stringify(earlier) : null, input.ran ? JSON.stringify(input.ran) : null);
   }
 
   setHeld(taskId: string, held: string[]): void {
     this.db.prepare('UPDATE main_bot_watches SET held = ? WHERE task_id = ?').run(held.length ? JSON.stringify(held) : null, taskId);
   }
 
-  setReport(taskId: string, report: { status: string; text: string; at: number }): void {
+  setReport(taskId: string, report: { status: string; text: string; at: number; ran?: MainBotRan }): void {
     this.db
-      .prepare('UPDATE main_bot_watches SET report_status = ?, report_text = ?, reported_at = ? WHERE task_id = ?')
-      .run(report.status, report.text, report.at, taskId);
+      .prepare('UPDATE main_bot_watches SET report_status = ?, report_text = ?, reported_at = ?, report_ran = ? WHERE task_id = ?')
+      .run(report.status, report.text, report.at, report.ran ? JSON.stringify(report.ran) : null, taskId);
   }
 
   /**
@@ -407,8 +449,8 @@ export class MainBotStore {
     }
     const earlier = watch.earlier.slice(0, -1);
     this.db
-      .prepare('UPDATE main_bot_watches SET held = NULL, earlier = ?, report_status = ?, report_text = ?, reported_at = ? WHERE task_id = ?')
-      .run(earlier.length ? JSON.stringify(earlier) : null, last.status, last.text, last.at, taskId);
+      .prepare('UPDATE main_bot_watches SET held = NULL, earlier = ?, report_status = ?, report_text = ?, reported_at = ?, report_ran = ? WHERE task_id = ?')
+      .run(earlier.length ? JSON.stringify(earlier) : null, last.status, last.text, last.at, last.ran ? JSON.stringify(last.ran) : null, taskId);
   }
 
   remove(taskId: string): void {

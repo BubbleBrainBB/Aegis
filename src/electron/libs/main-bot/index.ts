@@ -27,7 +27,7 @@ import { assistantText } from '../workflow/session-hooks';
 import { MainBotMemory } from './memory';
 import { MainBotService, NOT_SIGNED_IN, claudeForModel, localTaskState, type MainBotAgent, type MainBotBots, type MainBotChatLine, type MainBotDevice, type MainBotHost, type MainBotStart, type MainBotTask } from './service';
 import { MainBotStore, type MainBotDb } from './store';
-import { remoteStartSettings } from './start';
+import { localStartSettings, remoteStartSettings } from './start';
 import { setMainBotTools } from './tools';
 import { ghWaitProbes } from './wait-probes';
 
@@ -404,14 +404,16 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
     return createRemoteTask(input.device.id, {
       projectId: input.project.remoteId,
       provider,
-      prompt: input.effectivePrompt,
+      prompt: input.prompt,
+      brief: input.effectivePrompt,
+      title: input.title,
       worktree: input.worktree,
       ...(settings ? { settings } : {}),
     });
   }
   // The same model, permission mode and effort the composer would start this agent with.
   const desktop = readDesktopPreferences(join(needs.userDataDir, 'renderer-state.json'));
-  const agent = resolveAgent({ provider, ...(input.model ? { model: input.model } : {}) }, desktop);
+  const settings = localStartSettings(provider, input.model, input.usualModel === true, desktop);
   const cwd = input.project?.path;
   const payload: SessionStartPayload = {
     title: input.title,
@@ -424,7 +426,7 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
     teamMode: 'solo',
     teamId: null,
     ...(cwd ? { cwd, projectCwd: cwd, createIsolatedWorkspace: input.worktree || undefined } : { chat: true }),
-    ...withoutPlanMode(agent.payload),
+    ...withoutPlanMode(settings),
     ...(cwd ? await needs.startExtras(provider, input.prompt, cwd).catch(() => ({})) : {}),
   } as SessionStartPayload;
   try {
