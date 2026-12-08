@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "crypto";
 import { readFile } from "fs/promises";
 import { machineName } from "./relay-auth";
-import { ATTACHMENT_CHUNK_BYTES, environmentLabel, parsePairing, type Pairing, type RemoteEnvironment, type RemoteLan, type RemoteMessage, type RemoteAgentOptions, type RemotePermission, type RemoteTaskSettings, type RemoteSession, type RemoteState } from "../../shared/remote/protocol";
+import { ATTACHMENT_CHUNK_BYTES, environmentLabel, parsePairing, requestSchema, type Pairing, type RemoteEnvironment, type RemoteLan, type RemoteMessage, type RemoteAgentOptions, type RemotePermission, type RemoteTaskSettings, type RemoteSession, type RemoteState } from "../../shared/remote/protocol";
 import type { Attachment, ClientEvent, PermissionResult, ServerEvent, SessionInfo, SessionStartPayload, StreamMessage } from "../../shared/types";
 import { parseRemoteProjectPath, remoteProjectPath } from "../../shared/remote/remote-path";
 import { agentCatalog } from "../../shared/remote/agent-catalog";
@@ -496,18 +496,38 @@ export class RemoteHostBridge {
       default: return result.error || `${host.name} didn’t confirm it. Check there before trying again.`;
     }
   }
-  /** Starts a task on another Mac without a composer; answers with its id here. */
-  async createTask(key: string, input: { projectId: string; provider: string; prompt: string; worktree?: boolean; settings?: RemoteTaskSettings }): Promise<{ id: string } | { error: string }> {
+  /**
+   * Starts a task on another Mac without a composer; answers with its id here.
+   * `brief`: what the task's agent reads in place of `prompt`, which the task
+   * shows. A Mac on an older Aegis refuses the field without running anything:
+   * it is told to update, rather than given the brief as the prompt.
+   * `unknown`: that Mac never said how it ended, so the task may be running there.
+   */
+  async createTask(key: string, input: { projectId: string; provider: string; prompt: string; brief?: string; title?: string; worktree?: boolean; settings?: RemoteTaskSettings }): Promise<{ id: string } | { error: string; unknown?: true }> {
     const host = this.hosts.get(key);
     if (!host) return { error: "This device is no longer connected." };
     if (host.client.status !== "connected") return { error: `Can’t reach ${host.name}.` };
-    const result = await host.client.command("create", {
+    const fields = {
       projectId: input.projectId,
       provider: input.provider,
-      prompt: input.prompt,
       worktree: input.worktree || undefined,
       ...(input.settings ? { settings: cleanSettings(input.settings) } : {}),
-    });
+    };
+    const brief = input.brief && input.brief !== input.prompt ? input.brief : undefined;
+    const command = { ...fields, prompt: input.prompt, ...(brief ? { brief } : {}), ...(input.title ? { title: input.title } : {}) };
+    // What this version would refuse is said as it is: only a command this side accepts can tell of an older Aegis there.
+    const checked = requestSchema.safeParse({ id: "check", method: "create", commandId: randomUUID(), expiresAt: Date.now() + 1, ...command });
+    if (!checked.success) {
+      const issue = checked.error?.issues[0];
+      return { error: `This task can’t be sent to ${host.name}: ${issue ? `${issue.path.join(".") || "the request"} ${issue.message.toLowerCase()}` : "the request is not valid"}.` };
+    }
+    const result = await host.client.command("create", command);
+    if (result.state === "rejected" && result.error === "INVALID_REQUEST" && (brief || input.title)) {
+      return { error: `${host.name} runs an older version of Aegis, which can’t take this task. Update Aegis on ${host.name}, then try again.` };
+    }
+    if (result.state === "unknown" || (result.state === "completed" && !result.sessionId)) {
+      return { error: `${host.name} never confirmed whether it started the task, so it may be running there.`, unknown: true };
+    }
     if (result.state !== "completed" || !result.sessionId) return { error: this.refusal(host, result) };
     if (input.settings) this.started(host, result.sessionId, cleanSettings(input.settings));
     return { id: this.localId(host, result.sessionId) };

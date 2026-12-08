@@ -137,8 +137,9 @@ async function probeDevinAuth(binaryPath: string): Promise<DevinRuntimeStatus['a
 }
 
 /** Shared and briefly cached: the picker, settings and every turn gate ask at once. */
-export async function getDevinRuntimeStatus(): Promise<DevinRuntimeStatus> {
-  if (statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
+/** `force`: look now, past the brief cache, as when someone may just have signed in. */
+export async function getDevinRuntimeStatus(force = false): Promise<DevinRuntimeStatus> {
+  if (!force && statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
     return statusCache.status;
   }
   if (statusInflight) {

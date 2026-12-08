@@ -37,6 +37,8 @@ export interface BotSession {
   cwd: string | null;
   /** A turn of it runs now. */
   busy: boolean;
+  /** The Mac it runs on, when that is not this one. */
+  device?: string | null;
 }
 
 /** The conversation of a bot made from nothing, and the first turn of it. */
@@ -116,6 +118,14 @@ export interface BotHost {
 const CONTEXT_EVERY = 20;
 /** Notes this small in all go to the bot whole; of more it gets the list. */
 const NOTES_INLINE_BYTES = 4_000;
+/**
+ * Notes a task on another Mac gets in full, in all: it cannot open the rest
+ * there. What Aegis adds to a task's first message there may be 64,000
+ * characters; the bot's other words and the brief take the remainder.
+ */
+const REMOTE_NOTES_BYTES = 40_000;
+/** Said after the read_session hint: a task done on another Mac has no number here, and read_session reads this Mac only. */
+const REMOTE_TASKS_NOTE = ' One done on another computer has no number and cannot be read from here: the person can open it in Aegis.';
 
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
@@ -134,7 +144,12 @@ function notesFolder(bot: Pick<BotRecord, 'folder'>): string {
   return join(bot.folder, 'notes');
 }
 
-function noteLines(notes: BotNotes): { lines: string[]; signature: string } {
+/**
+ * `away`: for a task on another Mac, which cannot open them: each note whole
+ * while they fit in REMOTE_NOTES_BYTES, smallest first, and the rest named
+ * as left out.
+ */
+function noteLines(notes: BotNotes, away = false): { lines: string[]; signature: string } {
   let index: ReturnType<BotNotes['index']>;
   try {
     index = notes.index();
@@ -143,6 +158,25 @@ function noteLines(notes: BotNotes): { lines: string[]; signature: string } {
   }
   const signature = index.map((note) => `${note.name}:${note.updatedAt}:${note.bytes}`).join('|');
   if (!index.length) return { lines: ['You have no notes yet.'], signature };
+  if (away) {
+    const lines: string[] = [];
+    const left: string[] = [];
+    let room = REMOTE_NOTES_BYTES;
+    // The smallest first, so a single long note leaves the others whole; they are listed in their own order.
+    const fits = new Set<string>();
+    for (const note of [...index].sort((a, b) => a.bytes - b.bytes)) {
+      if (note.bytes > room) continue;
+      fits.add(note.name);
+      room -= note.bytes;
+    }
+    for (const note of index) {
+      const read = fits.has(note.name) ? notes.read(note.name) : null;
+      if (read && 'content' in read) lines.push(`## ${note.name}.md`, read.content, '');
+      else left.push(`- ${note.name}.md: ${note.description}`);
+    }
+    if (left.length) lines.push('These notes were too long to send to this computer, so only what each holds is here; ask the person before doing what one may cover:', ...left);
+    return { lines, signature };
+  }
   const whole = index.reduce((sum, note) => sum + note.bytes, 0) <= NOTES_INLINE_BYTES;
   const lines: string[] = [];
   for (const note of index) {
@@ -484,11 +518,12 @@ export class BotService {
    * A task is the bot's from now on: listed under it, and among what it did
    * before. `from` names the bot that asked, or the automation that started it.
    */
-  assignTask(botId: string, sessionId: string, givenBy: BotTaskGiver, from?: { botId?: string | null; automation?: string | null }): BotResult<{ task: BotTaskInfo }> {
+  assignTask(botId: string, sessionId: string, givenBy: BotTaskGiver, from?: { botId?: string | null; automation?: string | null; elsewhere?: boolean }): BotResult<{ task: BotTaskInfo }> {
     const bot = this.store.bot(botId);
     if (!bot) return { ok: false, error: 'This bot no longer exists.' };
     if (bot.sessionId === sessionId) return { ok: false, error: "A bot's own conversation is not a task." };
-    if (!this.host.session(sessionId)) return { ok: false, error: 'This task could not be found.' };
+    // A task just started on another Mac shows here once that Mac says so.
+    if (!from?.elsewhere && !this.host.session(sessionId)) return { ok: false, error: 'This task could not be found.' };
     const task: BotTaskInfo = {
       sessionId,
       botId,
@@ -508,11 +543,14 @@ export class BotService {
    * it did before, which it can read. It goes with the task's first message
    * and stays in that task's thread. `scheduled`: an automation started the
    * task at its time, with nobody there, and its brief names no project.
+   * `elsewhere`: the task runs on that other Mac, where the bot's folder,
+   * its earlier tasks here and the other bots cannot be reached.
    */
-  taskContext(botId: string, scheduled?: { automation: string }): string {
+  taskContext(botId: string, scheduled?: { automation: string }, elsewhere?: string): string {
     const bot = this.store.bot(botId);
     if (!bot) return '';
-    const notes = noteLines(this.host.notes(notesFolder(bot)));
+    const away = elsewhere ? oneLine(elsewhere) : '';
+    const notes = noteLines(this.host.notes(notesFolder(bot)), Boolean(away));
     const earlier = this.taskLines(bot);
     const projects = scheduled ? this.host.projects().slice(0, 30) : [];
     return [
@@ -535,12 +573,20 @@ export class BotService {
         ? ['What you are for, in the person\'s words. These are your standing instructions; where this task\'s brief says otherwise, the brief wins:', fenced(bot.instructions)]
         : []),
       '',
-      `Your notes are the Markdown files in ${notesFolder(bot)}, one per subject, named in lowercase with hyphens; the first line of each says what it holds. They are yours across every task. What has to outlast this task goes there when you learn it: how the person wants this kind of work done, what needs their yes, what to leave alone. Not how this task stands.`,
+      ...(away
+        ? [
+            `This task runs on ${away}, which is not the computer you live on. Your notes stay there, so you cannot change them from here; this is how they read when the task began. Something that should go into them, say at the end of your answer, and where it belongs.`,
+          ]
+        : [
+            `Your notes are the Markdown files in ${notesFolder(bot)}, one per subject, named in lowercase with hyphens; the first line of each says what it holds. They are yours across every task. What has to outlast this task goes there when you learn it: how the person wants this kind of work done, what needs their yes, what to leave alone. Not how this task stands.`,
+          ]),
       ...notes.lines,
       '',
-      ...this.otherBotLines(bot),
+      ...(away ? [] : this.otherBotLines(bot)),
       earlier.length
-        ? 'Tasks you did before, newest first. Each is a conversation of its own, and you start this one without them in front of you: read_session takes a task\'s number and gives you what was said there.'
+        ? away
+          ? 'Tasks you did before, newest first, for what you know of your own work. They are not on this computer, so you cannot open them from here.'
+          : `Tasks you did before, newest first. Each is a conversation of its own, and you start this one without them in front of you: read_session takes a task's number and gives you what was said there.${earlier.elsewhere ? REMOTE_TASKS_NOTE : ''}`
         : 'This is the first task you were given.',
       ...earlier,
       '</aegis_bot>',
@@ -565,14 +611,22 @@ export class BotService {
     ];
   }
 
-  /** The tasks a bot was given, newest first, one line each: what it reads to find its earlier work. */
-  private taskLines(bot: Pick<BotRecord, 'id'>): string[] {
-    return this.store
+  /**
+   * The tasks a bot was given, newest first, one line each: what it reads to
+   * find its earlier work. `elsewhere`: one of them was done on another Mac.
+   */
+  private taskLines(bot: Pick<BotRecord, 'id'>): string[] & { elsewhere?: boolean } {
+    const shown = this.store
       .tasks(bot.id)
       .map((task) => ({ task, session: this.host.session(task.sessionId) }))
       .filter((entry): entry is { task: BotTaskInfo; session: BotSession } => entry.session !== null)
-      .slice(0, BOT_LIMITS.tasksShown)
-      .map(({ task, session }) => `- ${session.number ? `#${session.number} ` : ''}"${oneLine(session.title)}" (${new Date(task.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}${session.busy ? ', still working' : ''})`);
+      .slice(0, BOT_LIMITS.tasksShown);
+    const lines: string[] & { elsewhere?: boolean } = shown.map(
+      ({ task, session }) =>
+        `- ${session.number ? `#${session.number} ` : ''}"${oneLine(session.title)}" (${new Date(task.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}${session.device ? `, on ${oneLine(session.device)}` : ''}${session.busy ? ', still working' : ''})`,
+    );
+    if (shown.some(({ session }) => session.device)) lines.elsewhere = true;
+    return lines;
   }
 
   notes(id: string): BotNoteInfo[] {
@@ -643,7 +697,7 @@ export class BotService {
   private contextOf(bot: BotRecord, fresh: string[] | null): string {
     const notes = noteLines(this.host.notes(notesFolder(bot)));
     const automations = this.automationsOf(bot);
-    const tasks = bot.sessionId ? this.taskLines(bot) : [];
+    const tasks: ReturnType<BotService['taskLines']> = bot.sessionId ? this.taskLines(bot) : [];
     return [
       '',
       '',
@@ -669,7 +723,7 @@ export class BotService {
       ...(bot.sessionId ? this.otherBotLines(bot) : []),
       ...(tasks.length
         ? [
-            'Tasks you were given, newest first. Each is a task of its own that you do in the project its work is in, not here, so what was said there is not in front of you: read_session takes a task\'s number and gives it to you.',
+            `Tasks you were given, newest first. Each is a task of its own that you do in the project its work is in, not here, so what was said there is not in front of you: read_session takes a task's number and gives it to you.${tasks.elsewhere ? REMOTE_TASKS_NOTE : ''}`,
             ...tasks,
             '',
           ]
