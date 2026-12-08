@@ -149,7 +149,7 @@ export function buildSessionMcpServer(options: {
     server.registerTool(spec.name, {
       description: options.compact ? (spec.compactDescription ?? spec.description) : spec.description,
       inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
-      annotations: designToolAnnotations(spec.readOnly, canvasTools.has(spec.name)),
+      annotations: designToolAnnotations(spec.readOnly, canvasTools.has(spec.name), spec.openWorld),
     }, async (args: Record<string, unknown>, context?: { signal?: AbortSignal; _meta?: Record<string, unknown>; requestId?: string | number }) => {
       const sessionId = await designCaller(spec.name, args, context, options);
       if (!sessionId) {
@@ -229,7 +229,7 @@ export async function createSessionSdkMcpServer(
           // The SDK types handlers per literal schema; these share one shape type.
           (async (args: Record<string, unknown>, extra: { signal?: AbortSignal } | undefined) =>
             designMcpContent(await runDesignTool(spec.name, options.callerSessionId!, args, { signal: extra?.signal }))) as never,
-          { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name)), alwaysLoad: true }))
+          { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name), spec.openWorld), alwaysLoad: true }))
         : []),
     ],
   });

@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync, readdirSync, statSync, writeFileSync } from "fs";
 import { dirname, join, relative } from "path";
+import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { getDesignRepository } from "./service";
 import { designProjectRoot } from "./styles";
 import { readBoardTokens } from "../../shared/design-tokens";
@@ -8,6 +9,273 @@ import { renderSystemFor } from "./service";
 import { designFrameHtml } from "./html";
 import { isDesignComponent, designLogicOf } from "../../shared/design-component";
 import { designSystemTokens } from "../../shared/design-system-pack";
+
+export type DesignHandoffFormat = "reference" | "clean-html" | "react";
+
+type P5Node = DefaultTreeAdapterMap["node"];
+type P5Element = DefaultTreeAdapterMap["element"];
+const isP5Element = (n: P5Node): n is P5Element => "tagName" in n;
+
+const STRIP_ATTRS = new Set([
+  "data-aegis-node-id",
+  "data-aegis-layer-name",
+  "data-aegis-locked",
+  "data-aegis-draft",
+  "data-aegis-frame",
+  "data-aegis-tweaks",
+]);
+
+const BOOLEAN_ATTRS = new Set([
+  "disabled", "checked", "required", "readonly", "hidden", "multiple", "selected",
+  "open", "controls", "loop", "muted", "playsinline", "novalidate", "autofocus",
+]);
+
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+
+const JSX_ATTR_MAP: Record<string, string> = {
+  class: "className",
+  for: "htmlFor",
+  tabindex: "tabIndex",
+  readonly: "readOnly",
+  maxlength: "maxLength",
+  minlength: "minLength",
+  colspan: "colSpan",
+  rowspan: "rowSpan",
+  autocomplete: "autoComplete",
+  autofocus: "autoFocus",
+  autoplay: "autoPlay",
+  contenteditable: "contentEditable",
+  crossorigin: "crossOrigin",
+  novalidate: "noValidate",
+  spellcheck: "spellCheck",
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  "stroke-width": "strokeWidth",
+  "stroke-linecap": "strokeLinecap",
+  "stroke-linejoin": "strokeLinejoin",
+  "stroke-dasharray": "strokeDasharray",
+  "stroke-dashoffset": "strokeDashoffset",
+  "stroke-opacity": "strokeOpacity",
+  "fill-rule": "fillRule",
+  "fill-opacity": "fillOpacity",
+  "clip-rule": "clipRule",
+  "clip-path": "clipPath",
+  "stop-color": "stopColor",
+  "stop-opacity": "stopOpacity",
+  "font-size": "fontSize",
+  "font-weight": "fontWeight",
+  "font-family": "fontFamily",
+  "text-anchor": "textAnchor",
+  "dominant-baseline": "dominantBaseline",
+  "xmlns:xlink": "xmlnsXlink",
+  "xlink:href": "xlinkHref",
+};
+
+const pascalOf = (text: string, fallback: string) => {
+  const cleaned = text
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join("");
+  const safe = cleaned.replace(/^[^A-Za-z_]+/, "");
+  return safe.slice(0, 48) || fallback;
+};
+
+function rewriteAssets(text: string, assetMap: ReadonlyMap<string, string>): string {
+  if (!assetMap.size) return text;
+  return text.replace(/aegis-asset:(img_[0-9a-f]{16})/g, (m, id: string) => assetMap.get(id) ?? m);
+}
+
+/**
+ * Strip Aegis canvas-internal attributes (`data-aegis-node-id`, `data-aegis-layer-name`,
+ * `data-aegis-locked`, etc.), unwrap starter device chrome when present, and rewrite
+ * `aegis-asset:<id>` references to relative image paths.
+ */
+export function cleanBoardHtml(html: string, assetMap: ReadonlyMap<string, string> = new Map()): string {
+  const rewritten = rewriteAssets(html, assetMap);
+  const doc = parse(rewritten);
+  const findEl = (parent: DefaultTreeAdapterMap["parentNode"], pred: (e: P5Element) => boolean): P5Element | undefined => {
+    for (const c of parent.childNodes) {
+      if (!isP5Element(c)) continue;
+      if (pred(c)) return c;
+      const hit = findEl(c, pred);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const body = findEl(doc, (e) => e.tagName === "body");
+  if (body) {
+    // Unwrap device starter chrome so exported code has the app content, not the bezel,
+    // while preserving the content wrapper's class/style and any nested <style> blocks.
+    const starterContent = findEl(body, (e) => e.attrs.some((a) => a.name === "data-aegis-starter" && a.value === "content"));
+    if (starterContent) {
+      const styleNodes: P5Element[] = [];
+      const collectBodyStyles = (parent: DefaultTreeAdapterMap["parentNode"]) => {
+        for (const c of parent.childNodes) {
+          if (!isP5Element(c)) continue;
+          if (c === starterContent) continue;
+          if (c.tagName === "style") styleNodes.push(c);
+          else collectBodyStyles(c);
+        }
+      };
+      collectBodyStyles(body);
+      starterContent.attrs = starterContent.attrs.filter((a) => a.name !== "data-aegis-starter");
+      const hasWrapperAttrs = starterContent.attrs.some((a) => !STRIP_ATTRS.has(a.name) && !a.name.toLowerCase().startsWith("on"));
+      body.childNodes = hasWrapperAttrs ? [...styleNodes, starterContent] : [...styleNodes, ...starterContent.childNodes];
+      for (const c of body.childNodes) (c as { parentNode: unknown }).parentNode = body;
+    }
+  }
+  const cleanTree = (parent: DefaultTreeAdapterMap["parentNode"]) => {
+    parent.childNodes = parent.childNodes.filter((n) => {
+      if (!isP5Element(n)) return true;
+      if (n.tagName === "script") return false;
+      if (n.attrs.some((a) => a.name === "data-aegis-starter" && a.value === "chrome")) return false;
+      n.attrs = n.attrs.filter((a) => !STRIP_ATTRS.has(a.name) && !a.name.toLowerCase().startsWith("on"));
+      cleanTree(n);
+      return true;
+    });
+  };
+  cleanTree(doc);
+  return serialize(doc);
+}
+
+/** Split CSS inline style declarations on `;` only outside parentheses and quotes (preserves `url(data:...;base64,...)`). */
+function splitStyleDeclarations(styleStr: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < styleStr.length; i++) {
+    const ch = styleStr[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote && styleStr[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "(") {
+      depth++;
+      current += ch;
+    } else if (ch === ")") {
+      if (depth > 0) depth--;
+      current += ch;
+    } else if (ch === ";" && depth === 0) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function cssStyleToJsxObject(styleStr: string): string {
+  const entries: string[] = [];
+  for (const part of splitStyleDeclarations(styleStr)) {
+    const colon = part.indexOf(":");
+    if (colon < 0) continue;
+    const rawKey = part.slice(0, colon).trim();
+    const rawVal = part.slice(colon + 1).trim();
+    if (!rawKey || !rawVal) continue;
+    const key = rawKey.startsWith("--")
+      ? JSON.stringify(rawKey)
+      : rawKey.toLowerCase().replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+    entries.push(`${key}: ${JSON.stringify(rawVal)}`);
+  }
+  return entries.length ? `{{ ${entries.join(", ")} }}` : "{{}}";
+}
+
+function escapeJsxText(text: string): string {
+  return text.replace(/[{}<>]/g, (ch) => `{"${ch}"}`);
+}
+
+/**
+ * Convert a board's HTML into a clean, self-contained TypeScript React component
+ * (`.tsx`) plus extracted stylesheet CSS.
+ */
+export function boardToReactComponent(
+  boardName: string,
+  html: string,
+  assetMap: ReadonlyMap<string, string> = new Map(),
+  componentNameOverride?: string,
+): { componentName: string; tsx: string; css: string } {
+  const componentName = componentNameOverride || pascalOf(boardName, "DesignBoard");
+  const cleaned = cleanBoardHtml(html, assetMap);
+  const doc = parse(cleaned);
+  const styles: string[] = [];
+  const collectStyles = (parent: DefaultTreeAdapterMap["parentNode"]) => {
+    parent.childNodes = parent.childNodes.filter((n) => {
+      if (!isP5Element(n)) return true;
+      if (n.tagName === "style") {
+        const css = n.childNodes.map((c) => ("value" in c && c.nodeName === "#text" ? c.value : "")).join("");
+        if (css.trim()) styles.push(css.trim());
+        return false;
+      }
+      collectStyles(n);
+      return true;
+    });
+  };
+  collectStyles(doc);
+
+  const findEl = (parent: DefaultTreeAdapterMap["parentNode"], tag: string): P5Element | undefined => {
+    for (const c of parent.childNodes) {
+      if (!isP5Element(c)) continue;
+      if (c.tagName === tag) return c;
+      const hit = findEl(c, tag);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const body = findEl(doc, "body");
+  const renderNode = (node: P5Node, depth: number): string => {
+    const indent = "  ".repeat(depth);
+    if (node.nodeName === "#text" && "value" in node) {
+      if (!node.value.trim()) return "";
+      return `${indent}${escapeJsxText(node.value.replace(/\s+/g, " ").trim())}`;
+    }
+    if (!isP5Element(node)) return "";
+    if (node.tagName === "script" || node.tagName === "style") return "";
+    const tag = node.tagName;
+    const attrs = node.attrs
+      .map((a) => {
+        const lower = a.name.toLowerCase();
+        if (lower.startsWith("on")) return "";
+        if (lower === "style") return `style=${cssStyleToJsxObject(a.value)}`;
+        const jsxName = JSX_ATTR_MAP[lower] ?? a.name;
+        if (!/^[A-Za-z_][\w:-]*$/.test(jsxName)) return "";
+        if (BOOLEAN_ATTRS.has(lower) && (a.value === "" || a.value.toLowerCase() === lower || a.value.toLowerCase() === "true")) {
+          return jsxName;
+        }
+        return `${jsxName}=${JSON.stringify(a.value)}`;
+      })
+      .filter(Boolean);
+    const open = attrs.length ? `<${tag} ${attrs.join(" ")}` : `<${tag}`;
+    if (VOID_TAGS.has(tag)) return `${indent}${open} />`;
+    const children = node.childNodes.map((c) => renderNode(c, depth + 1)).filter(Boolean);
+    if (!children.length) return `${indent}${open} />`;
+    return `${indent}${open}>\n${children.join("\n")}\n${indent}</${tag}>`;
+  };
+
+  const rootNodes = (body?.childNodes ?? []).map((c) => renderNode(c, 3)).filter(Boolean);
+  const jsxBody =
+    rootNodes.length === 0
+      ? "      <div />"
+      : rootNodes.length === 1
+        ? rootNodes[0]
+        : `      <>\n${rootNodes.join("\n")}\n      </>`;
+  const css = styles.join("\n\n");
+  const cssImport = css ? `import "./${componentName}.css";\n\n` : "";
+  const tsx = `import React from "react";\n${cssImport}export function ${componentName}() {\n  return (\n${jsxBody}\n  );\n}\n\nexport default ${componentName};\n`;
+  return { componentName, tsx, css };
+}
 
 /**
  * Hands boards to the project for implementing: each chosen board's HTML and
@@ -29,7 +297,13 @@ export const slugOf = (text: string, fallback: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 60) || fallback;
 
-export function handOffDesign(input: { sessionId: string; documentId: string; boardIds?: string[] }): DesignHandoff {
+export function handOffDesign(input: {
+  sessionId: string;
+  documentId: string;
+  boardIds?: string[];
+  format?: DesignHandoffFormat;
+}): DesignHandoff {
+  const format: DesignHandoffFormat = input.format === "clean-html" || input.format === "react" ? input.format : "reference";
   const root = designProjectRoot(input.sessionId);
   if (!root) throw new Error("This conversation has no project folder to hand the design to.");
   const doc = getDesignRepository().read(input.sessionId, input.documentId);
@@ -83,11 +357,44 @@ export function handOffDesign(input: { sessionId: string; documentId: string; bo
   const pack = renderSystemFor(doc);
   const extra: string[] = [];
   const used = new Set<string>();
+  const images = getDesignRepository().assetList(input.sessionId, doc.id).filter((a) => chosen.some((b) => b.html.includes(`aegis-asset:${a.id}`)));
+  const assetMap = new Map<string, string>();
+  if (images.length) {
+    mkdirSync(join(dir, "images"), { recursive: true });
+    const data = getDesignRepository().assetData(input.sessionId, doc.id, images.map((a) => a.id));
+    for (const a of images) {
+      const ext = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg" }[a.mime] ?? "bin";
+      writeFileSync(join(dir, "images", `${a.id}.${ext}`), Buffer.from(data[a.id].split(",")[1], "base64"));
+      extra.push(join("images", `${a.id}.${ext}`));
+      assetMap.set(a.id, `./images/${a.id}.${ext}`);
+    }
+  }
   const boards = chosen.map((b, i) => {
+    if (format === "react") {
+      const baseName = pascalOf(b.name, `DesignBoard${i + 1}`);
+      let componentName = baseName;
+      let file = `${componentName}.tsx`;
+      let suffix = 2;
+      while (used.has(file)) {
+        componentName = `${baseName}${suffix++}`;
+        file = `${componentName}.tsx`;
+      }
+      used.add(file);
+      const { tsx, css } = boardToReactComponent(b.name, b.html, assetMap, componentName);
+      writeFileSync(join(dir, file), tsx, "utf8");
+      if (css) {
+        const cssFile = `${componentName}.css`;
+        writeFileSync(join(dir, cssFile), css, "utf8");
+        extra.push(cssFile);
+      }
+      return { name: b.name, file, width: b.width, height: b.height };
+    }
     let file = `${slugOf(b.name, `board-${i + 1}`)}.html`;
     while (used.has(file)) file = file.replace(/(-\d+)?\.html$/, `-${used.size + 1}.html`);
     used.add(file);
-    if (pack || isDesignComponent(b.html)) {
+    if (format === "clean-html") {
+      writeFileSync(join(dir, file), cleanBoardHtml(b.html, assetMap), "utf8");
+    } else if (pack || isDesignComponent(b.html)) {
       // A page that renders as on the canvas (its system, components and logic), plus its source.
       writeFileSync(join(dir, file), designFrameHtml(b.html, randomUUID(), false, { mode: "play", system: pack }), "utf8");
       mkdirSync(join(dir, "source"), { recursive: true });
@@ -100,16 +407,12 @@ export function handOffDesign(input: { sessionId: string; documentId: string; bo
     writeFileSync(join(dir, "design-system.css"), pack.css, "utf8");
     extra.push("design-system.css");
   }
-  // The design's images as files, for the implementing agent to copy into the project.
-  const images = getDesignRepository().assetList(input.sessionId, doc.id).filter((a) => chosen.some((b) => b.html.includes(`aegis-asset:${a.id}`)));
-  if (images.length) {
-    mkdirSync(join(dir, "images"), { recursive: true });
-    const data = getDesignRepository().assetData(input.sessionId, doc.id, images.map((a) => a.id));
-    for (const a of images) {
-      const ext = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg" }[a.mime] ?? "bin";
-      writeFileSync(join(dir, "images", `${a.id}.${ext}`), Buffer.from(data[a.id].split(",")[1], "base64"));
-      extra.push(join("images", `${a.id}.${ext}`));
-    }
+  const tokens = new Map<string, string>();
+  for (const b of chosen) for (const t of readBoardTokens(b.html)) tokens.set(t.name, t.value);
+  if ((format === "clean-html" || format === "react") && tokens.size) {
+    const tokensCss = `:root {\n${[...tokens.entries()].map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}\n`;
+    writeFileSync(join(dir, "tokens.css"), tokensCss, "utf8");
+    extra.push("tokens.css");
   }
   const usedComponents = pack
     ? Object.keys(pack.components).filter((name) => {
@@ -118,17 +421,19 @@ export function handOffDesign(input: { sessionId: string; documentId: string; bo
       })
     : [];
   const interactive = chosen.filter((b) => designLogicOf(b.html));
-  const tokens = new Map<string, string>();
-  for (const b of chosen) for (const t of readBoardTokens(b.html)) tokens.set(t.name, t.value);
   const readme = [
     `# ${doc.title}: design handoff`,
     "",
     `From Aegis design ${doc.id}, version ${doc.revision}. Read the latest with design_read if it has changed.`,
     "",
     "## Boards",
-    extra.length
-      ? "Each opens in a browser as it looks on the canvas; source/ has its design source (template markup, and any logic and props)."
-      : "Each is a static HTML page; open it in a browser to see it.",
+    format === "react"
+      ? "Clean TypeScript React components (.tsx) with extracted stylesheets (.css) and shared tokens.css."
+      : format === "clean-html"
+        ? "Clean HTML pages with canvas-internal attributes stripped, asset paths rewritten to images/, and shared tokens.css."
+        : extra.some((f) => f.startsWith("source/") || f.startsWith("source\\"))
+          ? "Each opens in a browser as it looks on the canvas; source/ has its design source (template markup, and any logic and props)."
+          : "Each is a static HTML page; open it in a browser to see it.",
     ...boards.map((b) => `- ${b.name} (${b.width} × ${b.height}): ${b.file}`),
     "",
     ...(tokens.size ? ["## Tokens", ...[...tokens].map(([name, value]) => `- ${name}: ${value}`), ""] : []),

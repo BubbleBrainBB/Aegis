@@ -30,8 +30,10 @@ const out = join(root, "dist-electron/electron/design/icons.json");
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify({ source: `@tabler/icons ${version} (MIT)`, icons }));
 cpSync(join(root, "src/electron/design/fonts"), join(root, "dist-electron/electron/design/fonts"), { recursive: true });
+cpSync(join(root, "src/electron/design/backgrounds"), join(root, "dist-electron/electron/design/backgrounds"), { recursive: true });
 // Design projects: the pinned libraries their pages load, the prompt and
 // skills, and the starter components agents copy in.
 for (const dir of ["libs", "prompts", "starters"])
   cpSync(join(root, "src/electron/design/project", dir), join(root, "dist-electron/electron/design/project", dir), { recursive: true });
-console.log(`design assets: ${Object.keys(icons).length} icons (${(JSON.stringify(icons).length / 1024).toFixed(0)} KB), fonts`);
+const bgCount = JSON.parse(readFileSync(join(root, "src/electron/design/backgrounds/catalog.json"), "utf8")).length;
+console.log(`design assets: ${Object.keys(icons).length} icons (${(JSON.stringify(icons).length / 1024).toFixed(0)} KB), fonts, ${bgCount} backgrounds`);

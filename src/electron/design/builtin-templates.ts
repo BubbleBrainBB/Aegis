@@ -26,7 +26,8 @@ const landing = `<style>
 .cta{display:flex;gap:12px;margin-top:36px}
 .shot{aspect-ratio:4/3;border-radius:var(--radius);border:1px solid var(--line);background:linear-gradient(160deg, color-mix(in oklch, var(--accent) 14%, var(--surface)), var(--surface));box-shadow:var(--shadow);padding:28px;display:flex;flex-direction:column;gap:14px}
 .shot .ds-card{gap:14px}
-.logos{display:flex;justify-content:space-between;align-items:center;padding:28px 96px;border-block:1px solid var(--line);font:600 15px/1 var(--font-display);color:var(--muted)}
+.logos{display:flex;justify-content:space-between;align-items:center;padding:28px 96px;border-block:1px solid var(--line);font:500 14px/1 var(--font-display);color:var(--muted)}
+.logo-mark{display:inline-flex;align-items:center;gap:8px;letter-spacing:-.01em}
 .features{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;padding:96px}
 .feature{display:flex;flex-direction:column;gap:12px}
 .feature .mark{display:grid;place-items:center;width:44px;height:44px;border-radius:var(--radius-control);background:color-mix(in oklch, var(--accent) 14%, transparent);color:var(--accent)}
@@ -51,7 +52,7 @@ const landing = `<style>
       </aegis-use>
     </div>
   </section>
-  <div class="logos"><span>Acme</span><span>Globex</span><span>Initech</span><span>Umbrella</span><span>Hooli</span></div>
+  <div class="logos"><span class="logo-mark"><aegis-icon name="compass" size="18"></aegis-icon>Kestrel</span><span class="logo-mark"><aegis-icon name="stack-2" size="18"></aegis-icon>Fieldwork</span><span class="logo-mark"><aegis-icon name="anchor" size="18"></aegis-icon>Harbor Labs</span><span class="logo-mark"><aegis-icon name="leaf" size="18"></aegis-icon>Marrow</span><span class="logo-mark"><aegis-icon name="sun-high" size="18"></aegis-icon>Solstice</span></div>
   <section class="features">
     <div class="feature"><span class="mark"><aegis-icon name="layout-kanban" size="22"></aegis-icon></span><h3>One plan, every team</h3><p>Roadmaps, owners and dates in one place, synced with the tools your teams already use.</p></div>
     <div class="feature"><span class="mark"><aegis-icon name="bolt" size="22"></aegis-icon></span><h3>Changes in seconds</h3><p>Drag a project and every dependent date moves with it. No spreadsheet surgery.</p></div>
@@ -99,10 +100,10 @@ const dashboard = `<style>
         <div class="axis"><span>May 5</span><span>Jun 2</span><span>Jun 30</span><span>Jul 21</span></div>
       </aegis-use>
       <aegis-use component="Card" title="Recent customers">
-        <aegis-use component="ListItem" title="Acme Corp" subtitle="Enterprise" meta="$12,400"><aegis-use component="Avatar" name="Acme Corp" size="sm"></aegis-use></aegis-use>
-        <aegis-use component="ListItem" title="Globex" subtitle="Team" meta="$3,900"><aegis-use component="Avatar" name="Globex" size="sm"></aegis-use></aegis-use>
-        <aegis-use component="ListItem" title="Initech" subtitle="Team" meta="$2,150"><aegis-use component="Avatar" name="Initech" size="sm"></aegis-use></aegis-use>
-        <aegis-use component="ListItem" title="Hooli" subtitle="Starter" meta="$640"><aegis-use component="Avatar" name="Hooli" size="sm"></aegis-use></aegis-use>
+        <aegis-use component="ListItem" title="Kestrel Studio" subtitle="Enterprise" meta="$12,400"><aegis-use component="Avatar" name="Kestrel Studio" size="sm"></aegis-use></aegis-use>
+        <aegis-use component="ListItem" title="Harbor Labs" subtitle="Team" meta="$3,900"><aegis-use component="Avatar" name="Harbor Labs" size="sm"></aegis-use></aegis-use>
+        <aegis-use component="ListItem" title="Fieldwork Co." subtitle="Team" meta="$2,150"><aegis-use component="Avatar" name="Fieldwork Co" size="sm"></aegis-use></aegis-use>
+        <aegis-use component="ListItem" title="Marrow Health" subtitle="Starter" meta="$640"><aegis-use component="Avatar" name="Marrow Health" size="sm"></aegis-use></aegis-use>
       </aegis-use>
     </div>
   </main>
@@ -204,7 +205,7 @@ const deck = `<style>
   <section data-aegis-slide class="section" data-aegis-notes="Section divider: name the chapter, nothing else."><span class="kicker">02</span><h2 class="h2">The problem</h2></section>
   <section data-aegis-slide data-aegis-notes="Big number: say it, then stop talking."><span class="big">3.1×</span><p class="lead">Revenue growth year over year, with the same sales team.</p></section>
   <section data-aegis-slide data-aegis-notes="Comparison: two columns, ours highlighted."><h2 class="h2">Why teams switch</h2><div class="cols"><div class="col"><h3>Spreadsheets and decks</h3><ul><li>Twelve copies of the plan</li><li>Stale within a week</li><li>Nobody knows who changed what</li></ul></div><div class="col is-ours"><h3>Northwind</h3><ul><li>One plan, always current</li><li>Dates move with dependencies</li><li>Every change on the record</li></ul></div></div></section>
-  <section data-aegis-slide data-aegis-notes="Quote: a customer in their own words."><p class="quote">“We stopped arguing about which roadmap was real. There is only one now.”</p><div class="who"><aegis-use component="Avatar" name="Maya Chen" size="lg"></aegis-use><span>Maya Chen, VP Product at Acme</span></div></section>
+  <section data-aegis-slide data-aegis-notes="Quote: a customer in their own words."><p class="quote">“We stopped arguing about which roadmap was real. There is only one now.”</p><div class="who"><aegis-use component="Avatar" name="Maya Chen" size="lg"></aegis-use><span>Maya Chen, VP Product at Kestrel Studio</span></div></section>
   <section data-aegis-slide data-aegis-notes="Image and text: the product doing the thing."><div class="split"><div style="display:flex;flex-direction:column;gap:32px"><span class="kicker">Product</span><h2 class="h2">Drag a project, the plan follows</h2><p class="lead">Dependent dates, owners and capacity update as you move things.</p></div><div class="visual"><aegis-icon name="layout-kanban" size="160" stroke-width="1"></aegis-icon></div></div></section>
   <section data-aegis-slide data-aegis-notes="Timeline: where we are and what comes next."><h2 class="h2">Roadmap</h2><div class="steps"><div><b>Q1</b><span>Self-serve onboarding</span></div><div class="is-now"><b>Q2 · now</b><span>Usage-based billing</span></div><div><b>Q3</b><span>Portfolio views</span></div><div><b>Q4</b><span>Enterprise controls</span></div></div></section>
   <section data-aegis-slide class="section" data-aegis-notes="Closing: the ask and how to reach us."><h2 class="h2">Raising $12M to bring one plan to every team</h2><p class="lead">maya@northwind.co · northwind.co</p></section>
@@ -232,11 +233,11 @@ const components = `<style>
   </div></section>
   <section><h2>Selection</h2><div class="row"><aegis-use component="Toggle" label="On" checked="true"></aegis-use><aegis-use component="Toggle" label="Off" checked="false"></aegis-use><aegis-use component="Checkbox" label="Checked" checked="true"></aegis-use><aegis-use component="Checkbox" label="Unchecked"></aegis-use><aegis-use component="Segmented" options="Day, Week, Month" active="1"></aegis-use></div></section>
   <section><h2>Tags and people</h2><div class="row"><aegis-use component="Tag" label="Neutral"></aegis-use><aegis-use component="Tag" label="Accent" tone="accent"></aegis-use><aegis-use component="Tag" label="Paid" tone="success"></aegis-use><aegis-use component="Tag" label="Due soon" tone="warning"></aegis-use><aegis-use component="Tag" label="Overdue" tone="danger"></aegis-use><aegis-use component="Avatar" name="Maya Chen" size="sm"></aegis-use><aegis-use component="Avatar" name="Omar Ali"></aegis-use><aegis-use component="Avatar" name="Ada Lovelace" size="lg"></aegis-use></div></section>
-  <section><h2>Forms</h2><div class="grid"><aegis-use component="Field" label="Email" placeholder="you@company.com" hint="We never share it."></aegis-use><aegis-use component="Field" label="Workspace" value="acme" error="That workspace name is taken."></aegis-use><aegis-use component="Select" label="Plan" options="Starter, Team, Enterprise" value="Team"></aegis-use></div></section>
+  <section><h2>Forms</h2><div class="grid"><aegis-use component="Field" label="Email" placeholder="you@company.com" hint="We never share it."></aegis-use><aegis-use component="Field" label="Workspace" value="northwind" error="That workspace name is taken."></aegis-use><aegis-use component="Select" label="Plan" options="Starter, Team, Enterprise" value="Team"></aegis-use></div></section>
   <section><h2>Data and feedback</h2><div class="grid">
     <aegis-use component="Card"><aegis-use component="Stat" label="Revenue" value="$48,210" delta="+12.4%" trend="up"></aegis-use></aegis-use>
     <aegis-use component="Card"><aegis-use component="Progress" label="Storage" value="64"></aegis-use></aegis-use>
-    <aegis-use component="Card" title="Recent"><aegis-use component="ListItem" title="Acme Corp" subtitle="Enterprise" meta="$12,400" interactive="true"><aegis-use component="Avatar" name="Acme Corp" size="sm"></aegis-use></aegis-use></aegis-use>
+    <aegis-use component="Card" title="Recent"><aegis-use component="ListItem" title="Kestrel Studio" subtitle="Enterprise" meta="$12,400" interactive="true"><aegis-use component="Avatar" name="Kestrel Studio" size="sm"></aegis-use></aegis-use></aegis-use>
   </div><div class="grid" style="margin-top:24px"><aegis-use component="Alert" tone="info" title="Heads up">Sync runs every hour.</aegis-use><aegis-use component="Alert" tone="success" title="Saved">Your changes are live.</aegis-use><aegis-use component="Alert" tone="danger" title="Payment failed">Update the card on file.</aegis-use></div></section>
   <section><h2>Navigation</h2><aegis-use component="Navbar" brand="Northwind" links="Product, Pricing, Docs"><aegis-use component="Button" label="Sign in" size="sm"></aegis-use></aegis-use><div style="margin-top:24px"><aegis-use component="Tabs" tabs="Overview, Activity, Settings"><p style="margin:0;color:var(--muted)">Panel content</p></aegis-use></div></section>
 </div>`;

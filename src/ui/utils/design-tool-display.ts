@@ -1,6 +1,6 @@
 import {
   DESIGN_COMMENTS_TOOL, DESIGN_CREATE_TOOL, DESIGN_GUIDE_TOOL, DESIGN_PREVIEW_TOOL, DESIGN_READ_TOOL,
-  DESIGN_REPLY_TOOL, DESIGN_RESOURCES_TOOL, DESIGN_STARTER_TOOL, DESIGN_SYSTEM_CHECK_TOOL, DESIGN_ADD_IMAGE_TOOL, DESIGN_ICONS_TOOL, DESIGN_UPDATE_TOOL, DESIGN_VERIFY_TOOL,
+  DESIGN_REPLY_TOOL, DESIGN_RESOURCES_TOOL, DESIGN_STARTER_TOOL, DESIGN_SYSTEM_CHECK_TOOL, DESIGN_ADD_IMAGE_TOOL, DESIGN_ICONS_TOOL, DESIGN_LOGOS_TOOL, DESIGN_BACKGROUNDS_TOOL, DESIGN_PHOTOS_TOOL, DESIGN_UPDATE_TOOL, DESIGN_VERIFY_TOOL,
   DESIGN_PROJECT_CREATE_TOOL, DESIGN_SHOW_TOOL, DESIGN_READY_TOOL, DESIGN_SKILL_TOOL, DESIGN_STARTER_COPY_TOOL, DESIGN_VERSIONS_TOOL, DESIGN_VERSION_TOOL, designToolNameOf,
 } from '../../shared/design-tools';
 import type { ToolStatus } from '../types';
@@ -66,6 +66,18 @@ export function designToolDisplay(name: string, input: unknown, status: ToolStat
       return { verb: pending ? 'Adding' : 'Added', target: text(args.name) || 'an image' };
     case DESIGN_ICONS_TOOL:
       return { verb: pending ? 'Searching' : 'Searched', target: text(args.query) ? `icons for ${text(args.query)}` : 'icons' };
+    case DESIGN_LOGOS_TOOL:
+      return { verb: pending ? 'Finding' : 'Found', target: text(args.pick) || (text(args.query) ? `logo for ${text(args.query)}` : 'a brand logo') };
+    case DESIGN_BACKGROUNDS_TOOL:
+      return {
+        verb: text(args.selectId) ? (pending ? 'Adding' : 'Added') : pending ? 'Browsing' : 'Browsed',
+        target: text(args.selectId) ? `background ${text(args.selectId)}` : text(args.query) ? `backgrounds for ${text(args.query)}` : 'atmospheric backgrounds',
+      };
+    case DESIGN_PHOTOS_TOOL:
+      return {
+        verb: text(args.selectId) ? (pending ? 'Adding' : 'Added') : pending ? 'Searching' : 'Searched',
+        target: text(args.selectId) ? `photo ${text(args.selectId)}` : text(args.query) ? `photos for ${text(args.query)}` : 'photography',
+      };
     case DESIGN_PROJECT_CREATE_TOOL:
       return { verb: pending ? 'Creating design' : 'Created design', target: text(args.title) || 'a design' };
     case DESIGN_SHOW_TOOL:
