@@ -46,6 +46,10 @@ assert.doesNotMatch(multilineDescribed, /secret/);
 const rewritten = new Error('second');
 rewritten.stack = 'Error: first\n  at leaked-line\n    at frame (x.js:1:1)';
 assert.equal(describeError(rewritten), 'Error: second');
+// Nor does one whose message was cut to a prefix after the stack was made.
+const shortened = new Error('prefix');
+shortened.stack = 'Error: prefix-rest\n  at leaked-line\n    at frame (x.js:1:1)';
+assert.equal(describeError(shortened), 'Error: prefix');
 
 // Token-like runs in a message are masked; ordinary words and paths are not.
 const token = '9f3a7c1e5b2d8f4a6c0e3b9d7f1a5c2e';

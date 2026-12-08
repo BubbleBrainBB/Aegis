@@ -9,8 +9,8 @@ const mask = (text: string) => text.replace(SECRET_RUN, (run) => (/\d/.test(run)
 /**
  * The "at ..." lines of the stack, read only after the message: the stack
  * starts with the message, which can span lines that look like frames (a JSON
- * parse error quotes the text it read). A stack that does not start with the
- * message gives no frames.
+ * parse error quotes the text it read). A stack whose first line is not the
+ * whole message gives no frames.
  */
 function stackFrames(error: Error): string[] {
   const stack = error.stack ?? "";
@@ -20,8 +20,11 @@ function stackFrames(error: Error): string[] {
     rest = newline < 0 ? "" : stack.slice(newline + 1);
   } else {
     const at = stack.indexOf(error.message);
-    if (at < 0 || stack.slice(0, at).includes("\n")) return [];
-    rest = stack.slice(at + error.message.length);
+    const end = at + error.message.length;
+    // The whole message, ending the header: a message shortened after the
+    // stack was made would otherwise leave the rest of the old one in `rest`.
+    if (at < 0 || stack.slice(0, at).includes("\n") || (end < stack.length && stack[end] !== "\n")) return [];
+    rest = stack.slice(end);
   }
   return rest.split("\n").filter((line) => /^\s+at /.test(line));
 }
