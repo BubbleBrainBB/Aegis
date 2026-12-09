@@ -45,7 +45,7 @@
     "verify:pages": "npx tsx scripts/tests/pages.test.ts && npx tsx scripts/tests/page-review.test.ts",
     "verify:automations": "npm run transpile:electron && node scripts/tests/automations.test.cjs",
     "verify:bots-ui": "node scripts/tests/bots-ui-electron.test.mjs && node scripts/tests/automations-ui-electron.test.mjs",
-    "verify:main-bot": "npx tsx scripts/tests/main-bot.test.ts && npx tsx scripts/tests/main-bot-waits.test.ts && npx tsx scripts/tests/conversation-days.test.ts && npm run transpile:electron && node scripts/tests/main-bot-turn-tools.test.mjs && node scripts/tests/main-bot-multi-agent.test.mjs",
+    "verify:main-bot": "npx tsx scripts/tests/main-bot.test.ts && npx tsx scripts/tests/main-bot-waits.test.ts && npx tsx scripts/tests/conversation-days.test.ts && npx tsx scripts/tests/main-bot-task-link.test.tsx && npm run transpile:electron && node scripts/tests/main-bot-turn-tools.test.mjs && node scripts/tests/main-bot-multi-agent.test.mjs",
     "verify:main-bot-ui": "node scripts/tests/main-bot-ui-electron.test.mjs && node scripts/tests/main-bot-agent-electron.test.mjs",
     "verify:task-cards": "node scripts/tests/task-cards-placement-electron.test.mjs",
     "verify:claude-model-alias": "npx tsx scripts/tests/claude-model-alias.test.ts",
