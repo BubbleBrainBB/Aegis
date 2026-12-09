@@ -208,7 +208,9 @@ try {
   });
   assert.match(oneShot.text, /echo: Short check/);
 
-  // Ask Aegis (main bot): Antigravity is available and start_task dispatches to it.
+  // Ask Aegis (main bot): every task goes to a bot. Naming Antigravity starts
+  // nothing by itself; a bot that runs on Antigravity takes the task, which
+  // then runs on agy as a task of that bot.
   {
     const agentSettings = require(path.join(root, 'dist-electron/electron/feishu/agent-settings.js'));
     assert.ok(agentSettings.PROVIDERS.includes('antigravity'), 'antigravity is in shared agent settings');
@@ -225,18 +227,63 @@ try {
 
     const tools = require(path.join(root, 'dist-electron/electron/libs/main-bot/tools.js')).createMainBotTools();
     const startTask = tools.find((tool) => tool.name === 'start_task');
-    const answer = await startTask.execute({
-      title: 'Fix the tests',
-      goal: 'Green tests',
-      prompt: 'Run the tests and fix what fails.',
-      project: 'project',
-      agent: 'Antigravity',
-    });
-    assert.notEqual(answer.isError, true, `Ask Aegis start_task with Antigravity succeeds: ${answer.content}`);
-    await until(() => prompts().some((p) => p.includes('Run the tests and fix what fails.')), 'Ask Aegis task reached agy');
+    const work = { title: 'Fix the tests', goal: 'Green tests', prompt: 'Run the tests and fix what fails.', project: 'project' };
+
+    // No bot yet: the task is not started on an agent Aegis picked, Antigravity or another.
+    const promptedBefore = prompts().length;
+    const sessionsBefore = store.listSessions().length;
+    const refused = await startTask.execute({ ...work, agent: 'Antigravity' });
+    assert.equal(refused.isError, true, 'start_task without a bot is refused');
+    assert.match(String(refused.content), /Every task goes to a bot/);
+    assert.equal(store.listSessions().length, sessionsBefore, 'and no task was made');
+    assert.equal(prompts().length, promptedBefore, 'nor agy prompted');
+
+    // The person makes a bot on Antigravity (Bots → New bot): it greets them in a conversation of its own.
+    const made = await invoke('bot-create', { name: 'Tester', role: 'Tester', instructions: 'Runs the tests and fixes what fails.', provider: 'antigravity' });
+    assert.equal(made.ok, true, `a bot can run on Antigravity: ${made.error}`);
+    assert.equal(store.getSession(made.bot.sessionId)?.provider, 'antigravity', "the bot's own conversation is on Antigravity");
+    await idle(made.bot.sessionId);
+    assert.deepEqual(errors(), []);
+    assert.equal(prompts().length, promptedBefore + 1, 'its greeting is the one message agy got');
+
+    // Aegis starts work only in a turn the person wrote: with the bot there, but nobody asking, nothing starts.
+    const promptedByBot = prompts().length;
+    const unasked = await startTask.execute({ ...work, bot: 'Tester' });
+    assert.equal(unasked.isError, true, 'start_task outside a turn the person wrote is refused');
+    assert.match(String(unasked.content), /Only the person starts work/);
+    assert.equal(antigravityTasks().some((row) => row.title === 'Fix the tests'), false);
+    assert.equal(prompts().length, promptedByBot, 'agy was not prompted');
+
+    // The person asks Aegis, in Aegis's own conversation.
+    const aegis = await invoke('main-bot-open');
+    store.addMessage(aegis.id, { type: 'user_prompt', prompt: 'Have Tester fix the tests.' });
+    const answer = await startTask.execute({ ...work, bot: 'Tester' });
+    assert.notEqual(answer.isError, true, `Ask Aegis start_task to a bot on Antigravity succeeds: ${answer.content}`);
+    await until(() => prompts().some((p) => p.includes('Run the tests and fix what fails.')), "the bot's task reached agy");
     const botTask = antigravityTasks().find((row) => row.title === 'Fix the tests');
-    assert.ok(botTask, 'Ask Aegis created an Antigravity task');
+    assert.ok(botTask, 'Ask Aegis created the task on Antigravity, the agent of the bot');
+    assert.notEqual(botTask.id, made.bot.sessionId, "as a task of its own, not in the bot's conversation");
     await idle(botTask.id);
+    const given = (await invoke('bots-tasks')).find((entry) => entry.sessionId === botTask.id);
+    assert.equal(given?.botId, made.bot.id, 'and it is that bot\'s task');
+    // What the task answered is reported to Aegis's own conversation, on Aegis's
+    // agent (Bubble here): the report is not another prompt to agy. Bubble is not
+    // set up in this harness, so that turn may end with Bubble's own error.
+    await until(
+      () => store.getSessionHistory(aegis.id).some((message) => message.type === 'user_prompt' && message.workflowPrompt && message.prompt.includes('Fix the tests')),
+      "the bot's report reached Aegis's conversation",
+    );
+    await until(() => ['completed', 'error'].includes(store.getSession(aegis.id)?.status), "Aegis's turn on the report ended");
+    assert.equal(store.getSession(aegis.id)?.provider, 'bubble');
+    assert.deepEqual(
+      events.filter((event) => event.type === 'runner.error' && event.payload.sessionId !== aegis.id),
+      [],
+      'nothing went wrong in a conversation on Antigravity',
+    );
+    assert.equal(prompts().length, promptedBefore + 2, "agy was prompted twice: the bot's greeting and its task");
+    // Still only the unmodified `agy acp`, for the bot's conversation and its task alike.
+    for (const call of calls().filter((entry) => entry.spawn)) assert.deepEqual(call.spawn.args, ['acp']);
+    assert.equal(calls().some((call) => call.badArgs), false, 'agy is only ever started as `agy acp`');
   }
 
   // Run Workflow: Antigravity is declared for implementer/reviewer/advisor roles.
