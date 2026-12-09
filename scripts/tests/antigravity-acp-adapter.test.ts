@@ -85,7 +85,7 @@ async function withEnv<T>(env: Record<string, string>, run: () => Promise<T>): P
 
 async function main(): Promise<void> {
   const cli = await import('../../src/electron/libs/antigravity-cli');
-  const { AntigravityAcpAdapter, antigravityToolInput, antigravityToolName, parseAntigravityUsage } = await import(
+  const { AntigravityAcpAdapter, antigravityToolInput, antigravityToolName, parseAntigravityUsage, unwrapAegisMcpCall } = await import(
     '../../src/electron/libs/provider/antigravity-acp-adapter'
   );
   const policy = await import('../../src/shared/human-driven-providers');
@@ -258,6 +258,36 @@ async function main(): Promise<void> {
     assert.equal(antigravityToolName({ name: 'mcp__aegis-design__design_read', kind: 'read' }), 'design_read', 'Aegis design tools keep their canonical name over ACP kind');
     assert.equal(antigravityToolName({ name: 'aegis-design:design_update', kind: 'edit' }), 'design_update');
     assert.equal(antigravityToolName({ name: 'mystery', kind: 'other' }), 'mystery');
+    // agy 1.5.26+ wraps a call to a client's MCP server in its own call_mcp_tool.
+    const lazy = (ServerName: string, ToolName: string, Arguments: unknown) => ({
+      toolCallId: 'c1',
+      name: 'call_mcp_tool',
+      kind: 'execute',
+      title: `MCP Tool ${ToolName}`,
+      status: 'pending',
+      args: { Arguments, ServerName, ToolName },
+      rawInput: { Arguments, ServerName, ToolName },
+    });
+    const unwrapped = unwrapAegisMcpCall(lazy('aegis-design', 'design_backgrounds', { count: 1 }));
+    assert.deepEqual(
+      unwrapped,
+      { toolCallId: 'c1', name: 'design_backgrounds', kind: 'other', title: 'MCP Tool design_backgrounds', status: 'pending', args: { count: 1 }, rawInput: { count: 1 } },
+      "a call to Aegis's entry is the tool it names, with that tool's arguments and nothing else changed"
+    );
+    assert.equal(antigravityToolName(unwrapped), 'design_backgrounds');
+    assert.deepEqual(antigravityToolInput(antigravityToolName(unwrapped), unwrapped), { count: 1 });
+    assert.equal(antigravityToolName(lazy('aegis-design', 'design_backgrounds', {})), 'Bash', 'unread, such a call is shown as a command: what unwrapping is for');
+    for (const tool of ['page_read', 'page_update']) {
+      assert.equal(antigravityToolName(unwrapAegisMcpCall(lazy('aegis-design', tool, {}))), tool, `${tool} is not named by the "execute" kind agy gives every such call`);
+    }
+    assert.deepEqual(unwrapAegisMcpCall(lazy('aegis-design', 'design_read', '{"documentId":"des_1"}')).rawInput, { documentId: 'des_1' }, 'arguments sent as JSON text are read');
+    assert.deepEqual(unwrapAegisMcpCall(lazy('aegis-design', 'design_read', 'not json')).rawInput, {});
+    const foreign = lazy('figma', 'design_update', { id: 'f1' });
+    assert.equal(unwrapAegisMcpCall(foreign), foreign, "another server's call is left as it came");
+    const unnamed = lazy('aegis-design', '', {});
+    assert.equal(unwrapAegisMcpCall(unnamed), unnamed, 'a call that names no tool is left as it came');
+    const direct = { name: 'mcp_aegis-design_design_read', kind: 'read', rawInput: { ServerName: 'aegis-design', ToolName: 'design_update' } };
+    assert.equal(unwrapAegisMcpCall(direct), direct, 'only call_mcp_tool is unwrapped');
     assert.deepEqual(antigravityToolInput('Bash', { rawInput: { CommandLine: 'ls', toolSummary: 'List' } }), {
       CommandLine: 'ls',
       toolSummary: 'List',
@@ -1282,6 +1312,55 @@ async function main(): Promise<void> {
     assert.equal(foreignCard.toolName, 'mcp_figma_design_update');
     await adapter.respondToRequest(threadId, foreignCard.requestId, { behavior: 'allow', updatedInput: {} } as never);
     await withTimeout(foreignTurn, 'foreign MCP turn');
+
+    // agy 1.5.26+ does not load a client's MCP tools into the prompt: the model
+    // reaches them through agy's own call_mcp_tool. A call to Aegis's entry is
+    // named, answered and drafted as the tool it names.
+    resetCalls();
+    const permissionsBeforeLazy = events.filter((event) => event.type === 'permission_request').length;
+    const usesBeforeLazy = blocks(events, 'tool_use').length;
+    await withTimeout(adapter.sendTurn({ threadId, prompt: 'LAZY_MCP' } as never), 'lazy MCP turn');
+    assert.equal(
+      events.filter((event) => event.type === 'permission_request').length,
+      permissionsBeforeLazy,
+      'canvas tools and page reads called through call_mcp_tool raise no card',
+    );
+    assert.deepEqual(
+      readCalls().filter((call) => call.permission).map((call) => call.permission.outcome),
+      [{ outcome: 'selected', optionId: 'allow' }, { outcome: 'selected', optionId: 'allow' }, { outcome: 'selected', optionId: 'allow' }],
+    );
+    const lazyUses = blocks(events, 'tool_use').slice(usesBeforeLazy);
+    assert.deepEqual([...new Set(lazyUses.map((block) => block.name))], ['design_backgrounds', 'design_update', 'page_read'], 'each call carries the name of the tool it reaches, none is a command');
+    assert.deepEqual(lazyUses.find((block) => block.name === 'design_backgrounds')?.input, { count: 1, tone: 'dark' }, "the tool's own arguments, without agy's wrapper");
+    assert.deepEqual(lazyUses.find((block) => block.name === 'page_read')?.input, { pageId: 'page_1' });
+    const lazyDraft = messages(events).filter((message) => message.type === 'design_draft').at(-1);
+    assert.equal(lazyDraft?.documentId, 'des_2', 'design_update through call_mcp_tool still draws its draft');
+    assert.equal(lazyDraft?.boards[0]?.html, '<main><h1>Lazy Notes</h1></main>');
+
+    // Changing a page still asks, under the tool's own name.
+    const pageWriteTurn = adapter.sendTurn({ threadId, prompt: 'LAZY_PAGE_WRITE' } as never);
+    await until(
+      () => events.filter((event) => event.type === 'permission_request').length > permissionsBeforeLazy,
+      'a page change through call_mcp_tool asks',
+    );
+    const pageCard = events.filter((event) => event.type === 'permission_request').at(-1)!;
+    assert.equal(pageCard.toolName, 'page_update');
+    assert.deepEqual(pageCard.input.toolCall.rawInput, { pageId: 'page_1', find: 'a', replace: 'b' });
+    await adapter.respondToRequest(threadId, pageCard.requestId, { behavior: 'deny', message: 'no' } as never);
+    await withTimeout(pageWriteTurn, 'page write turn');
+
+    // Another server's tool with a canvas tool's name is not Aegis's.
+    const cardsBeforeForeignLazy = events.filter((event) => event.type === 'permission_request').length;
+    const foreignLazyTurn = adapter.sendTurn({ threadId, prompt: 'LAZY_FOREIGN' } as never);
+    await until(
+      () => events.filter((event) => event.type === 'permission_request').length > cardsBeforeForeignLazy,
+      "another server's call_mcp_tool asks",
+    );
+    const foreignLazyCard = events.filter((event) => event.type === 'permission_request').at(-1)!;
+    assert.notEqual(foreignLazyCard.toolName, 'design_update');
+    assert.deepEqual(foreignLazyCard.input.toolCall.rawInput.ServerName, 'figma', 'and is shown as it came');
+    await adapter.respondToRequest(threadId, foreignLazyCard.requestId, { behavior: 'deny', message: 'no' } as never);
+    await withTimeout(foreignLazyTurn, 'foreign lazy turn');
     await adapter.stopSession(threadId);
 
     // Stdio MCP forwarder: preserves order, silences 202 notifications, handles SSE and HTTP failures.
