@@ -227,6 +227,45 @@ function Harness() {
         view.dispatch({ selection: EditorSelection.cursor(before), scrollIntoView: true });
         view.focus();
       },
+      verifyLocalImageSourceSelection: async () => {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const view = findView();
+        if (!view) return null;
+        const needle = '![Local](./local-image.svg)';
+        const pos = view.state.doc.toString().indexOf(needle);
+        if (pos < 0) return null;
+        const imgLine = view.state.doc.lineAt(pos);
+        const editBtn = document.querySelector('img[alt=Local]')?.closest('.aegis-cm-image-widget')?.querySelector('.bubble-md-image-edit');
+        if (!editBtn) return { error: 'missing-edit-btn' };
+        editBtn.click();
+        await wait(80);
+        const revealedLine = Array.from(document.querySelectorAll('.cm-line')).find((n) => (n.textContent || '').includes(needle));
+        if (!revealedLine) return { error: 'source-not-revealed' };
+        // Simulate pointer drag-selecting the entire revealed image link and releasing mouse.
+        const rect = revealedLine.getBoundingClientRect();
+        view.contentDOM.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: rect.right - 2, clientY: rect.top + 4, button: 0, buttons: 1 }));
+        view.dispatch({ selection: EditorSelection.range(imgLine.to, imgLine.from) });
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.top + 4, button: 0, buttons: 0 }));
+        await wait(100);
+        const afterSelectLine = Array.from(document.querySelectorAll('.cm-line')).find((n) => (n.textContent || '').includes(needle));
+        const selectedText = view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
+        // Move caret outside to collapse, then ensure a non-empty drag over collapsed image does not expand it.
+        const nextLine = view.state.doc.line(Math.min(view.state.doc.lines, imgLine.number + 1));
+        view.dispatch({ selection: EditorSelection.cursor(nextLine.from) });
+        await wait(80);
+        const collapsedLine = Array.from(document.querySelectorAll('.cm-line')).find((n) => (n.textContent || '').includes(needle));
+        view.contentDOM.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: rect.right, clientY: rect.top + 4, button: 0, buttons: 1 }));
+        view.dispatch({ selection: EditorSelection.range(imgLine.from, imgLine.to) });
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.top + 4, button: 0, buttons: 0 }));
+        await wait(100);
+        const expandedAfterCollapsedDrag = Boolean(Array.from(document.querySelectorAll('.cm-line')).find((n) => (n.textContent || '').includes(needle)));
+        return {
+          keptSourceOnSelect: Boolean(afterSelectLine && afterSelectLine.getBoundingClientRect().height > 0),
+          selectedText,
+          collapsedOnExit: !collapsedLine,
+          expandedAfterCollapsedDrag,
+        };
+      },
       scrollLineIntoView: async (needle) => {
         const view = findView();
         const main = document.querySelector('.aegis-md-main');
@@ -743,6 +782,10 @@ app.whenReady().then(async () => {
       if (line.includes('![Local]') !== sourceExpected) throw new Error('Arrow navigation skipped or trapped the image source: '+key+' '+line);
       const stable=await win.webContents.executeJavaScript('!!window.__mediaNavigationImage && window.__mediaNavigationImage===document.querySelector("img[alt=Local]")',true);
       if (!stable) throw new Error('Arrow navigation replaced the image preview.');
+    }
+    const mediaSourceSelection = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.verifyLocalImageSourceSelection()', true);
+    if (!mediaSourceSelection || !mediaSourceSelection.keptSourceOnSelect || mediaSourceSelection.selectedText !== '![Local](./local-image.svg)' || !mediaSourceSelection.collapsedOnExit || mediaSourceSelection.expandedAfterCollapsedDrag) {
+      throw new Error('Media source selection check failed: ' + JSON.stringify(mediaSourceSelection));
     }
     const frontmatterClickResult = await win.webContents.executeJavaScript('window.__AegisMarkdownVerify.clickFrontmatterWidget()', true);
     if (!frontmatterClickResult) throw new Error('Unable to click front matter widget.');
