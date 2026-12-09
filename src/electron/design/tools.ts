@@ -697,7 +697,7 @@ const specs: DesignToolSpec[] = [
     name: DESIGN_STARTER_TOOL,
     description: DESIGN_STARTER_DESCRIPTION,
     compactDescription:
-      'Get ready-made device frames and window chrome (ios-phone, android-phone, browser-window, macos-window in light/dark) to paste into a board instead of hand-drawing bezels, status bars, toolbars, or title bars.',
+      'Get ready-made device frames and window chrome to paste into a board instead of hand-drawing bezels, status bars, toolbars, or title bars.',
     readOnly: true,
     shape: {
       kind: z.enum(DESIGN_STARTER_KINDS),
@@ -833,7 +833,7 @@ const specs: DesignToolSpec[] = [
     name: DESIGN_LOGOS_TOOL,
     description: 'Search and fetch real, recognizable company/brand logos (keyless open-source vector marks from Iconify logos/simple-icons, with domain favicon fallback) and register them as offline aegis-asset:img_… assets on a design. Pass documentId to register the best match (or a specific pick id like "logos:stripe" or "simple-icons:github") straight into the design in one call; omit documentId to search candidate ids only. Use this for customer walls, integration rows, payment methods and partner badges instead of fake "Acme/Globex" text or gray boxes.',
     compactDescription:
-      'Fetch real brand logos (keyless vector SVGs via Iconify logos/simple-icons + favicon fallback) and register them on a design as aegis-asset:img_…. Pass documentId to register immediately (optional pick, color="#rrggbb" for mono marks).',
+      'Fetch real brand logos (keyless vector SVGs, favicon fallback) and register them on a design as aegis-asset:img_…. Pass documentId to register immediately (optional pick, color="#rrggbb" for mono marks).',
     readOnly: false,
     openWorld: true,
     shape: {
@@ -1072,7 +1072,7 @@ const specs: DesignToolSpec[] = [
     name: DESIGN_GENERATE_IMAGE_TOOL,
     description: 'Generate a bespoke visual (3D product render, editorial illustration, mascot, custom hero visual) using the user’s configured image-generation key (OpenAI, Gemini Imagen, or AEGIS_IMAGE_API_URL) and register it directly on the design as offline aegis-asset:img_…, returning a preview thumbnail so you can inspect the result. Use design_photos for real photography and design_backgrounds for atmospheric backdrops first; use design_generate_image when stock photography cannot express a bespoke subject. If no API key is configured, it returns clear fallback guidance without failing.',
     compactDescription:
-      'Generate a bespoke visual (3D render, illustration, mascot, hero art) with configured image API key and register directly on the design as aegis-asset:img_… with preview thumbnail.',
+      'Generate a bespoke visual with the configured image API key and register it directly on the design as aegis-asset:img_… with a preview thumbnail.',
     readOnly: false,
     openWorld: true,
     shape: {

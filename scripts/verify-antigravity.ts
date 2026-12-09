@@ -37,6 +37,7 @@ const EXPECTED_CANVAS_TOOLS = [
   'design_create', 'design_read', 'design_update', 'design_preview', 'design_comments', 'design_reply',
   'design_guide', 'design_resources', 'design_starter', 'design_system_check', 'design_verify',
   'design_icons', 'design_add_image', 'design_logos', 'design_backgrounds', 'design_photos',
+  'design_generate_image', 'design_extract_style',
 ] as const;
 const EXPECTED_PAGE_TOOLS = ['page_list', 'page_read', 'page_create', 'page_update', 'page_comments', 'page_reply'] as const;
 const EXPECTED_TOOLS: readonly string[] = [...EXPECTED_CANVAS_TOOLS, ...EXPECTED_PAGE_TOOLS];
@@ -50,10 +51,12 @@ const EXPECTED_TOOLS: readonly string[] = [...EXPECTED_CANVAS_TOOLS, ...EXPECTED
  * the client asks otherwise, and only a short list of them counts.
  *
  * Measured on agy 1.5.27 with gemini-4-neon on 2026-12-08, the same prompt
- * with and without the entry, one after the other: the 22 declarations as
- * they are sent (13,967 bytes) cost 5,439 prompt tokens loaded outright,
- * 2.57 bytes a token, and 471 tokens listed for loading on demand. All 22
- * were offered to the model both ways.
+ * with and without the entry, one after the other: the 22 declarations the
+ * entry had then, as they were sent (13,967 bytes), cost 5,439 prompt tokens
+ * loaded outright, 2.57 bytes a token, and 471 tokens listed for loading on
+ * demand. All 22 were offered to the model both ways. design_generate_image
+ * and design_extract_style came after that and have not been seen by a real
+ * agy: `--live --tools` asks it.
  *
  * The budget below is held for the first case, at 2.5 bytes a token: the
  * entry takes at most 30% of agy's budget (6,000 tokens, 15,000 bytes) and
@@ -65,8 +68,14 @@ const DECLARATION_BYTES_PER_TOKEN = 2.5;
 const declarationTokens = (bytes: number) => Math.ceil(bytes / DECLARATION_BYTES_PER_TOKEN);
 /** No single declaration is large enough to be the first one left out (960 tokens). */
 const MAX_DECLARATION_BYTES = 2400;
-const MAX_CANVAS_DECLARATION_BYTES = 11_000;
-const MAX_PAGE_DECLARATION_BYTES = 4200;
+/**
+ * How the entry's allowance is split between its two families. agy counts the
+ * entry as one; these only keep one family from taking the other's room.
+ * Together 15,200 as before: 700 bytes the page tools stopped needing went to
+ * the canvas tools with their 17th and 18th tool.
+ */
+const MAX_CANVAS_DECLARATION_BYTES = 11_700;
+const MAX_PAGE_DECLARATION_BYTES = 3500;
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8');
@@ -141,11 +150,11 @@ async function checkRules(): Promise<void> {
       connect(transport: unknown): Promise<void>;
       _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }>;
     };
-    // Each of the 22 tools by its name: registered, listed over MCP, and listed
+    // Each of the 24 tools by its name: registered, listed over MCP, and listed
     // by the entry as agy starts it. Not a count: a tool that goes missing or
     // one that appears is named.
-    assert.equal(EXPECTED_TOOLS.length, 22, '16 design canvas tools and 6 page tools');
-    assert.deepEqual([...DESIGN_CANVAS_TOOL_NAMES], [...EXPECTED_CANVAS_TOOLS], 'the canvas tools are the 16 this check knows by name');
+    assert.equal(EXPECTED_TOOLS.length, 24, '18 design canvas tools and 6 page tools');
+    assert.deepEqual([...DESIGN_CANVAS_TOOL_NAMES], [...EXPECTED_CANVAS_TOOLS], 'the canvas tools are the 18 this check knows by name');
     assert.deepEqual([...PAGE_TOOL_NAMES], [...EXPECTED_PAGE_TOOLS], 'the page tools are the 6 this check knows by name');
     const registered = Object.keys(server._registeredTools).sort();
     for (const toolName of EXPECTED_TOOLS) {
@@ -197,7 +206,7 @@ async function checkRules(): Promise<void> {
     for (const toolName of EXPECTED_TOOLS) {
       assert.ok(offeredTools.some((tool) => tool.name === toolName), `${toolName} is offered by the entry agy starts`);
     }
-    assert.deepEqual(offeredTools.map((tool) => tool.name), listedTools.map((tool) => tool.name), 'the entry offers those 22 tools and nothing else');
+    assert.deepEqual(offeredTools.map((tool) => tool.name), listedTools.map((tool) => tool.name), 'the entry offers those 24 tools and nothing else');
     assert.equal(JSON.stringify(offeredTools), JSON.stringify(listedTools), 'with the same declarations');
 
     // The budget, on what the entry sends (see AGY_CUSTOMIZATION_TOKEN_BUDGET).
@@ -242,7 +251,7 @@ async function checkRules(): Promise<void> {
     assert.deepEqual(compactToolDeclaration(kept), kept, "a tool's own empty properties and an execution note that says something stay");
     const canvasBytes = declarationBytes(EXPECTED_CANVAS_TOOLS);
     const pageBytes = declarationBytes(EXPECTED_PAGE_TOOLS);
-    assert.ok(canvasBytes <= MAX_CANVAS_DECLARATION_BYTES, `the 16 design canvas tools stay compact (${canvasBytes}B total)`);
+    assert.ok(canvasBytes <= MAX_CANVAS_DECLARATION_BYTES, `the 18 design canvas tools stay compact (${canvasBytes}B total)`);
     assert.ok(pageBytes <= MAX_PAGE_DECLARATION_BYTES, `the 6 page tools stay compact (${pageBytes}B total)`);
     const entryTokens = declarationTokens(canvasBytes + pageBytes);
     const entryTokenBudget = AGY_CUSTOMIZATION_TOKEN_BUDGET * AEGIS_SHARE_OF_BUDGET;
