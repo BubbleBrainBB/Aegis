@@ -551,6 +551,9 @@ async function main() {
     // Bots are jobs, as in a team of people: one developer for every project, never a bot per project.
     assert.match(MAIN_BOT_INSTRUCTIONS, /divided by the kind of work.*never by project/);
     assert.match(MAIN_BOT_INSTRUCTIONS, /never make a bot for one project/);
+    // Task links use the exact full title in a natural sentence, never a shorthand or verb phrase.
+    assert.match(MAIN_BOT_INSTRUCTIONS, /exact full title.*natural sentence/i);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /Never use a shorthand, nickname or verb phrase as a task link label/i);
   }
 
   // --- Where a task runs ---

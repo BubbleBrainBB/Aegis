@@ -3,6 +3,8 @@
 // title and who does it: the bot it was given to, or the agent that runs it. The chip opens the task beside the
 // conversation, and stays lit while that tab is the one showing.
 
+import type { ReactNode } from 'react';
+import { toast } from 'sonner';
 import { parseMainBotTaskResult } from '../../../shared/main-bot';
 import { useTaskStanding } from '../../hooks/useTaskStanding';
 import { useAppStore } from '../../store/useAppStore';
@@ -27,6 +29,64 @@ export function MainBotTaskStateIcon({ sessionId }: { sessionId: string }) {
     return <span className="h-3.5 w-3.5 flex-shrink-0 rounded-full border-[1.5px] border-[var(--text-muted)] opacity-60" aria-hidden="true" />;
   }
   return <TaskStateIcon state={state} failed={failed} />;
+}
+
+/**
+ * A Markdown `aegis://sessions/<id>` link. In the main bot's conversation a
+ * recognized task link carries the task's state icon, displays its live
+ * `session.title` (falling back to `children` when empty) so labels stay in
+ * sync with the sidebar and renames, and opens the task beside the chat.
+ * Elsewhere, or when the task is missing, it stays a plain session link.
+ */
+export function MarkdownSessionLink({
+  href,
+  sessionId,
+  chatSessionId,
+  children,
+}: {
+  href: string;
+  sessionId: string;
+  chatSessionId: string | null;
+  children: ReactNode;
+}) {
+  const linkedTaskTitle = useAppStore((state) => {
+    if (!chatSessionId || state.mainBotSessionId !== chatSessionId) return null;
+    const session = state.sessions[sessionId];
+    return session ? (session.title?.trim() ?? '') : null;
+  });
+
+  if (linkedTaskTitle !== null) {
+    return (
+      <a
+        href={href}
+        className="md-app-link md-task-link"
+        data-main-bot-task-link={sessionId}
+        title={linkedTaskTitle || undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          openTaskBeside(sessionId, event);
+        }}
+      >
+        <span className="md-task-link-icon"><MainBotTaskStateIcon sessionId={sessionId} /></span>
+        <span className="md-link-label">{linkedTaskTitle || children}</span>
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={href}
+      className="md-app-link"
+      onClick={(event) => {
+        event.preventDefault();
+        void window.electron.openExternalUrl(href).then((result) => {
+          if (!result.ok) toast.error(result.message || 'Could not open conversation');
+        }).catch(() => toast.error('Could not open conversation'));
+      }}
+    >
+      <span className="md-link-label">{children}</span>
+    </a>
+  );
 }
 
 export function MainBotTaskChip({ input, resultText }: { input: unknown; resultText: string | null }) {

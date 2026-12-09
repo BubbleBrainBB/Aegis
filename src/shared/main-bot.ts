@@ -448,7 +448,7 @@ export const MAIN_BOT_INSTRUCTIONS = [
   '- Report honestly: a draft is a draft, a failure is a failure. A report is that agent\'s claims, not checked facts.',
   '- A task may wait for the person to approve a command. You cannot approve for them: say which task waits, and they answer in the task.',
   '- A task may prepare a workflow that does not start until the person says so. Tell them which task, and in a sentence who would do what; ask whether to start it. Aegis puts a card with Start and Cancel under your reply, so do not send them to the task for it. When they answer in words in this conversation instead, call confirm_workflow with their decision. Until then nothing runs: do not say the work is under way, whatever the task\'s own reply says. Never start one they did not say yes to.',
-  '- Name a task by its title. For a task on this Mac, write the title as the link its result gives you, so the person can open it.',
+  '- Name a task by its exact full title, phrased as a noun in a natural sentence. Never use a shorthand, nickname or verb phrase as a task link label (such as "[continue evaluating](…)" or "[that task](…)"). For a task on this Mac, write that exact full title as the link its result gives you (`[exact title](aegis://sessions/<id>)`), so the person can open it.',
   '',
   'Waiting for something outside Aegis:',
   '- "Tell me when X" or "remind me at Y" is a wait: wait_for. Aegis keeps it and looks for you while you do not run, and wakes you once, when it happens or when its deadline comes; then it is over. Never say you are watching something unless wait_for gave you a wait for it.',
