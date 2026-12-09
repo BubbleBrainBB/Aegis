@@ -20,6 +20,7 @@ import { normalizeCodexReasoningEffort } from '../../shared/codex-reasoning';
 import { normalizeDeepseekAgentPreset } from '../../shared/deepseek-agent-preset';
 import { DEEPSEEK_COST_ACCOUNTING, estimateDeepseekUsageCost } from './deepseek-pricing';
 import { promptWithReviewComments } from '../../shared/review-comments';
+import { MAIN_BOT_ROLE, isMainBotHandoffPromptMessage } from '../../shared/main-bot';
 import type { SessionRow, StreamMessage, SessionStatus } from '../types';
 import type { ArtifactRow, DerivedSummaryRow } from '../types';
 import type {
@@ -5574,6 +5575,50 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
   return report;
 }
 
+function hiddenMainBotHandoffMessageIds(sessionId: string): Set<string> {
+  const rows = getDb()
+    .prepare(`
+      SELECT id, message_type, data, created_at
+      FROM messages
+      WHERE session_id = ? AND message_type IS NOT 'usage_record'
+      ORDER BY COALESCE(sort_key, created_at) ASC, created_at ASC, rowid ASC
+    `)
+    .all(sessionId) as Array<{
+      id: string;
+      message_type: string | null;
+      data: string;
+      created_at: number;
+    }>;
+  const hidden = new Set<string>();
+  let skipping = false;
+  for (const row of rows) {
+    if (
+      row.message_type === 'user_prompt' ||
+      row.message_type === 'system' ||
+      row.message_type === null
+    ) {
+      const message = decodeStoredMessageRow(row);
+      if (isMainBotHandoffPromptMessage(message)) {
+        skipping = true;
+        hidden.add(row.id);
+        continue;
+      }
+      if (
+        skipping &&
+        (message.type === 'user_prompt' ||
+          (message.type === 'system' && message.subtype === 'context_refreshed'))
+      ) {
+        skipping = false;
+        continue;
+      }
+    }
+    if (skipping) {
+      hidden.add(row.id);
+    }
+  }
+  return hidden;
+}
+
 export function searchChatMessages(query: string, limit = 60): ChatSessionSearchResult[] {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) {
@@ -5583,12 +5628,14 @@ export function searchChatMessages(query: string, limit = 60): ChatSessionSearch
   const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit || 60)));
   const rows = getDb().prepare(`
     SELECT
+      m.id AS message_id,
       m.data AS data,
       m.message_type AS message_type,
       m.created_at AS created_at,
       m.session_id AS session_id,
       s.title AS session_title,
       s.session_origin AS session_origin,
+      s.session_role AS session_role,
       s.cwd AS session_cwd,
       s.updated_at AS session_updated_at
     FROM search_index si
@@ -5598,22 +5645,37 @@ export function searchChatMessages(query: string, limit = 60): ChatSessionSearch
     ORDER BY m.created_at DESC
     LIMIT ?
   `).all(`%${normalizedQuery}%`, safeLimit * 8) as Array<{
+    message_id: string;
     data: string;
     message_type: string | null;
     created_at: number;
     session_id: string;
     session_title: string;
     session_origin: SessionSource | null;
+    session_role: string | null;
     session_cwd: string | null;
     session_updated_at: number;
   }>;
 
   const grouped = new Map<string, ChatSessionSearchResult>();
+  let hiddenMainBotIds: Map<string, Set<string>> | null = null;
 
   for (const row of rows) {
     try {
       if (row.message_type !== 'user_prompt' && row.message_type !== 'assistant') {
         continue;
+      }
+
+      if (row.session_role === MAIN_BOT_ROLE) {
+        hiddenMainBotIds ??= new Map();
+        let hidden = hiddenMainBotIds.get(row.session_id);
+        if (!hidden) {
+          hidden = hiddenMainBotHandoffMessageIds(row.session_id);
+          hiddenMainBotIds.set(row.session_id, hidden);
+        }
+        if (hidden.has(row.message_id)) {
+          continue;
+        }
       }
 
       const message = readStoredMessagePayload(row.data, row.created_at);
