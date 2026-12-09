@@ -516,10 +516,10 @@ test('the chat member is continued while it stays in its own folder, even when t
 });
 
 test('full access is recognized per provider, so the workflow follows the chat\'s permission mode', () => {
-  for (const [provider, mode] of [['claude', 'bypassPermissions'], ['claude', 'fullAccess'], ['codex', 'fullAccess'], ['kimi', 'yolo'], ['grok', 'yolo'], ['deepseek', 'danger-full-access'], ['devin', 'bypass'], ['bubble', 'bypassPermissions'], ['qoder', 'bypassPermissions'], ['opencode', 'fullAccess']]) {
+  for (const [provider, mode] of [['claude', 'bypassPermissions'], ['claude', 'fullAccess'], ['codex', 'fullAccess'], ['kimi', 'yolo'], ['grok', 'yolo'], ['deepseek', 'danger-full-access'], ['devin', 'bypass'], ['bubble', 'bypassPermissions'], ['qoder', 'bypassPermissions'], ['opencode', 'fullAccess'], ['antigravity', 'full-access']]) {
     assert.equal(isFullAccessMode(provider, mode), true, `${provider} ${mode}`);
   }
-  for (const [provider, mode] of [['claude', 'acceptEdits'], ['codex', 'auto'], ['deepseek', 'workspace-write'], ['claude', null], ['unknown', 'yolo']] as const) {
+  for (const [provider, mode] of [['claude', 'acceptEdits'], ['codex', 'auto'], ['deepseek', 'workspace-write'], ['claude', null], ['unknown', 'yolo'], ['antigravity', 'auto'], ['antigravity', 'default']] as const) {
     assert.equal(isFullAccessMode(provider, mode), false, `${provider} ${mode}`);
   }
 });

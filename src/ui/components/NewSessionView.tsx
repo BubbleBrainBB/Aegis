@@ -48,6 +48,7 @@ import { NewThreadProjectHeading } from './NewThreadProjectHeading';
 import { buildNewThreadStarterSuggestions, NewThreadStarterSuggestions } from './NewThreadStarterSuggestions';
 import { ComposerContextPills } from './ComposerContextPills';
 import { useComposerAgentSelection } from '../hooks/useComposerAgentSelection';
+import { recheckAntigravityModelConfig } from '../hooks/useAntigravityModelConfig';
 import { useComposerCapabilityMenu } from '../hooks/useClaudeSkillAutocomplete';
 import { useProjectFileMentions } from '../hooks/useProjectFileMentions';
 import { useTaskMentions } from '../hooks/useTaskMentions';
@@ -832,6 +833,7 @@ export function NewSessionView() {
                         value={agentSelection.antigravityPermissionMode}
                         options={agentSelection.antigravityPermissionModeOptions}
                         onChange={agentSelection.setAntigravityPermissionMode}
+                        onOpen={recheckAntigravityModelConfig}
                         disabled={pendingStart}
                         menuSide="top"
                       />

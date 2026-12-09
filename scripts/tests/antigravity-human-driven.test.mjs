@@ -637,6 +637,48 @@ try {
     }
   }
 
+  // ── 11. Full Access: the composer's mode decides how agy is started, and the task keeps it. ──
+  {
+    const SKIP = '--dangerously-skip-permissions';
+    const fullProject = path.join(tmp, 'full-access-project');
+    mkdirSync(fullProject, { recursive: true });
+    const spawned = () => calls().filter((call) => call.spawn && call.spawn.cwd === fullProject);
+    const asked = (id) => events.filter((event) => event.type === 'permission.request' && event.payload.sessionId === id);
+    const promptsOf = (pid) => calls().filter((call) => call.pid === pid && call.method === 'session/prompt').length;
+    const errorsBefore = errors().length;
+
+    await send({
+      type: 'session.start',
+      payload: { title: 'Full access', prompt: 'WRITE the file', cwd: fullProject, provider: 'antigravity', startId: 'start-full', antigravityPermissionMode: 'full-access' },
+    });
+    const full = await until(() => antigravityTasks().find((row) => row.cwd === fullProject), 'the Full Access task exists');
+    await until(() => spawned().length === 1 && promptsOf(spawned()[0].pid) === 1, 'agy got the message');
+    await idle(full.id);
+    assert.deepEqual(spawned()[0].spawn.args, ['acp', SKIP], 'agy is started with its own option for it');
+    assert.equal(asked(full.id).length, 0, 'and asks for nothing');
+    assert.equal(store.getSession(full.id).antigravity_permission_mode, 'full-access', 'the task keeps the mode');
+    assert.equal(calls().some((call) => call.method === 'session/set_mode' && call.params.modeId === 'full-access'), false, 'which is never sent to agy as a session mode');
+
+    // Stopped and continued by a sender that names no mode: the task's own mode starts agy.
+    await send({ type: 'session.stop', payload: { sessionId: full.id } });
+    await send({ type: 'session.continue', payload: { sessionId: full.id, prompt: 'WRITE once more' } });
+    await until(() => spawned().length === 2 && promptsOf(spawned()[1].pid) === 1, 'the reopened task got the message');
+    await idle(full.id);
+    assert.deepEqual(spawned()[1].spawn.args, ['acp', SKIP], 'a task reopened in Full Access has the option from the start');
+    assert.equal(asked(full.id).length, 0);
+
+    // The composer back on Default: a new agy without the option, which asks before it writes.
+    await send({ type: 'session.continue', payload: { sessionId: full.id, prompt: 'WRITE again', antigravityPermissionMode: 'default' } });
+    await until(() => asked(full.id).length === 1, 'agy asks again');
+    assert.equal(spawned().length, 3);
+    assert.deepEqual(spawned()[2].spawn.args, ['acp']);
+    assert.equal(promptsOf(spawned()[1].pid), 1, 'the Full Access process got no further prompt');
+    assert.equal(store.getSession(full.id).antigravity_permission_mode, 'default');
+    await send({ type: 'session.stop', payload: { sessionId: full.id } });
+    assert.equal(calls().some((call) => call.badArgs), false);
+    assert.equal(errors().length, errorsBefore, 'none of it is reported as an error');
+  }
+
   passed = true;
   console.log('antigravity-human-driven: ok');
 } catch (failure) {

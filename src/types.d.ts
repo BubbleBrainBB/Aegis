@@ -376,7 +376,8 @@ declare global {
     getMinimaxModelConfig: () => Promise<MinimaxModelConfig>;
     getMinimaxRuntimeStatus: () => Promise<MinimaxRuntimeStatus>;
     getMinimaxThinkingEfforts: (model: string | null) => Promise<MinimaxThinkingEfforts>;
-    getAntigravityModelConfig: () => Promise<AntigravityModelConfig>;
+    /** `maxAgeMs`: take an answer no older than this (0 asks agy again now). */
+    getAntigravityModelConfig: (maxAgeMs?: number) => Promise<AntigravityModelConfig>;
     getAntigravityRuntimeStatus: (refresh?: boolean) => Promise<AntigravityRuntimeStatus>;
     getAntigravityThoughtLevels: (model: string | null) => Promise<AntigravityThoughtLevels>;
     setAntigravityCliPath: (

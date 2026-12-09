@@ -798,8 +798,8 @@ contextBridge.exposeInMainWorld('electron', {
   getMinimaxThinkingEfforts: (model: string | null) => {
     return ipcRenderer.invoke('get-minimax-thinking-efforts', model);
   },
-  getAntigravityModelConfig: () => {
-    return ipcRenderer.invoke('get-antigravity-model-config');
+  getAntigravityModelConfig: (maxAgeMs?: number) => {
+    return ipcRenderer.invoke('get-antigravity-model-config', maxAgeMs);
   },
   getAntigravityRuntimeStatus: (refresh?: boolean) => {
     return ipcRenderer.invoke('get-antigravity-runtime-status', refresh === true);

@@ -99,17 +99,45 @@ async function checkRules(): Promise<void> {
   // 1. Only the unmodified binary through supported interfaces: `agy acp` for
   //    sessions/catalog, `--version` / `acp --help` for detection, and
   //    read-only `--print /usage` & `/credits` for account quota.
-  const spawns = [...adapter.matchAll(/spawn\(([^)]*)\)/g), ...cli.matchAll(/spawn\(([^)]*)\)/g)].map((match) => match[1]);
-  assert.equal(spawns.length, 2, 'agy is spawned in two places: a session and the catalog probe');
-  for (const call of spawns) {
-    assert.match(call, /^binary, \['acp'\], \{/, `agy must be started with exactly ['acp']: spawn(${call})`);
+  //    A session is started as `agy acp`, or with agy's own skip-permissions
+  //    option when the person chose Full Access for it and this agy lists the
+  //    option in `agy acp --help`. The catalog probe never gets it.
+  const sessionSpawns = [...adapter.matchAll(/spawn\(([^)]*)\)/g)].map((match) => match[1]);
+  const probeSpawns = [...cli.matchAll(/spawn\(([^)]*)\)/g)].map((match) => match[1]);
+  assert.equal(sessionSpawns.length, 1, 'the adapter starts agy in one place');
+  assert.equal(probeSpawns.length, 1, 'the CLI module starts agy in one place, the catalog probe');
+  assert.match(sessionSpawns[0], /^binary, launchArgs, \{/, `a session starts agy with its launch arguments only: spawn(${sessionSpawns[0]})`);
+  assert.match(adapter, /const launchArgs = antigravityAcpArgs\(fullAccess\);\n    const proc = spawn\(binary, launchArgs, \{/, 'which are antigravityAcpArgs and nothing else');
+  assert.match(probeSpawns[0], /^binary, \['acp'\], \{/, `the catalog probe starts agy with exactly ['acp']: spawn(${probeSpawns[0]})`);
+  {
+    const modes = await import('../src/shared/antigravity-modes');
+    assert.deepEqual(modes.antigravityAcpArgs(false), ['acp'], 'as it is');
+    assert.deepEqual(modes.antigravityAcpArgs(true), ['acp', '--dangerously-skip-permissions'], 'or with the one option Full Access stands for');
+    assert.equal(modes.ANTIGRAVITY_FULL_ACCESS_MODE, 'full-access');
+    assert.equal(modes.antigravityHelpListsSkipPermissions('Flags:\n  --dangerously-skip-permissions    Auto-approve all tool permission requests\n  --login   Log in'), true);
+    assert.equal(modes.antigravityHelpListsSkipPermissions('Flags:\n  --login   Log in with Google'), false, 'an agy that does not list the option does not get it');
+    assert.equal(modes.antigravityHelpListsSkipPermissions('See --dangerously-skip-permissions in the docs'), false, 'a mention is not a listing');
   }
+  //    The option is decided in one place, from the mode the turn was sent
+  //    with, and only for an agy that lists it. Aegis itself approves nothing
+  //    for Full Access: a request agy still makes is shown like any other.
+  assert.equal(count(adapter, /antigravityAcpArgs\(/g), 1, 'the launch arguments are built in one place');
+  assert.match(
+    adapter,
+    /private async wantsFullAccess\(mode: string \| undefined\): Promise<boolean> \{\s*if \(!isAntigravityFullAccessMode\(mode\)\) return false;\s*if \(await antigravitySupportsFullAccess\(\)\) return true;/,
+    'Full Access only for the Full Access mode, and only when this agy has the option'
+  );
+  assert.equal(count(adapter, /session\.fullAccess = /g), 1, 'how a process was started is recorded in one place');
+  assert.match(adapter, /session\.fullAccess = connection\.fullAccess;/, 'from how it was spawned');
+  assert.match(adapter, /if \(session\.dead \|\| fullAccess !== session\.fullAccess\) await this\.reopen\(session, fullAccess\);/, 'no prompt goes to a process started the other way');
+  assert.doesNotMatch(adapter, /fullAccess[^\n]*resolveOptionId|resolveOptionId[^\n]*fullAccess/, 'no approval is given on agy\'s behalf because of Full Access');
   for (const [name, source] of [['adapter', adapter], ['cli', cli], ['planUsage', planUsage]] as const) {
-    assert.doesNotMatch(source, /dangerously-skip-permissions/, `${name}: never passes auto-approve flag`);
+    assert.doesNotMatch(source, /--[a-z-]*skip-permissions/, `${name}: the option is named in src/shared/antigravity-modes.ts only`);
     assert.doesNotMatch(source, /systemPrompt|system_prompt/, `${name}: agy's system identity is left alone`);
   }
+  assert.doesNotMatch(planUsage, /antigravity-modes/, 'the quota commands never get the option');
   assert.deepEqual(
-    [...cli.matchAll(/execFileText\(cliPath, (\[[^\]]*\])/g)].map((match) => match[1]),
+    [...cli.matchAll(/execFileText\(cliPath, (\[[^\]]*\])/g)].map((match) => match[1]).sort(),
     ["['--version']", "['acp', '--help']"],
     'the only other invocations in antigravity-cli are --version and acp --help'
   );

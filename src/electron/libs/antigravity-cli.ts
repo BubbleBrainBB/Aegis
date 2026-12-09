@@ -7,6 +7,7 @@ import type {
   AntigravityRuntimeStatus,
   AntigravityThoughtLevels,
 } from '../../shared/types';
+import { antigravityHelpListsSkipPermissions } from '../../shared/antigravity-modes';
 import { AcpJsonRpcClient, AcpJsonRpcError } from './provider/acp-json-rpc-client';
 import { parseDevinAcpModelOptions, parseDevinThoughtLevels } from './devin-cli';
 
@@ -19,6 +20,9 @@ import { parseDevinAcpModelOptions, parseDevinThoughtLevels } from './devin-cli'
  *   environment is passed through untouched.
  * - Whether agy is signed in, its models, thinking levels and modes are all
  *   read from an ACP session agy opens for us, never from agy's files.
+ * - Whether Full Access can be offered is read from `agy acp --help`: it is
+ *   agy's own launch option, and an agy that does not list it is never
+ *   started with it.
  */
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -115,6 +119,42 @@ export async function resolveAntigravityBinary(): Promise<string | null> {
   return resolveOnPath('agy');
 }
 
+/**
+ * `agy acp --help` of one executable, read once for as long as the file stays
+ * the same (agy updates itself in place). A read that produced nothing is not
+ * kept, so it is tried again.
+ */
+let acpHelpCache: { key: string; help: Promise<string> } | null = null;
+
+function readAcpHelp(cliPath: string): Promise<string> {
+  let key = cliPath;
+  try {
+    const stat = statSync(cliPath);
+    key = `${cliPath}:${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    // Unreadable: the run below says so.
+  }
+  if (acpHelpCache?.key === key) return acpHelpCache.help;
+  const help = execFileText(cliPath, ['acp', '--help'])
+    .catch((error) => String((error as { output?: unknown }).output || ''))
+    .then((output) => {
+      if (!output && acpHelpCache?.help === help) acpHelpCache = null;
+      return output;
+    });
+  acpHelpCache = { key, help };
+  return help;
+}
+
+/**
+ * Whether this agy can be started with its skip-permissions option, which is
+ * what Full Access means for Antigravity. False when agy is missing.
+ */
+export async function antigravitySupportsFullAccess(): Promise<boolean> {
+  const cliPath = await resolveAntigravityBinary();
+  if (!cliPath) return false;
+  return antigravityHelpListsSkipPermissions(await readAcpHelp(cliPath));
+}
+
 /** The user's environment as is, with the executable's own folder on PATH. */
 export function buildAntigravityEnv(binaryPath?: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -174,6 +214,7 @@ export function invalidateAntigravityCaches(): void {
   statusCache = null;
   catalogCache = null;
   catalogFailure = null;
+  acpHelpCache = null;
   thoughtLevelsCache.clear();
   lastAuth = { state: 'unknown', detail: null };
   probeSession.reset();
@@ -236,9 +277,7 @@ async function computeAntigravityRuntimeStatus(override: string, definitive: boo
     execFileText(cliPath, ['--version'])
       .then((output) => output.match(/\d+\.\d+\.\d+/)?.[0] || output.split(/\r?\n/)[0] || null)
       .catch(() => null),
-    execFileText(cliPath, ['acp', '--help'])
-      .then((output) => /Agent Client Protocol|\bACP\b/.test(output))
-      .catch((error) => /Agent Client Protocol|\bACP\b/.test(String((error as { output?: unknown }).output || ''))),
+    readAcpHelp(cliPath).then((help) => /Agent Client Protocol|\bACP\b/.test(help)),
   ]);
   const loginCommand = buildAntigravityLoginCommand(cliPath);
   if (!acpAvailable) {
@@ -318,6 +357,11 @@ export function formatAntigravityRuntimeBlockingMessage(status: AntigravityRunti
 const CATALOG_CACHE_TTL_MS = 10 * 60 * 1000;
 /** A failed read is remembered this long so status checks do not respawn agy each time. */
 const CATALOG_FAILURE_TTL_MS = 15_000;
+/**
+ * agy answered but listed no model: it could not reach Google. Such an answer
+ * is not what the account offers, so it is kept only briefly.
+ */
+const CATALOG_OFFLINE_TTL_MS = 60_000;
 const PROBE_OPERATION_TIMEOUT_MS = 30_000;
 const PROBE_IDLE_MS = 45_000;
 const PROBE_CLOSE_MS = 2_000;
@@ -331,10 +375,11 @@ const EMPTY_CATALOG: AntigravityModelConfig = {
   authMethods: [],
   imagePrompts: false,
   agentVersion: null,
+  fullAccess: false,
 };
 
-let catalogCache: { config: AntigravityModelConfig; fetchedAt: number } | null = null;
-let catalogFailure: { at: number } | null = null;
+let catalogCache: { config: AntigravityModelConfig; fetchedAt: number; due?: boolean } | null = null;
+let catalogFailure: { at: number; config: AntigravityModelConfig; ttlMs: number } | null = null;
 let catalogInflight: Promise<AntigravityModelConfig> | null = null;
 const thoughtLevelsCache = new Map<string, Pick<AntigravityThoughtLevels, 'levels' | 'defaultLevel'> & { fetchedAt: number }>();
 
@@ -397,9 +442,15 @@ export class AntigravityProbeSession {
   /** The timeout is a parameter so tests can hit it without waiting 30s. */
   constructor(private readonly operationTimeoutMs = PROBE_OPERATION_TIMEOUT_MS) {}
 
-  run<T>(operation: (probe: ProbeHandle) => Promise<T>): Promise<T> {
+  /**
+   * `fresh` starts agy again first. What an agy process offers is settled
+   * when it starts: one that came up without reaching Google goes on leaving
+   * out what it could not verify (Auto mode) after the network is back.
+   */
+  run<T>(operation: (probe: ProbeHandle) => Promise<T>, options: { fresh?: boolean } = {}): Promise<T> {
     const next = this.queue.then(async () => {
       if (this.idleTimer) clearTimeout(this.idleTimer);
+      if (options.fresh) this.close();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
@@ -504,6 +555,8 @@ const probeSession = new AntigravityProbeSession();
 
 async function fetchAntigravityModelConfig(): Promise<AntigravityModelConfig> {
   try {
+    const fullAccess = await antigravitySupportsFullAccess();
+    // Always a new agy: this read replaces an answer that is absent or too old.
     const config = await probeSession.run(async ({ initialized, session }) => {
       const models = parseDevinAcpModelOptions(session?.configOptions);
       if (models.defaultModel) {
@@ -517,8 +570,9 @@ async function fetchAntigravityModelConfig(): Promise<AntigravityModelConfig> {
         authMethods: parseAntigravityAuthMethods(initialized?.authMethods),
         imagePrompts: getRecord(capabilities?.promptCapabilities)?.image === true,
         agentVersion: getString(getRecord(initialized?.agentInfo)?.version) || null,
+        fullAccess,
       };
-    });
+    }, { fresh: true });
     noteAntigravityAuthState('ready');
     return config;
   } catch (error) {
@@ -530,28 +584,51 @@ async function fetchAntigravityModelConfig(): Promise<AntigravityModelConfig> {
   }
 }
 
+export interface AntigravityCatalogRequest {
+  /**
+   * Take an answer no older than this; 0 asks agy again now. Without it the
+   * cache's own lifetime decides.
+   */
+  maxAgeMs?: number;
+}
+
 /**
  * What agy offers this account, as an ACP session reports it. Per-account and
  * slow-changing, but reading it boots agy: cached, and an empty (failed) read
  * is only remembered for a few seconds.
+ *
+ * The answer also depends on whether that agy process reached Google when it
+ * started: offline it lists no models, and on a poor connection it can list
+ * its models and still leave out Auto mode. So an answer without models
+ * never becomes or replaces the catalog, and a caller that has reason to
+ * doubt the list (`maxAgeMs`) gets a new read from a new agy process.
  */
-export async function getAntigravityModelConfig(): Promise<AntigravityModelConfig> {
-  if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+export async function getAntigravityModelConfig(request: AntigravityCatalogRequest = {}): Promise<AntigravityModelConfig> {
+  const maxAgeMs = typeof request.maxAgeMs === 'number' && request.maxAgeMs >= 0 ? request.maxAgeMs : Number.POSITIVE_INFINITY;
+  const now = Date.now();
+  if (catalogCache && !catalogCache.due && now - catalogCache.fetchedAt < Math.min(CATALOG_CACHE_TTL_MS, maxAgeMs)) {
     return catalogCache.config;
   }
-  if (catalogFailure && Date.now() - catalogFailure.at < CATALOG_FAILURE_TTL_MS) {
-    return EMPTY_CATALOG;
+  if (catalogFailure && now - catalogFailure.at < Math.min(catalogFailure.ttlMs, maxAgeMs)) {
+    return catalogFailure.config;
   }
   if (catalogInflight) {
     return catalogInflight;
   }
   catalogInflight = fetchAntigravityModelConfig()
     .then((config) => {
-      if (config.availableModels.length > 0 || config.modes.length > 0) {
+      if (config.availableModels.length > 0) {
         catalogCache = { config, fetchedAt: Date.now() };
         catalogFailure = null;
       } else {
-        catalogFailure = { at: Date.now() };
+        // The last full answer stays what it was, for as long as it lasts: an
+        // ordinary read still gets it, and so does a reader that only needs
+        // to know what agy offers when it is reachable.
+        catalogFailure = {
+          at: Date.now(),
+          config,
+          ttlMs: config.modes.length > 0 ? CATALOG_OFFLINE_TTL_MS : CATALOG_FAILURE_TTL_MS,
+        };
       }
       return config;
     })
@@ -559,6 +636,27 @@ export async function getAntigravityModelConfig(): Promise<AntigravityModelConfi
       catalogInflight = null;
     });
   return catalogInflight;
+}
+
+/** Whether the last full catalog read listed this session mode. */
+export function antigravityCatalogOffersMode(modeId: string): boolean {
+  return Boolean(catalogCache?.config.modes.some((mode) => mode.id === modeId));
+}
+
+/**
+ * A session reports the modes its own agy process offers. When they are not
+ * the catalog's, one of the two processes started without reaching Google:
+ * the catalog is read again on its next use rather than believed for the
+ * rest of its lifetime.
+ */
+export function noteAntigravitySessionModes(modeIds: Iterable<string>): void {
+  if (!catalogCache || catalogCache.due) return;
+  const session = new Set(modeIds);
+  if (session.size === 0) return;
+  const catalog = catalogCache.config.modes.map((mode) => mode.id);
+  if (catalog.length !== session.size || catalog.some((id) => !session.has(id))) {
+    catalogCache.due = true;
+  }
 }
 
 /**

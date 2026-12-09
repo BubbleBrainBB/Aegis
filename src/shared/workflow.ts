@@ -1,6 +1,8 @@
 // Types shared by the main process and the renderer for app-level agent
 // workflows (docs/collaboration/README.md).
 
+import { ANTIGRAVITY_FULL_ACCESS_MODE } from './antigravity-modes';
+
 export type WorkflowMemberRole = 'implementer' | 'reviewer' | 'advisor' | 'planner';
 
 /** Runtime policy a workflow imposes on one member session (plan §6.3). */
@@ -76,6 +78,7 @@ const FULL_ACCESS_MODES: Record<string, string[]> = {
   devin: ['bypass'],
   mimo: ['build'],
   minimax: ['bypassPermissions'],
+  antigravity: [ANTIGRAVITY_FULL_ACCESS_MODE],
   bubble: ['bypassPermissions'],
   qoder: ['bypassPermissions'],
 };

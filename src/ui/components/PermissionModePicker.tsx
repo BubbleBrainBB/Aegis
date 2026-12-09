@@ -21,11 +21,14 @@ export function PermissionModePicker<M extends string>({
   menuSide = 'top',
   provider,
   isRemote = false,
+  onOpen,
 }: {
   value: M;
   options: ReadonlyArray<PermissionModeOption<M>>;
   onChange: (mode: M) => void;
   disabled?: boolean;
+  /** The menu is opening: for a list that is read from the agent and may be due again. */
+  onOpen?: () => void;
   /** Bottom-anchored composers open upward; other surfaces can override. */
   menuSide?: 'top' | 'bottom';
   /** Active agent provider id, used to personalize the Full Access confirmation dialog. */
@@ -59,7 +62,13 @@ export function PermissionModePicker<M extends string>({
 
   return (
     <>
-    <DropdownMenu.Root open={open && !(disabled)} onOpenChange={setOpen}>
+    <DropdownMenu.Root
+      open={open && !(disabled)}
+      onOpenChange={(next) => {
+        if (next && !open) onOpen?.();
+        setOpen(next);
+      }}
+    >
       <DropdownMenu.Trigger asChild>
       <button
         type="button"

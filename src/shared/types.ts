@@ -557,6 +557,8 @@ export interface AntigravityModelConfig extends DevinModelConfig {
   imagePrompts: boolean;
   /** Version the ACP agent reported for itself. */
   agentVersion: string | null;
+  /** This agy can be started with its skip-permissions option: Full Access can be offered. */
+  fullAccess: boolean;
 }
 /**
  * Thinking levels Antigravity offers for one model (its `thought_level`

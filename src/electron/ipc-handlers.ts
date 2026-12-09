@@ -8038,8 +8038,8 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   });
 
   // Antigravity: everything here is read over ACP from `agy acp` itself.
-  ipcMainHandle('get-antigravity-model-config', async () => {
-    return getAntigravityModelConfig();
+  ipcMainHandle('get-antigravity-model-config', async (_event, maxAgeMs?: number) => {
+    return getAntigravityModelConfig(typeof maxAgeMs === 'number' ? { maxAgeMs } : {});
   });
 
   ipcMainHandle('get-antigravity-runtime-status', async (_event, refresh?: boolean) => {

@@ -88,6 +88,7 @@ import {
   type ComposerAgentConfigurationChange,
   type ComposerModelOption,
 } from '../hooks/useComposerAgentSelection';
+import { recheckAntigravityModelConfig } from '../hooks/useAntigravityModelConfig';
 import { useComposerCapabilityMenu } from '../hooks/useClaudeSkillAutocomplete';
 import { useProjectFileMentions } from '../hooks/useProjectFileMentions';
 import { useTaskMentions } from '../hooks/useTaskMentions';
@@ -2107,6 +2108,7 @@ export function PromptInput({
                   value={agentSelection.antigravityPermissionMode}
                   options={agentSelection.antigravityPermissionModeOptions}
                   onChange={agentSelection.setAntigravityPermissionMode}
+                  onOpen={recheckAntigravityModelConfig}
                   disabled={startLocked}
                   menuSide={menuSide}
                 />

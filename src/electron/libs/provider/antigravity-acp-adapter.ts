@@ -4,12 +4,21 @@ import { readFileSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import {
   ANTIGRAVITY_ACP_CLIENT_INFO,
+  antigravityCatalogOffersMode,
+  antigravitySupportsFullAccess,
   buildAntigravityEnv,
   buildAntigravityLoginCommand,
   isAntigravityAuthError,
   noteAntigravityAuthState,
+  noteAntigravitySessionModes,
   resolveAntigravityBinary,
 } from '../antigravity-cli';
+import {
+  ANTIGRAVITY_DEFAULT_MODE,
+  ANTIGRAVITY_FULL_ACCESS_MODE,
+  antigravityAcpArgs,
+  isAntigravityFullAccessMode,
+} from '../../../shared/antigravity-modes';
 import { addAgentCost, costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, AcpJsonRpcError, afterOutputEnds, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
 import { ACP_DESIGN_MCP_SERVER_NAME, ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
@@ -67,6 +76,17 @@ import type {
  *   updates (see openSelfTurn). Every model step ends with a `usage_update`;
  *   a step that calls tools sends the first call within 60 ms of it.
  * - agy exits by itself when its input closes.
+ * - Full Access is not a session mode. agy has it as a launch option of
+ *   `agy acp` (its `--help` lists it, its ACP guide names it as the way to
+ *   skip prompts): started with it, agy approves every tool permission
+ *   request itself for the life of the process, and the session's modes are
+ *   listed as without it (seen on 1.5.27). So the choice is made when agy is
+ *   started, and a change of it starts agy again and reopens the session
+ *   (see reopen). Aegis approves nothing on agy's behalf.
+ * - What a process offers is settled when it starts. One that came up
+ *   without reaching Google lists no `auto` mode, refuses it (-32602) and
+ *   goes on doing so after the network is back (seen on 1.5.27, 48 s); a new
+ *   process lists it again.
  * - Since agy 1.5.26 a client's MCP server is no longer loaded into the
  *   prompt tool by tool: the model reaches it through agy's own
  *   `call_mcp_tool` with { ServerName, ToolName, Arguments } (seen on
@@ -167,6 +187,10 @@ interface ActiveAntigravitySession {
   thoughtLevelLabels: Map<string, string>;
   modeIds: Set<string>;
   currentMode?: string;
+  /** This process was started with agy's skip-permissions option. Set from how it was spawned, nowhere else. */
+  fullAccess: boolean;
+  /** A mode this process does not list was already looked for in a new process. */
+  reopenedForMode?: string;
   /** Last requested values agy rejected; not retried every turn. */
   rejectedModel?: string;
   rejectedMode?: string;
@@ -226,6 +250,8 @@ interface PendingStart {
 
 interface AntigravityConnection {
   proc: ChildProcessWithoutNullStreams;
+  /** How this process was started. */
+  fullAccess: boolean;
   rpc: AcpJsonRpcClient;
   binding: SessionBinding;
   imagePrompts: boolean;
@@ -807,6 +833,36 @@ function hasExited(proc: ChildProcessWithoutNullStreams): boolean {
 }
 
 /**
+ * How long a reopen waits for the agy it replaces to be gone. shutdownProcess
+ * signals one that stays after 1 s and kills it after 3.
+ */
+const REOPEN_EXIT_WAIT_MS = 4000;
+
+/** The modes a (re)opened ACP session lists (`modes.availableModes`). */
+function sessionModeIds(record: Record<string, unknown> | null): Set<string> {
+  return new Set(
+    getArray(getRecord(record?.modes)?.availableModes)
+      .map((mode) => getString(getRecord(mode)?.id))
+      .filter(Boolean)
+  );
+}
+
+/** Settles when the process has exited, or after `ms` at the latest. */
+function exited(proc: ChildProcessWithoutNullStreams, ms: number): Promise<void> {
+  if (hasExited(proc)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    function done() {
+      clearTimeout(timer);
+      proc.off('exit', done);
+      resolve();
+    }
+    proc.once('exit', done);
+  });
+}
+
+/**
  * Ends agy the way a closing editor does: close its input, which makes it
  * exit by itself, and only signal a process that stays.
  */
@@ -881,7 +937,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     threadId: string,
     cwd: string,
     resumeSessionId: string | undefined,
-    guard: (proc?: ChildProcessWithoutNullStreams) => void
+    guard: (proc?: ChildProcessWithoutNullStreams) => void,
+    fullAccess: boolean
   ): Promise<AntigravityConnection> {
     const binary = await resolveAntigravityBinary();
     guard();
@@ -889,8 +946,10 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       throw new Error('Antigravity CLI (agy) was not found. Install it or set its path in Settings → Agents → Antigravity.');
     }
 
-    // The unmodified binary, its own `acp` command, the user's environment.
-    const proc = spawn(binary, ['acp'], {
+    // The unmodified binary, its own `acp` command, the user's environment;
+    // for Full Access, agy's own option for it and nothing else.
+    const launchArgs = antigravityAcpArgs(fullAccess);
+    const proc = spawn(binary, launchArgs, {
       cwd,
       env: buildAntigravityEnv(binary),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -1008,7 +1067,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       }
     }
     noteAntigravityAuthState('ready');
-    return { proc, rpc, binding, imagePrompts, embeddedContext, providerSessionId, sessionRecord, stderrTail };
+    return { proc, fullAccess, rpc, binding, imagePrompts, embeddedContext, providerSessionId, sessionRecord, stderrTail };
   }
 
   /** Session config as the (re)opened ACP session reports it. */
@@ -1022,19 +1081,16 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     session.defaultModel = session.model;
     session.rejectedModel = undefined;
     session.rejectedMode = undefined;
-    const modes = getRecord(record?.modes);
-    session.modeIds = new Set(
-      getArray(modes?.availableModes)
-        .map((mode) => getString(getRecord(mode)?.id))
-        .filter(Boolean)
-    );
-    session.currentMode = getString(modes?.currentModeId) || undefined;
+    session.modeIds = sessionModeIds(record);
+    session.currentMode = getString(getRecord(record?.modes)?.currentModeId) || undefined;
+    noteAntigravitySessionModes(session.modeIds);
   }
 
   /** Binds a connection to its session: routing, exit handling, startup state. */
   private bindConnection(session: ActiveAntigravitySession, connection: AntigravityConnection): void {
     const { proc, binding } = connection;
     session.proc = proc;
+    session.fullAccess = connection.fullAccess;
     session.rpc = connection.rpc;
     session.stderrTail = connection.stderrTail;
     session.imagePrompts = connection.imagePrompts;
@@ -1090,7 +1146,23 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     let connection: AntigravityConnection;
     let active: ActiveAntigravitySession;
     try {
-      connection = await this.connect(input.threadId, input.cwd, input.resumeSessionId, guard);
+      const requestedMode = normalizeAntigravityPermissionMode(input.antigravityPermissionMode);
+      const fullAccess = await this.wantsFullAccess(requestedMode);
+      guard();
+      connection = await this.connect(input.threadId, input.cwd, input.resumeSessionId, guard, fullAccess);
+      // The mode asked for is one the catalog lists and this process does
+      // not: it came up without reaching Google (see applyMode). One more
+      // start, before anything is sent to it.
+      const sessionMode = isAntigravityFullAccessMode(requestedMode) ? undefined : requestedMode;
+      const retried = Boolean(
+        sessionMode && !sessionModeIds(connection.sessionRecord).has(sessionMode) && antigravityCatalogOffersMode(sessionMode)
+      );
+      if (retried) {
+        shutdownProcess(connection.proc);
+        await exited(connection.proc, REOPEN_EXIT_WAIT_MS);
+        guard();
+        connection = await this.connect(input.threadId, input.cwd, input.resumeSessionId, guard, fullAccess);
+      }
       active = {
         threadId: input.threadId,
         providerSessionId: connection.providerSessionId,
@@ -1099,8 +1171,10 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         modelLabels: new Map(),
         thoughtLevelLabels: new Map(),
         modeIds: new Set(),
+        fullAccess: connection.fullAccess,
+        ...(retried ? { reopenedForMode: sessionMode } : {}),
         requestedThoughtLevel: normalizeAntigravityThoughtLevel(input.antigravityThoughtLevel),
-        requestedMode: normalizeAntigravityPermissionMode(input.antigravityPermissionMode),
+        requestedMode,
         imagePrompts: connection.imagePrompts,
         embeddedContext: connection.embeddedContext,
         proc: connection.proc,
@@ -1166,15 +1240,44 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     };
   }
 
+  /** Whether a turn in this mode runs in an agy started with its skip-permissions option. */
+  private async wantsFullAccess(mode: string | undefined): Promise<boolean> {
+    if (!isAntigravityFullAccessMode(mode)) return false;
+    if (await antigravitySupportsFullAccess()) return true;
+    // An agy without the option is started as it is, and asks as it always did.
+    console.warn('[Antigravity ACP] this agy has no skip-permissions option; Full Access is not applied.');
+    return false;
+  }
+
+  /**
+   * Starts agy again and reopens the same session in it: for Full Access
+   * turned on or off, which is a choice made when agy is started, or to look
+   * for a mode the running process does not list. Only ever between turns.
+   * The process that is replaced takes the commands it still had running
+   * with it, as a stop does.
+   */
+  private async reopen(session: ActiveAntigravitySession, fullAccess: boolean): Promise<void> {
+    const previous = session.proc;
+    if (!hasExited(previous)) {
+      this.dismissPermissions(session.threadId);
+      shutdownProcess(previous);
+      await exited(previous, REOPEN_EXIT_WAIT_MS);
+    }
+    if (this.sessions.get(session.threadId) !== session) throw new Error('Antigravity session was stopped.');
+    // Whatever becomes of the new process, the old one is not written to again.
+    session.dead ??= { code: previous.exitCode, signal: previous.signalCode };
+    await this.reconnect(session, fullAccess);
+  }
+
   /** agy exited between turns: reopen the same session in a fresh process. */
-  private async reconnect(session: ActiveAntigravitySession): Promise<void> {
+  private async reconnect(session: ActiveAntigravitySession, fullAccess = session.fullAccess): Promise<void> {
     const owned = (proc?: ChildProcessWithoutNullStreams) => {
       if (proc) session.connectingProc = proc;
       if (this.sessions.get(session.threadId) !== session) throw new Error('Antigravity session was stopped.');
     };
     let connection: AntigravityConnection;
     try {
-      connection = await this.connect(session.threadId, session.cwd, session.providerSessionId, owned);
+      connection = await this.connect(session.threadId, session.cwd, session.providerSessionId, owned, fullAccess);
     } finally {
       session.connectingProc = undefined;
     }
@@ -1305,7 +1408,11 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     this.emit({ type: 'status_change', threadId: session.threadId, status: 'running' });
 
     try {
-      if (session.dead) await this.reconnect(session);
+      // Full Access first: it decides which agy process the turn runs in, and
+      // no prompt goes to a process started the other way.
+      const mode = normalizeAntigravityPermissionMode(input.antigravityPermissionMode) ?? session.requestedMode;
+      const fullAccess = await this.wantsFullAccess(mode);
+      if (session.dead || fullAccess !== session.fullAccess) await this.reopen(session, fullAccess);
       await this.applyModel(session, input.model);
       await this.applyThoughtLevel(session, input.antigravityThoughtLevel);
       await this.applyMode(session, input.antigravityPermissionMode);
@@ -1678,10 +1785,25 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
    * agy can change mode on its own (`/plan`, an approved plan).
    */
   private async applyMode(session: ActiveAntigravitySession, mode: string | undefined): Promise<void> {
-    const requested = normalizeAntigravityPermissionMode(mode) ?? session.requestedMode;
-    session.requestedMode = requested;
+    const chosen = normalizeAntigravityPermissionMode(mode) ?? session.requestedMode;
+    session.requestedMode = chosen;
+    // Full Access is how agy was started, not a mode of the session: the
+    // session itself runs in the mode sessions start in (and so leaves Plan).
+    const requested = isAntigravityFullAccessMode(chosen) ? ANTIGRAVITY_DEFAULT_MODE : chosen;
     if (!requested || requested === session.currentMode || requested === session.rejectedMode) {
       return;
+    }
+    // A mode the catalog lists and this process does not: the process came up
+    // without reaching Google (see the header). A new one is tried, once.
+    if (
+      !session.modeIds.has(requested) &&
+      session.reopenedForMode !== requested &&
+      antigravityCatalogOffersMode(requested) &&
+      this.sessions.get(session.threadId) === session
+    ) {
+      session.reopenedForMode = requested;
+      await this.reopen(session, session.fullAccess);
+      if (requested === session.currentMode) return;
     }
     // Only a mode agy offers for this session; anything else keeps its own.
     if (!session.modeIds.has(requested)) {
@@ -2100,10 +2222,12 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
         if (!mode || mode === session.currentMode) break;
         session.currentMode = mode;
         // agy changed mode by itself: the composer follows, and the next
-        // turn does not switch it back.
+        // turn does not switch it back. Back in its starting mode, a session
+        // of an agy started for Full Access is still in Full Access.
         if (!session.settingMode) {
-          session.requestedMode = mode;
-          this.emit({ type: 'permission_mode_changed', threadId: session.threadId, provider: 'antigravity', mode });
+          const reported = session.fullAccess && mode === ANTIGRAVITY_DEFAULT_MODE ? ANTIGRAVITY_FULL_ACCESS_MODE : mode;
+          session.requestedMode = reported;
+          this.emit({ type: 'permission_mode_changed', threadId: session.threadId, provider: 'antigravity', mode: reported });
         }
         break;
       }

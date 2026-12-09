@@ -12,6 +12,10 @@
  * - the prompt response carries the turn's token usage;
  * - session/cancel ends the running prompt with stopReason `cancelled`;
  * - the process exits by itself when its input closes.
+ * And on agy 1.5.27:
+ * - `agy acp --dangerously-skip-permissions` approves every tool permission
+ *   request itself: a call runs without session/request_permission, and the
+ *   session lists the same modes as without the option;
  *
  * - an edit's `diff` entry holds the whole file before and after it, while the
  *   arguments name the passage (`Target` → `Replacement`): a real session's
@@ -24,7 +28,7 @@
  *
  * What a turn does is chosen by words in the prompt (WRITE, RUN, EDIT,
  * WHOLEFILE, WHOLEDIFF, BACKGROUND, THINK, SLOW, CRASH, EXIT_AFTER, REFUSE,
- * FAIL, PLAN, SWITCH_MODE, TITLE); anything else is echoed. After BACKGROUND,
+ * FAIL, PLAN, SWITCH_MODE, SWITCH_DEFAULT, TITLE); anything else is echoed. After BACKGROUND,
  * WAKE_HOLD stops the work agy does by itself in the middle of a step,
  * WAKE_CRASH ends the process there, and WAKE_TWICE has it speak once more
  * after a pause. WAKE_NOW sends the first of that work in the same write as
@@ -37,6 +41,16 @@
  *   FAKE_AGY_FAIL_RESUME    session/resume fails (the session is gone)
  *   FAKE_AGY_NO_RESUME      advertise loadSession only (no session/resume)
  *   FAKE_AGY_NO_ACP         `acp --help` fails (a CLI too old for ACP)
+ *   FAKE_AGY_NO_SKIP_PERMISSIONS  an agy without the skip-permissions option:
+ *                           `acp --help` does not list it and starting with
+ *                           it is an error
+ *   FAKE_AGY_NETWORK        a file read once when the server starts, as agy
+ *                           settles what it offers when it starts: `degraded`
+ *                           (it lists its models and leaves out Auto mode)
+ *                           or `offline` (no models either). Absent or
+ *                           anything else: online. Seen on agy 1.5.27, where
+ *                           a process that started offline went on refusing
+ *                           Auto after the network was back
  *   FAKE_AGY_SLOW_INIT      initialize answers after 400ms
  *   FAKE_AGY_SESSION_ID     id of the next new session
  *   FAKE_AGY_WAKE_MS        how long a BACKGROUND command runs after its turn (80)
@@ -47,7 +61,7 @@
  *                           that name is there, so a test decides the order
  *                           of events instead of racing a timer
  */
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const LOG = process.env.FAKE_AGY_LOG;
@@ -64,7 +78,8 @@ if (args[0] === 'acp' && (args.includes('--help') || args.includes('-h'))) {
     console.error('unknown command: acp');
     process.exit(2);
   }
-  console.log('Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n\nFlags:\n  --login   Log in with Google interactively, then exit (ACP terminal auth)');
+  const skipOption = process.env.FAKE_AGY_NO_SKIP_PERMISSIONS === '1' ? '' : '  --dangerously-skip-permissions    Auto-approve all tool permission requests\n';
+  console.log(`Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n\nFlags:\n${skipOption}  --login                           Log in with Google interactively, then exit (ACP terminal auth)`);
   process.exit(0);
 }
 const printFlagIndex = args.findIndex((arg) => arg === '--print' || arg === '-p');
@@ -178,12 +193,26 @@ if (printFlagIndex >= 0) {
     process.exit(0);
   }
 }
-if (args[0] !== 'acp' || args.length !== 1) {
-  // Aegis must start the server with `acp` (or read-only `--print /usage` / `/credits`): anything else is a bug.
+/** Started with agy's own option for Full Access: every tool permission request is approved by agy itself. */
+const SKIP_PERMISSIONS =
+  args.length === 2 && args[1] === '--dangerously-skip-permissions' && process.env.FAKE_AGY_NO_SKIP_PERMISSIONS !== '1';
+if (args[0] !== 'acp' || (args.length !== 1 && !SKIP_PERMISSIONS)) {
+  // Aegis must start the server with `acp`, alone or with that one option
+  // (or read-only `--print /usage` / `/credits`): anything else is a bug.
   log({ badArgs: args });
   console.error(`fake agy: unexpected arguments ${JSON.stringify(args)}`);
   process.exit(64);
 }
+
+/** What this process could reach when it started; it does not change while it runs. */
+const NETWORK = (() => {
+  try {
+    const value = readFileSync(process.env.FAKE_AGY_NETWORK, 'utf8').trim();
+    return value === 'degraded' || value === 'offline' ? value : 'online';
+  } catch {
+    return 'online';
+  }
+})();
 
 log({ spawn: { args, cwd: process.cwd() } });
 
@@ -198,7 +227,8 @@ const MODES = [
   { id: 'accept-edits', name: 'Accept edits', description: 'Approve file edits in the workspace without asking.' },
   { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
   { id: 'plan', name: 'Plan', description: 'Plan carefully before executing a task.' },
-];
+].filter((mode) => mode.id !== 'auto' || NETWORK === 'online');
+const AUTO_UNAVAILABLE = 'Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet';
 
 /** sessionId → state. A resumed session starts again from the defaults. */
 const sessions = new Map();
@@ -230,6 +260,10 @@ const pauseAt = async (name, ms) => {
 
 const configOptions = (state) => {
   const model = MODELS.find((entry) => entry.value === state.model);
+  // Offline agy has no model list to offer.
+  if (NETWORK === 'offline') {
+    return [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: state.mode, options: MODES.map(({ id, name, description }) => ({ value: id, name, description })) }];
+  }
   return [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: state.model, options: MODELS.map(({ value, name }) => ({ value, name })) },
     ...(model.levels.length > 0
@@ -240,7 +274,7 @@ const configOptions = (state) => {
 };
 const sessionRecord = (sessionId, state) => ({
   sessionId,
-  models: { availableModels: MODELS.map(({ value, name }) => ({ modelId: value, name })), currentModelId: state.model },
+  ...(NETWORK === 'offline' ? {} : { models: { availableModels: MODELS.map(({ value, name }) => ({ modelId: value, name })), currentModelId: state.model } }),
   modes: { currentModeId: state.mode, availableModes: MODES },
   configOptions: configOptions(state),
 });
@@ -281,22 +315,24 @@ const bigFile = (changed) =>
 async function toolCall(sessionId, call, { diff, output }) {
   const base = { toolCallId: call.id, name: call.name, args: call.args, kind: call.kind, title: call.title, rawInput: call.args };
   update(sessionId, { sessionUpdate: 'tool_call', ...base, status: 'in_progress' });
-  update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'pending' });
-  const answer = await ask('session/request_permission', {
-    sessionId,
-    toolCall: { sessionUpdate: 'tool_call', ...base, status: 'pending', ...(diff ? { content: [diff] } : {}) },
-    options: [
-      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-    ],
-  });
-  log({ permission: answer });
-  const outcome = answer?.outcome;
-  if (outcome?.outcome !== 'selected' || outcome.optionId !== 'allow') {
-    update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'failed', rawOutput: { output: 'Denied by the user.' } });
-    return false;
+  if (!SKIP_PERMISSIONS) {
+    update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'pending' });
+    const answer = await ask('session/request_permission', {
+      sessionId,
+      toolCall: { sessionUpdate: 'tool_call', ...base, status: 'pending', ...(diff ? { content: [diff] } : {}) },
+      options: [
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    });
+    log({ permission: answer });
+    const outcome = answer?.outcome;
+    if (outcome?.outcome !== 'selected' || outcome.optionId !== 'allow') {
+      update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'failed', rawOutput: { output: 'Denied by the user.' } });
+      return false;
+    }
+    update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'in_progress' });
   }
-  update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'in_progress' });
   update(sessionId, {
     sessionUpdate: 'tool_call_update',
     ...base,
@@ -430,6 +466,11 @@ async function prompt(id, params) {
   if (/\bSWITCH_MODE\b/.test(text)) {
     state.mode = 'plan';
     update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+  }
+  // agy back in the mode sessions start in, by itself (an approved plan).
+  if (/\bSWITCH_DEFAULT\b/.test(text)) {
+    state.mode = 'default';
+    update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
   }
   if (/\bASK_QUESTION\b/.test(text)) {
     const callId = `call_ask_${++callSeq}`;
@@ -781,6 +822,9 @@ async function handle(message) {
     }
     case 'session/set_mode': {
       const state = sessions.get(params.sessionId);
+      if (state && params.modeId === 'auto' && NETWORK !== 'online') {
+        return send({ id, error: { code: -32602, message: AUTO_UNAVAILABLE } });
+      }
       if (!state || !MODES.some((mode) => mode.id === params.modeId)) {
         return send({ id, error: { code: -32602, message: `Unknown mode: ${params.modeId}` } });
       }
