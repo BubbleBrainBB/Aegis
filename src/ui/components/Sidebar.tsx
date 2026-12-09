@@ -34,13 +34,12 @@ import type {
   PaletteProject,
   PaletteThread,
 } from './search/palette-ranking';
-import { CappedScrollbar } from './CappedScrollbar';
 import { DEFAULT_WORKSPACE_CHANNEL_ID } from '../../shared/types';
 import { getMessageContentBlocks } from '../utils/message-content';
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../utils/sidebar-width';
 import { SessionHistoryButtons } from './SessionHistoryButtons';
 import { SidebarProfileMenu } from './sidebar/SidebarProfileMenu';
-import { SidebarActiveTasks } from './sidebar/SidebarActiveTasks';
+import { SidebarActiveSection } from './sidebar/SidebarActiveTasks';
 import { SidebarBots } from './sidebar/SidebarBots';
 import { SettingsNavPanel } from './settings/Settings';
 import { SidebarUpdateButton } from './sidebar/SidebarUpdateButton';
@@ -174,8 +173,6 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
   const setViewOption = useSidebarViewStore((state) => state.setOption);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const sidebarResizingRef = useRef(false);
-  const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  const [sidebarScrolled, setSidebarScrolled] = useState(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(sidebarWidth);
   const activeSession = activeSessionId ? sessions[activeSessionId] : null;
@@ -562,32 +559,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
 
               <SidebarBots />
 
-              <div className="pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-active-heading>
-                Active
-              </div>
-
-              <div className="relative min-h-0 flex-1">
-                {/* Rows slide under the pinned header, so the edge shows only once they do. */}
-                <div
-                  aria-hidden="true"
-                  data-sidebar-scroll-edge={sidebarScrolled ? 'visible' : 'hidden'}
-                  className={`pointer-events-none absolute inset-x-4 top-0 z-10 h-px bg-[var(--border)] transition-opacity duration-150 ${
-                    sidebarScrolled ? 'opacity-100' : 'opacity-0'
-                  }`}
-                />
-                <div
-                  ref={sidebarScrollRef}
-                  onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
-                  // The right padding keeps the rows' hover and selected fill clear of the
-                  // capped scrollbar thumb (right-1, 7px wide), as Codex leaves a gap there.
-                  className="sidebar-scrollbar h-full overflow-y-auto overflow-x-hidden pb-2 pl-2 pr-4"
-                  data-sidebar-scroll-region
-                >
-                  <SidebarActiveTasks />
-                </div>
-
-                <CappedScrollbar scrollRef={sidebarScrollRef} />
-              </div>
+              <SidebarActiveSection />
             </div>
             )}
           </div>

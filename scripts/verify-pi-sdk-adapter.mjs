@@ -28,8 +28,9 @@ const adapter = read('src/electron/libs/provider/pi-sdk-adapter.ts');
 assert.ok(
   adapter.includes("readonly provider: ProviderKind = 'pi'") &&
     // Computer use rides the same allowlist: its tools are listed and registered together, for chat sessions only.
-    adapter.includes("tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'read_session', SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL, ...DESIGN_TOOL_NAMES, ...PAGE_TOOL_NAMES, ...(offersWorkflows ? [START_WORKFLOW_TOOL, REPORT_STATUS_TOOL, START_SESSION_TOOL, ...piComputerUseToolNames(input.threadId)] : [])]") &&
-    adapter.includes('customTools: [createPiSessionReader(), createPiShowWidget(), createPiWidgetGuide(), ...createPiDesignTools(input.threadId), ...createPiPageTools(input.threadId), ...(offersWorkflows ? [createPiStartSession(input.threadId), createPiStartWorkflow(input.threadId), createPiReportStatus(input.threadId), ...createPiComputerUseTools(input.threadId)] : [])]') &&
+    // Aegis's own tools (start_task…) go only to its conversation, when it runs on Pi.
+    adapter.includes("tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'read_session', SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL, ...DESIGN_TOOL_NAMES, ...PAGE_TOOL_NAMES, ...(offersWorkflows ? [START_WORKFLOW_TOOL, REPORT_STATUS_TOOL, START_SESSION_TOOL, ...piComputerUseToolNames(input.threadId)] : []), ...(isMainBot ? MAIN_BOT_TOOL_NAMES : [])]") &&
+    adapter.includes('customTools: [createPiSessionReader(), createPiShowWidget(), createPiWidgetGuide(), ...createPiDesignTools(input.threadId), ...createPiPageTools(input.threadId), ...(offersWorkflows ? [createPiStartSession(input.threadId), createPiStartWorkflow(input.threadId), createPiReportStatus(input.threadId), ...createPiComputerUseTools(input.threadId)] : []), ...(isMainBot ? createPiMainBotTools() : [])]') &&
     adapter.includes('const offersWorkflows = !getWorkflowSessionPolicy(input.threadId);') &&
     adapter.includes('modelRuntime') &&
     adapter.includes('agentDir: resolvePiAgentDir()'),

@@ -1211,6 +1211,11 @@ export function useComposerAgentSelection(input?: {
     }
     if (input?.provider && input.provider !== provider) {
       setProviderState(input.provider);
+      const nextSelection = resolveModelForProvider(input.provider, input.model);
+      if (nextSelection.model !== model) {
+        setModelState(nextSelection.model);
+      }
+      return;
     }
     if (input?.model !== undefined) {
       const nextSelection = resolveModelForProvider(input?.provider || provider, input.model);

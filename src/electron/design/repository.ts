@@ -1536,6 +1536,13 @@ export class DesignRepository {
       return { id, name, mime: image.mime, width: image.width ?? null, height: image.height ?? null, size: image.bytes.length };
     })();
   }
+  /** Look up the document and revision recorded for a prior operationId receipt, if any. */
+  receiptRevision(sessionId: string, operationId: string): { documentId: string; revision: number } | null {
+    const row = this.db
+      .prepare("SELECT document_id, revision FROM design_receipts WHERE session_id=? AND operation_id=?")
+      .get(sessionId, operationId) as { document_id: string; revision: number } | undefined;
+    return row ? { documentId: row.document_id, revision: row.revision } : null;
+  }
   /** A design's images: what they are (no bytes). */
   assetList(sessionId: string, documentId: string): DesignAssetInfo[] {
     this.access(sessionId, documentId);

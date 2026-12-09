@@ -1,11 +1,16 @@
 import { START_SESSION_TOOL } from '../../shared/follow-up';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'http';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
+import { mkdirSync } from 'fs';
+import { join } from 'path';
 import { buildSessionMcpServer, SESSION_MCP_SERVER_NAME, type SessionMetaResolver } from './session-mcp';
 import { removeKimiMcpServerRaw, upsertKimiMcpServerRaw } from './kimi-mcp-settings';
+import { readJsonConfigForUpdate, writeJsonConfigAtomic } from './json-config-file';
 import { SHOW_WIDGET_TOOL, WIDGET_GUIDE_TOOL } from '../../shared/widget';
 import { DESIGN_TOOL_NAMES } from '../../shared/design-tools';
 import { PAGE_TOOL_NAMES } from '../../shared/pages';
+import { MAIN_BOT_TOOL_NAMES } from '../../shared/main-bot';
+import { isMainBotSession } from './main-bot/tools';
 
 export { SESSION_MCP_SERVER_NAME } from './session-mcp';
 export const SESSION_TOKEN_ENV_VAR = 'AEGIS_SESSION_MCP_TOKEN';
@@ -185,4 +190,57 @@ export async function getSessionReaderCodexArgs(callerSessionId?: string): Promi
     args: ['-c', `mcp_servers.aegis-sessions={url=${JSON.stringify(info.url)},bearer_token_env_var="${SESSION_TOKEN_ENV_VAR}"${caller},enabled=true}`],
     env: callerSessionId ? { [SESSION_CALLER_ENV_VAR]: sessionCallerValue(info.token, callerSessionId) } : {},
   };
+}
+
+/** Private project-level MCP entry name for runtimes that share one global server (OpenCode, Kimi). */
+export const MAIN_BOT_MCP_SERVER_NAME = 'aegis-main-bot';
+
+/**
+ * Gives OpenCode the main bot's tools ONLY inside Aegis Bot's own private folder
+ * (`<userData>/main-bot/opencode.json`), never touching `~/.config/opencode/opencode.json`
+ * or any user project.
+ */
+export async function syncOpenCodeMainBotProjectMcp(cwd: string, sessionId: string): Promise<void> {
+  if (!cwd || !isMainBotSession(sessionId)) return;
+  const info = await ensureSessionHttpServer();
+  mkdirSync(cwd, { recursive: true });
+  const configPath = join(cwd, 'opencode.json');
+  const existing = readJsonConfigForUpdate<Record<string, unknown>>(configPath);
+  const mcp = existing.mcp && typeof existing.mcp === 'object' && !Array.isArray(existing.mcp)
+    ? { ...(existing.mcp as Record<string, unknown>) }
+    : {};
+  mcp[MAIN_BOT_MCP_SERVER_NAME] = {
+    type: 'remote',
+    url: `${info.url}?tools=${MAIN_BOT_TOOL_NAMES.join(',')}`,
+    headers: {
+      Authorization: `Bearer ${info.token}`,
+      [SESSION_CALLER_HEADER]: sessionCallerValue(info.token, sessionId),
+    },
+  };
+  writeJsonConfigAtomic(configPath, { ...existing, mcp }, { mode: 0o600 });
+}
+
+/**
+ * Gives Kimi Code the main bot's tools ONLY inside Aegis Bot's own private folder
+ * (`<userData>/main-bot/.kimi-code/mcp.json`), never touching `~/.kimi-code/mcp.json`
+ * or `~/.kimi/mcp.json`.
+ */
+export async function syncKimiMainBotProjectMcp(cwd: string, sessionId: string): Promise<void> {
+  if (!cwd || !isMainBotSession(sessionId)) return;
+  const info = await ensureSessionHttpServer();
+  const dir = join(cwd, '.kimi-code');
+  mkdirSync(dir, { recursive: true });
+  const configPath = join(dir, 'mcp.json');
+  const existing = readJsonConfigForUpdate<Record<string, unknown>>(configPath);
+  const mcpServers = existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)
+    ? { ...(existing.mcpServers as Record<string, unknown>) }
+    : {};
+  mcpServers[MAIN_BOT_MCP_SERVER_NAME] = {
+    url: `${info.url}?tools=${MAIN_BOT_TOOL_NAMES.join(',')}`,
+    bearerTokenEnvVar: SESSION_TOKEN_ENV_VAR,
+    headers: {
+      [SESSION_CALLER_HEADER]: sessionCallerValue(info.token, sessionId),
+    },
+  };
+  writeJsonConfigAtomic(configPath, { ...existing, mcpServers }, { mode: 0o600 });
 }

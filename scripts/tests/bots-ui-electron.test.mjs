@@ -26,7 +26,7 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Tooltip} from '@base-ui-components/react/tooltip';
 import {Toaster} from 'sonner';
-import {SidebarActiveTasks} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
+import {SidebarActiveSection} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
 import {SidebarBots} from '/src/ui/components/sidebar/SidebarBots.tsx';
 import {EnvironmentBotSection, EnvironmentBotTaskSection} from '/src/ui/components/bots/EnvironmentBotSection.tsx';
 import {SubSessionCard} from '/src/ui/components/follow-up/SubSessionCard.tsx';
@@ -67,8 +67,7 @@ function Harness(){
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
  <aside className="aegis-sidebar" style={{width:250,flexShrink:0,padding:'8px 0',background:'var(--app-sidebar-panel)'}}>
   <SidebarBots/>
-  <div className="pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]">Active</div>
-  <div className="px-2"><SidebarActiveTasks/></div>
+  <SidebarActiveSection/>
  </aside>
  <main style={{flex:1,padding:'20px 28px',overflow:'auto'}}>
   <div data-qa="title" style={{display:'flex',height:40,alignItems:'center'}}><SessionTitleActions session={release} showMenu={false} tasksCrumb/></div>
@@ -126,7 +125,7 @@ app.whenReady().then(async()=>{
   // Bots: one row each, in the order they were made, with the face each was given.
   const rows=await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>[e.dataset.sessionId,e.querySelector("[data-bot-avatar]").dataset.botAvatar,e.querySelector("span.truncate").textContent,(e.querySelector("[data-task-needs-you]")||{}).textContent||null,!!e.querySelector("[data-bot-working]"),!!e.querySelector("[data-task-age]")])');
   assert.deepEqual(rows,[
-   ['release','circle:orange','Release',null,false,true],
+   ['release','circle:orange','Release',null,false,false],
    ['watch','squircle:blue','PR watch','Needs you',false,false],
    ['docs','blob:green','Docs',null,true,false],
   ]);
@@ -152,7 +151,7 @@ app.whenReady().then(async()=>{
   // The main bot marked a task for the person: one line that names the task and how it now stands, and opens it. One it could not mark says why.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=marked] [data-main-bot-task-line=status]")].map(e=>[e.textContent,(e.querySelector("[data-main-bot-task-status]")||{dataset:{}}).dataset.mainBotTaskStatus||null,e.firstElementChild.tagName,e.firstElementChild.title])'),[
    ['Marked Check the changelogCompleted','completed','BUTTON',''],
-   ['Could not mark #131',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
+   ['Could not mark Draft the 0.1.0 notes',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
   ]);
   // A task a bot does says in its card who does it and who gave it; any other task says nothing.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-card]")].map(e=>[e.dataset.botTaskCard,e.querySelector("[data-bot-task-done-by]").textContent,e.querySelector("[data-bot-task-given-by]").textContent])'),[

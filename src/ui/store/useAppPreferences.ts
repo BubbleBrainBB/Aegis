@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { DEFAULT_APP_PREFERENCES, type AppPreferences } from '../../shared/app-preferences';
 
 export const useAppPreferences = create<AppPreferences>(() => ({ ...DEFAULT_APP_PREFERENCES }));
+/** Whether the saved preferences have been read once: until then the defaults stand in for them. */
+export const useAppPreferencesLoaded = create<{ loaded: boolean }>(() => ({ loaded: false }));
 let sequence = 0;
 let writes: Promise<void> = Promise.resolve();
 let subscribers = 0;
@@ -11,6 +13,7 @@ export async function refreshAppPreferences(): Promise<void> {
   const request = ++sequence;
   const preferences = await window.electron.getAppPreferences();
   if (request === sequence) useAppPreferences.setState(preferences);
+  useAppPreferencesLoaded.setState({ loaded: true });
 }
 
 export function subscribeAppPreferences(): () => void {
@@ -19,6 +22,7 @@ export function subscribeAppPreferences(): () => void {
     unsubscribe = window.electron.onAppPreferencesChanged(preferences => {
       sequence++;
       useAppPreferences.setState(preferences);
+      useAppPreferencesLoaded.setState({ loaded: true });
     });
     void refreshAppPreferences().catch(() => {});
   }

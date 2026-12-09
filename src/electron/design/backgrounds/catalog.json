@@ -1,0 +1,772 @@
+[
+  {
+    "id": "obsidian-cobalt-arc",
+    "name": "Obsidian Cobalt Arc",
+    "tone": "dark",
+    "style": "glow",
+    "palette": [
+      "#070a12",
+      "#17387a",
+      "#5b8cff",
+      "#dce7ff"
+    ],
+    "tags": [
+      "developer",
+      "cobalt",
+      "blue",
+      "clean",
+      "modern",
+      "minimal",
+      "saas",
+      "studio"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Deep obsidian canvas with a restrained cobalt studio arc sweeping along the right edge.",
+    "file": "obsidian-cobalt-arc.jpg",
+    "thumbFile": "obsidian-cobalt-arc-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "midnight-amber-ember",
+    "name": "Midnight Amber Ember",
+    "tone": "dark",
+    "style": "glow",
+    "palette": [
+      "#0c0a09",
+      "#4a2511",
+      "#d97736",
+      "#f5cfa0"
+    ],
+    "tags": [
+      "warm",
+      "amber",
+      "copper",
+      "candlelit",
+      "editorial",
+      "luxury",
+      "cinematic"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Smoked charcoal ground illuminated by a warm amber-copper horizon glow on the lower right.",
+    "file": "midnight-amber-ember.jpg",
+    "thumbFile": "midnight-amber-ember-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "pine-mist-horizon",
+    "name": "Pine Mist Horizon",
+    "tone": "dark",
+    "style": "aurora",
+    "palette": [
+      "#0a120f",
+      "#1c3b30",
+      "#63a88a",
+      "#d7efe2"
+    ],
+    "tags": [
+      "forest",
+      "sage",
+      "emerald",
+      "calm",
+      "organic",
+      "fintech",
+      "premium"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "top",
+    "description": "Deep evergreen ground with a calm misty sage ribbon rising softly from the lower horizon.",
+    "file": "pine-mist-horizon.jpg",
+    "thumbFile": "pine-mist-horizon-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "graphite-silver-beam",
+    "name": "Graphite Silver Beam",
+    "tone": "dark",
+    "style": "glow",
+    "palette": [
+      "#0b0c0e",
+      "#1e2126",
+      "#6b7280",
+      "#e5e7eb"
+    ],
+    "tags": [
+      "monochrome",
+      "silver",
+      "metallic",
+      "hardware",
+      "minimal",
+      "industrial",
+      "clean"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "center",
+    "description": "Matte graphite dark surface lit by a crisp overhead architectural silver light beam.",
+    "file": "graphite-silver-beam.jpg",
+    "thumbFile": "graphite-silver-beam-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "nordic-aurora-veil",
+    "name": "Nordic Aurora Veil",
+    "tone": "dark",
+    "style": "aurora",
+    "palette": [
+      "#080c14",
+      "#163d4d",
+      "#3e92a3",
+      "#8cd3c5"
+    ],
+    "tags": [
+      "aurora",
+      "maritime",
+      "teal",
+      "calm",
+      "arctic",
+      "atmosphere",
+      "cinematic"
+    ],
+    "slots": [
+      "hero",
+      "section"
+    ],
+    "textZone": "left",
+    "description": "Night-sky slate washed by a diagonal veil of muted arctic teal and sea-glass light.",
+    "file": "nordic-aurora-veil.jpg",
+    "thumbFile": "nordic-aurora-veil-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "velvet-plum-dusk",
+    "name": "Velvet Plum Dusk",
+    "tone": "dark",
+    "style": "mesh",
+    "palette": [
+      "#100b14",
+      "#381e40",
+      "#8f4f6e",
+      "#e5b8b7"
+    ],
+    "tags": [
+      "editorial",
+      "plum",
+      "rose",
+      "luxury",
+      "warm",
+      "creative",
+      "fashion"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Deep fig-plum shadow blended with a restrained dusty rose and warm quartz sheen on the right.",
+    "file": "velvet-plum-dusk.jpg",
+    "thumbFile": "velvet-plum-dusk-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "indigo-blueprint-grid",
+    "name": "Indigo Blueprint Grid",
+    "tone": "dark",
+    "style": "geometric",
+    "palette": [
+      "#0a1020",
+      "#162340",
+      "#3b5ba5",
+      "#93b4ff"
+    ],
+    "tags": [
+      "architectural",
+      "grid",
+      "blueprint",
+      "developer",
+      "technical",
+      "structured",
+      "lines"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Precision deep-indigo technical grid fading softly into an illuminated right-side glow.",
+    "file": "indigo-blueprint-grid.jpg",
+    "thumbFile": "indigo-blueprint-grid-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "charcoal-topography",
+    "name": "Charcoal Topography",
+    "tone": "dark",
+    "style": "geometric",
+    "palette": [
+      "#0d0f10",
+      "#1c2023",
+      "#3b4248",
+      "#8c969e"
+    ],
+    "tags": [
+      "contour",
+      "lines",
+      "industrial",
+      "minimal",
+      "monochrome",
+      "editorial",
+      "architecture"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Matte charcoal canvas etched with fine concentric topographic contour lines fading right.",
+    "file": "charcoal-topography.jpg",
+    "thumbFile": "charcoal-topography-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "alpine-dusk-ridge",
+    "name": "Alpine Dusk Ridge",
+    "tone": "dark",
+    "style": "landscape",
+    "palette": [
+      "#0c111a",
+      "#1b273b",
+      "#384c6b",
+      "#8aa2c4"
+    ],
+    "tags": [
+      "alpine",
+      "mountain",
+      "dusk",
+      "calm",
+      "cinematic",
+      "minimal",
+      "horizon"
+    ],
+    "slots": [
+      "hero",
+      "section"
+    ],
+    "textZone": "top",
+    "description": "Layered monochrome slate-blue mountain ridges receding into a quiet dusk sky with clean upper copy space.",
+    "file": "alpine-dusk-ridge.jpg",
+    "thumbFile": "alpine-dusk-ridge-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "desert-twilight-dune",
+    "name": "Desert Twilight Dune",
+    "tone": "dark",
+    "style": "landscape",
+    "palette": [
+      "#120e0d",
+      "#33221c",
+      "#7a4b38",
+      "#d49a76"
+    ],
+    "tags": [
+      "warm",
+      "terracotta",
+      "dusk",
+      "dune",
+      "editorial",
+      "cinematic",
+      "calm"
+    ],
+    "slots": [
+      "hero",
+      "section"
+    ],
+    "textZone": "top",
+    "description": "Deep umber twilight sky over sweeping warm terracotta silhouettes, leaving an open upper third for display type.",
+    "file": "desert-twilight-dune.jpg",
+    "thumbFile": "desert-twilight-dune-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "smoked-film-grain",
+    "name": "Smoked Film Grain",
+    "tone": "dark",
+    "style": "grain",
+    "palette": [
+      "#111214",
+      "#1d1f23",
+      "#2e3138",
+      "#525864"
+    ],
+    "tags": [
+      "grain",
+      "film",
+      "matte",
+      "editorial",
+      "minimal",
+      "neutral",
+      "subtle"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "anywhere",
+    "description": "Tactile matte smoked-slate surface with subtle photographic grain and barely-there edge vignetting.",
+    "file": "smoked-film-grain.jpg",
+    "thumbFile": "smoked-film-grain-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "espresso-silk-fold",
+    "name": "Espresso Silk Fold",
+    "tone": "dark",
+    "style": "mesh",
+    "palette": [
+      "#120e0b",
+      "#2b211a",
+      "#6b5340",
+      "#c7ae93"
+    ],
+    "tags": [
+      "espresso",
+      "warm",
+      "coffee",
+      "luxury",
+      "hospitality",
+      "craft",
+      "editorial"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Rich dark espresso backdrop with soft warm bronze-linen folds glowing across the right side.",
+    "file": "espresso-silk-fold.jpg",
+    "thumbFile": "espresso-silk-fold-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "warm-plaster-paper",
+    "name": "Warm Plaster Paper",
+    "tone": "light",
+    "style": "texture",
+    "palette": [
+      "#f6f2ea",
+      "#ede6d8",
+      "#ddd3c0",
+      "#8c7a62"
+    ],
+    "tags": [
+      "paper",
+      "bookish",
+      "warm",
+      "cream",
+      "editorial",
+      "literary",
+      "plaster",
+      "linen"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "anywhere",
+    "description": "Fine warm book-paper and lime-plaster ground with delicate tonal warmth and tactile micro-grain.",
+    "file": "warm-plaster-paper.jpg",
+    "thumbFile": "warm-plaster-paper-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "alabaster-sky-wash",
+    "name": "Alabaster Sky Wash",
+    "tone": "light",
+    "style": "mesh",
+    "palette": [
+      "#fafbfd",
+      "#e8f0fb",
+      "#c7dcf8",
+      "#7ba7eb"
+    ],
+    "tags": [
+      "clean",
+      "saas",
+      "blue",
+      "sky",
+      "minimal",
+      "calm",
+      "modern",
+      "air"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Crisp alabaster white with an airy pale-cobalt daylight wash drifting across the upper right.",
+    "file": "alabaster-sky-wash.jpg",
+    "thumbFile": "alabaster-sky-wash-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "champagne-sunlit-mist",
+    "name": "Champagne Sunlit Mist",
+    "tone": "light",
+    "style": "glow",
+    "palette": [
+      "#fdfbf7",
+      "#f7ecdc",
+      "#efc99e",
+      "#d99a64"
+    ],
+    "tags": [
+      "warm",
+      "champagne",
+      "sunlit",
+      "cream",
+      "lifestyle",
+      "editorial",
+      "soft"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Sunlit ivory ground kissed by a gentle champagne-apricot studio glow along the right margin.",
+    "file": "champagne-sunlit-mist.jpg",
+    "thumbFile": "champagne-sunlit-mist-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "sage-botanical-veil",
+    "name": "Sage Botanical Veil",
+    "tone": "light",
+    "style": "mesh",
+    "palette": [
+      "#f8fbf9",
+      "#e4f0ea",
+      "#b8d8c8",
+      "#6da68c"
+    ],
+    "tags": [
+      "mint",
+      "sage",
+      "health",
+      "fintech",
+      "calm",
+      "fresh",
+      "clean",
+      "organic"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Near-white botanical paper tinted with soft seafoam-sage atmosphere on the upper right.",
+    "file": "sage-botanical-veil.jpg",
+    "thumbFile": "sage-botanical-veil-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "gallery-stone-grid",
+    "name": "Gallery Stone Grid",
+    "tone": "light",
+    "style": "geometric",
+    "palette": [
+      "#fafaf9",
+      "#f1f0ec",
+      "#dcdad3",
+      "#a3a098"
+    ],
+    "tags": [
+      "architectural",
+      "swiss",
+      "grid",
+      "minimal",
+      "editorial",
+      "clean",
+      "mineral",
+      "lines"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "anywhere",
+    "description": "Swiss-gallery off-white canvas with hairline architectural grid lines softening toward the center.",
+    "file": "gallery-stone-grid.jpg",
+    "thumbFile": "gallery-stone-grid-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "lilac-porcelain-haze",
+    "name": "Lilac Porcelain Haze",
+    "tone": "light",
+    "style": "mesh",
+    "palette": [
+      "#fbfaff",
+      "#eee8fb",
+      "#d5c7f4",
+      "#9e84df"
+    ],
+    "tags": [
+      "lilac",
+      "lavender",
+      "pastel",
+      "soft",
+      "modern",
+      "saas",
+      "clean"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Porcelain-white ground softly brushed with pale lilac and periwinkle light on the right.",
+    "file": "lilac-porcelain-haze.jpg",
+    "thumbFile": "lilac-porcelain-haze-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "rose-quartz-editorial",
+    "name": "Rose Quartz Editorial",
+    "tone": "light",
+    "style": "glow",
+    "palette": [
+      "#fdfafa",
+      "#f7e9e8",
+      "#e9c4c2",
+      "#c88b87"
+    ],
+    "tags": [
+      "rose",
+      "blush",
+      "editorial",
+      "fashion",
+      "beauty",
+      "warm",
+      "soft"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Warm alabaster surface washed with an understated dusty rose-quartz blush along the lower right.",
+    "file": "rose-quartz-editorial.jpg",
+    "thumbFile": "rose-quartz-editorial-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "mineral-slate-grain",
+    "name": "Mineral Slate Grain",
+    "tone": "light",
+    "style": "grain",
+    "palette": [
+      "#f4f5f7",
+      "#e6e8ec",
+      "#cfd4dc",
+      "#8b93a1"
+    ],
+    "tags": [
+      "mineral",
+      "slate",
+      "grey",
+      "clean",
+      "neutral",
+      "hardware",
+      "minimal",
+      "grain"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "anywhere",
+    "description": "Cool anodized-aluminum and mineral-slate off-white with fine even grain and subtle top-down light.",
+    "file": "mineral-slate-grain.jpg",
+    "thumbFile": "mineral-slate-grain-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "morning-ridge-mist",
+    "name": "Morning Ridge Mist",
+    "tone": "light",
+    "style": "landscape",
+    "palette": [
+      "#f7f9fc",
+      "#e1eaf4",
+      "#b8cbe0",
+      "#7e9ab8"
+    ],
+    "tags": [
+      "alpine",
+      "morning",
+      "mist",
+      "mountain",
+      "calm",
+      "minimal",
+      "horizon"
+    ],
+    "slots": [
+      "hero",
+      "section"
+    ],
+    "textZone": "top",
+    "description": "Airy morning sky over translucent blue-grey misty ridges, keeping the top half open for crisp dark typography.",
+    "file": "morning-ridge-mist.jpg",
+    "thumbFile": "morning-ridge-mist-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "sunlit-contour-paper",
+    "name": "Sunlit Contour Paper",
+    "tone": "light",
+    "style": "geometric",
+    "palette": [
+      "#faf8f4",
+      "#efe9dd",
+      "#d8cebc",
+      "#a69880"
+    ],
+    "tags": [
+      "contour",
+      "lines",
+      "warm",
+      "paper",
+      "editorial",
+      "architecture",
+      "minimal"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Warm archival paper traced with delicate sweeping contour arcs across the right side.",
+    "file": "sunlit-contour-paper.jpg",
+    "thumbFile": "sunlit-contour-paper-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "citrus-dawn-ribbon",
+    "name": "Citrus Dawn Ribbon",
+    "tone": "light",
+    "style": "aurora",
+    "palette": [
+      "#fffcf7",
+      "#fdecd6",
+      "#f7b97c",
+      "#ee854b"
+    ],
+    "tags": [
+      "citrus",
+      "warm",
+      "energetic",
+      "sunset",
+      "consumer",
+      "playful",
+      "dawn"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "left",
+    "description": "Bright cream-white ground energized by a soft tangerine and sunlit peach aurora ribbon along the right edge.",
+    "file": "citrus-dawn-ribbon.jpg",
+    "thumbFile": "citrus-dawn-ribbon-t.jpg",
+    "width": 1600,
+    "height": 1000
+  },
+  {
+    "id": "linen-editorial-grain",
+    "name": "Linen Editorial Grain",
+    "tone": "light",
+    "style": "texture",
+    "palette": [
+      "#f7f5f0",
+      "#ece8df",
+      "#dad3c5",
+      "#9c9282"
+    ],
+    "tags": [
+      "linen",
+      "fabric",
+      "texture",
+      "bookish",
+      "minimal",
+      "warm",
+      "quiet"
+    ],
+    "slots": [
+      "hero",
+      "section",
+      "card"
+    ],
+    "textZone": "anywhere",
+    "description": "Fine woven-linen warm neutral backdrop with soft corner vignetting for calm editorial pages and cards.",
+    "file": "linen-editorial-grain.jpg",
+    "thumbFile": "linen-editorial-grain-t.jpg",
+    "width": 1600,
+    "height": 1000
+  }
+]

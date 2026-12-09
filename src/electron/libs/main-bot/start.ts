@@ -5,6 +5,25 @@ import { REMOTE_PERMISSION_MODES } from '../../../shared/remote/agent-catalog';
 import { resolveAgent } from '../../feishu/agent-settings';
 
 /**
+ * The agent fields of a task the bot starts on this Mac: the model, permission
+ * mode and effort the composer would start that agent with, the model the bot
+ * named winning. `usualModel`: the work it goes on with ran on the agent's
+ * usual model, so the composer's model is left out too and the agent picks.
+ */
+export function localStartSettings(
+  provider: string,
+  model: string | undefined,
+  usualModel: boolean,
+  desktop: Record<string, string>,
+): ReturnType<typeof resolveAgent>['payload'] {
+  const { payload } = resolveAgent({ provider, ...(model ? { model } : {}) }, desktop);
+  if (!usualModel || model) return payload;
+  // The effort the composer keeps per model was for its model: the agent's own goes with its usual one.
+  const perModel = /(ReasoningEffort|ThinkingLevel|ThoughtLevel|ThinkingEffort|FastMode)$/;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'model' && !perModel.test(key))) as typeof payload;
+}
+
+/**
  * What a task the bot starts on another Mac runs with: the model the bot named,
  * and the permission mode this Mac's composer would start that agent with, as a
  * task started here gets. Without the mode that Mac starts the agent on its own

@@ -156,8 +156,9 @@ async function probeMimoAuth(binaryPath: string): Promise<MimoRuntimeStatus['aut
 }
 
 /** Shared and briefly cached: the picker, settings and every turn gate ask at once. */
-export async function getMimoRuntimeStatus(): Promise<MimoRuntimeStatus> {
-  if (statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
+/** `force`: look now, past the brief cache, as when someone may just have signed in. */
+export async function getMimoRuntimeStatus(force = false): Promise<MimoRuntimeStatus> {
+  if (!force && statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
     return statusCache.status;
   }
   if (statusInflight) {

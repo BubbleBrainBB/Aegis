@@ -108,7 +108,9 @@ async function checkRules(): Promise<void> {
     }
     assert.deepEqual(PAGE_TOOL_NAMES.filter((toolName) => !isPageReadTool(toolName)), ['page_create', 'page_update', 'page_reply']);
     assert.match(adapter, /const readsPages = isPageReadTool\(toolName\) \|\| isPageReadTool\(toolCall\.name\) \|\| isPageReadTool\(toolCall\.title\);/, 'only page tools that read skip the permission card');
-    assert.match(adapter, /if \(\(canvasTool && ACP_DESIGN_MCP_TOOLS\.has\(canvasTool\)\) \|\| readsPages\) \{/, 'the canvas tools and page reads, nothing else, are answered without a card');
+    // Aegis's own tools (start_task…) are answered too, and only in Aegis's conversation.
+    assert.match(adapter, /const isMainBotTool = isMainBotSession\(session\.threadId\) && \(isMainBotToolName\(toolName\) \|\| isMainBotToolName\(toolCall\.name\) \|\| isMainBotToolName\(toolCall\.title\)\);/, "Aegis's tools skip the card only in its own conversation");
+    assert.match(adapter, /if \(\(canvasTool && ACP_DESIGN_MCP_TOOLS\.has\(canvasTool\)\) \|\| readsPages \|\| isMainBotTool\) \{/, "the canvas tools, page reads and Aegis's own tools, nothing else, are answered without a card");
     for (const forbidden of ['start_workflow', 'start_session', 'propose_follow_up', 'withdraw_follow_up', 'read_session', 'report_status', 'show_widget', 'design_project_create', 'design_skill', 'design_starter_copy']) {
       assert.equal(registered.includes(forbidden), false, `${forbidden} is never offered to Antigravity`);
     }

@@ -5,7 +5,8 @@ import { AppearanceControls } from './AppearanceControls';
 import { findSettings, type SettingsSearchEntry } from './settings-search';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { Keyboard, Server, Settings as SettingsIcon, Sun, ChartColumn, User, PlugZap, Bot, Image, Trash2, Globe, Monitor, MousePointer } from '../icons';
+import { Keyboard, Server, Settings as SettingsIcon, Sun, ChartColumn, User, PlugZap, Bot, Image, Trash2, Globe, Monitor, MousePointer, Users } from '../icons';
+import { BotsSettingsContent } from './BotsSettings';
 import { useAppStore } from '../../store/useAppStore';
 import { ClaudeUsageSettingsContent } from './ClaudeUsageSettings';
 import { AgentRuntimeSettings } from './AgentRuntimeSettings';
@@ -33,6 +34,7 @@ const SETTINGS_TABS = {
     description: '',
     icon: <SettingsIcon className="w-4 h-4" />,
   },
+  bots: { label: 'Bots', title: 'Bots', description: '', icon: <Users className="w-4 h-4" /> },
   connections: { label: 'Connections', title: 'Connections', description: '', icon: <Monitor className="w-4 h-4" /> },
   appearance: { label: 'Appearance', title: 'Appearance', description: '', icon: <Sun className="w-4 h-4" /> },
   shortcuts: { label: 'Keyboard shortcuts', title: 'Keyboard shortcuts', description: '', icon: <Keyboard className="w-4 h-4" /> },
@@ -78,7 +80,7 @@ const SETTINGS_TABS = {
 type SettingsTabKey = keyof typeof SETTINGS_TABS;
 
 const SETTINGS_NAV_GROUPS: { label: string; tabs: SettingsTabKey[] }[] = [
-  { label: 'Personal', tabs: ['general', 'appearance', 'shortcuts', 'profile', 'usage'] },
+  { label: 'Personal', tabs: ['general', 'bots', 'appearance', 'shortcuts', 'profile', 'usage'] },
   { label: 'Integrations', tabs: ['connections', 'browser', 'computer-use', 'mcp', 'providers', 'bridge'] },
 ];
 
@@ -293,7 +295,7 @@ export function Settings() {
     <div className="aegis-settings flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <main ref={mainRef} className="aegis-settings-panel min-h-0 min-w-0 flex-1 overflow-y-auto select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text">
         <div
-          className={`aegis-settings-content ${['mcp', 'browser', 'computer-use', 'bridge', 'usage', 'profile'].includes(resolvedActiveSettingsTab) ? 'settings-standard' : ''} mx-auto w-full px-8 pb-12 pt-11 ${resolvedActiveSettingsTab === 'usage' ? 'max-w-[1000px]' : 'max-w-[792px]'}`}
+          className={`aegis-settings-content ${['mcp', 'browser', 'computer-use', 'bridge', 'usage', 'profile', 'bots'].includes(resolvedActiveSettingsTab) ? 'settings-standard' : ''} mx-auto w-full px-8 pb-12 pt-11 ${resolvedActiveSettingsTab === 'usage' ? 'max-w-[1000px]' : 'max-w-[792px]'}`}
         >
           {/* The MCP page renders its own header (runtime name). */}
           {resolvedActiveSettingsTab !== 'mcp' ? (
@@ -306,6 +308,7 @@ export function Settings() {
           ) : null}
 
           {resolvedActiveSettingsTab === 'general' && <GeneralSettingsContent />}
+          {resolvedActiveSettingsTab === 'bots' && <BotsSettingsContent />}
           {resolvedActiveSettingsTab === 'connections' && <RemoteCompanionSettings />}
           {resolvedActiveSettingsTab === 'shortcuts' && <KeyboardShortcutsSettings />}
           {resolvedActiveSettingsTab === 'appearance' && (

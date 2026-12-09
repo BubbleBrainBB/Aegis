@@ -47,6 +47,8 @@ export interface HostClientOptions {
 const REQUEST_TIMEOUT = 30000;
 const PAIRING_TIMEOUT = 125000;
 const COMMAND_TTL = 300000;
+/** How long after a command went unanswered, or was still under way, the host is asked how it ended. */
+const COMMAND_RECHECK = 3000;
 const SILENCE_LIMIT = 15000;
 const DIRECT_TIMEOUT = 1500;
 const UPGRADE_INTERVAL = 60000;
@@ -69,6 +71,8 @@ export class RemoteHostClient {
   private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   /** Sent or waiting to send. Kept across connections: the host answers a repeat from its journal. */
   private commands = new Map<string, { request: CommandFields; resolve(result: CommandResult): void }>();
+  /** The one pending ask, per command, of how it ended there. */
+  private rechecks = new Map<string, ReturnType<typeof setTimeout>>();
   private subscribed?: string;
   private tail?: HistoryTail;
   private seq = 0;
@@ -251,6 +255,9 @@ export class RemoteHostClient {
     }, SILENCE_LIMIT / 3);
     if (hello.snapshot) this.applySnapshot(hello.snapshot);
     else void this.refresh();
+    // A new connection sends every open command again; asks timed on the old one are let go.
+    for (const timer of this.rechecks.values()) clearTimeout(timer);
+    this.rechecks.clear();
     for (const id of this.commands.keys()) void this.sendCommand(id);
     for await (const data of channel.messages) {
       this.heardAt = Date.now();
@@ -398,14 +405,44 @@ export class RemoteHostClient {
     if (!entry || !this.channel) return;
     try {
       const result = (await this.request(entry.request)) as CommandResult;
+      // Still under way there (a second copy of it arrived first): asked again in a moment.
+      if (result?.state === "accepted") return this.recheck(commandId);
       this.commands.delete(commandId);
       entry.resolve(result);
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      // No answer: it may have run. The next connection asks again under the same id.
-      if (code === "DISCONNECTED" || code === "TIMEOUT" || code === "Connection closed") return;
+      // No answer in time on a connection that holds: it may still be running there, so ask how it ended.
+      if (code === "TIMEOUT") return this.recheck(commandId);
+      // No connection: it may have run. The next connection asks again under the same id.
+      if (code === "DISCONNECTED" || code === "Connection closed") return;
       this.commands.delete(commandId);
       entry.resolve({ commandId, state: "rejected", error: code });
     }
+  }
+  /**
+   * Asks the host how a command ended, until it has, it expires, or the
+   * connection goes (the next one sends it again). The host answers from its
+   * journal: a command it never got is sent again, under the same id.
+   */
+  private recheck(commandId: string) {
+    if (this.rechecks.has(commandId)) return;
+    const timer = setTimeout(async () => {
+      if (this.rechecks.get(commandId) === timer) this.rechecks.delete(commandId);
+      if (!this.commands.has(commandId) || !this.channel) return;
+      let found: unknown;
+      try {
+        found = await this.request({ method: "command.get", commandId });
+      } catch {
+        return this.recheck(commandId);
+      }
+      const entry = this.commands.get(commandId);
+      if (!entry) return;
+      if (found === null) return void this.sendCommand(commandId);
+      const result = found as CommandResult | undefined;
+      if (!result || typeof result !== "object" || result.commandId !== commandId || result.state === "accepted") return this.recheck(commandId);
+      this.commands.delete(commandId);
+      entry.resolve(result);
+    }, COMMAND_RECHECK);
+    this.rechecks.set(commandId, timer);
   }
 }

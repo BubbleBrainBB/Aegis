@@ -127,6 +127,9 @@ export const requestSchema = z.discriminatedUnion("method", [
       projectId: id,
       provider: providerSchema,
       prompt: z.string().trim().min(1).max(32000),
+      /** What the agent reads in place of the prompt (the prompt with what Aegis adds); the task shows the prompt. A Mac that predates it refuses the whole command. */
+      brief: z.string().trim().min(1).max(64000).optional(),
+      title: z.string().trim().min(1).max(120).optional(),
       settings: taskSettingsSchema.optional(),
       worktree: z.boolean().optional(),
       attachmentIds,

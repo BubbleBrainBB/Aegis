@@ -405,7 +405,7 @@ export interface DesignAPI {
   /** Deletes a design for good; its chats stay. */
   remove(input: { documentId: string }): Promise<boolean>;
   /** Writes chosen boards and a README into the project (.aegis/design/<design>/) for implementing. */
-  handoff(input: { sessionId: string; documentId: string; boardIds?: string[] }): Promise<{
+  handoff(input: { sessionId: string; documentId: string; boardIds?: string[]; format?: "reference" | "clean-html" | "react" }): Promise<{
     folder: string;
     files: string[];
     boards: { name: string; file: string; width: number; height: number }[];

@@ -12,6 +12,17 @@ import { adherenceWarnings } from "./adherence";
 import { designSlides, isDesignDeck } from "../../shared/design-deck";
 import { resolveFrameAssets, type DesignSystemPack } from "../../shared/design-system-pack";
 import { designLogicOf } from "../../shared/design-component";
+import { clearDesignChecks, moveDesignChecks } from "./check-tracker";
+import {
+  MEASURE_EXTENT_SCRIPT,
+  MEASURE_INTRINSIC_WIDTH_SCRIPT,
+  MEASURE_OVERFLOW_SCRIPT,
+  solveFitSize,
+  type ContentExtent,
+  type ContentProbe,
+  type FitAxes,
+  type FitSolveResult,
+} from "./fit";
 
 let repository: DesignRepository | undefined;
 export function getDesignRepository() {
@@ -33,6 +44,7 @@ export function getDesignRepository() {
 /** A deleted conversation's designs go with it; best effort, never blocks the delete. */
 export function deleteSessionDesigns(sessionId: string) {
   try {
+    clearDesignChecks(sessionId);
     getDesignRepository().deleteSession(sessionId);
   } catch (error) {
     console.warn("Failed to remove the session from its designs:", error);
@@ -44,6 +56,7 @@ export function moveSessionDesigns(from: string, to: string) {
   try {
     getDesignRepository().moveSession(from, to);
     moveDesignFocus(from, to);
+    moveDesignChecks(from, to);
   } catch (error) {
     console.warn("Failed to move the draft's designs:", error);
   }
@@ -391,6 +404,140 @@ export function designPdf(
         return new Uint8Array(
           await w.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, margins: { marginType: "none" } }),
         );
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", stop);
+        capturePage.unhandle();
+        stop();
+        await isolated.clearStorageData().catch(() => {});
+      }
+    });
+  captureTail = job;
+  return job;
+}
+
+/**
+ * Measure a saved board's rendered content extent in an isolated Chromium window
+ * and solve fitted board dimensions for `fitToContent` ("height" | "width" | "both").
+ */
+export function measureBoardSize(
+  sessionId: string,
+  documentId: string,
+  boardId: string,
+  axes: FitAxes,
+  signal?: AbortSignal,
+): Promise<FitSolveResult> {
+  const job = captureTail
+    .catch(() => {})
+    .then(async (): Promise<FitSolveResult> => {
+      signal?.throwIfAborted();
+      const d = getDesignRepository().read(sessionId, documentId);
+      const b = d.boards.find((x) => x.id === boardId);
+      if (!b) return { ok: false, error: "Board not found." };
+      if (!b.html.trim()) return { ok: false, error: "fitToContent needs HTML in the board first." };
+      const system = renderSystemFor(d);
+      const partition = `design-fit-${randomUUID()}`;
+      const isolated = electronSession.fromPartition(partition);
+      isolated.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+      const frameHtml = designFrameHtml(b.html, randomUUID(), false, { system });
+      const capturePage = serveHtmlOnceInPartition(isolated, frameHtml);
+      const w = new BrowserWindow({
+        show: false,
+        frame: false,
+        enableLargerThanScreen: true,
+        width: b.width,
+        height: b.height,
+        useContentSize: true,
+        webPreferences: {
+          partition,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          backgroundThrottling: false,
+        },
+      });
+      w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      w.webContents.on("will-navigate", (e) => e.preventDefault());
+      const stop = () => {
+        if (!w.isDestroyed()) w.destroy();
+      };
+      const timeout = setTimeout(stop, 20_000);
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+        const loaded = await Promise.race([
+          w.loadURL(capturePage.url).then(
+            () => true,
+            (error) => {
+              if (w.isDestroyed()) return false;
+              throw error;
+            },
+          ),
+          new Promise<false>((resolve) => setTimeout(() => resolve(false), RUNTIME_READY_MS + 3_000)),
+        ]);
+        if (!loaded || w.isDestroyed()) {
+          return { ok: false, error: "fitToContent timed out waiting for the board to load." };
+        }
+        // Wait for interactive board runtime (window.__aegisRuntime lives in the main world, not CHECKS_WORLD).
+        const rendered = await Promise.race([
+          w.webContents.executeJavaScript("window.__aegisRuntime?window.__aegisRuntime.ready.then(()=>true):true").catch(() => true),
+          new Promise<false>((resolve) => setTimeout(() => resolve(false), RUNTIME_READY_MS)),
+        ]);
+        if (!rendered || w.isDestroyed()) {
+          return { ok: false, error: "fitToContent timed out waiting for the board runtime to finish rendering." };
+        }
+        await Promise.race([
+          w.webContents.executeJavaScriptInIsolatedWorld(CHECKS_WORLD, [{ code: READY_SCRIPT }]).catch(() => null),
+          new Promise((r) => setTimeout(r, RUNTIME_READY_MS)),
+        ]);
+        const settleFrame = async () => {
+          if (w.isDestroyed()) throw new Error("measurement window timed out");
+          await w.webContents.executeJavaScriptInIsolatedWorld(CHECKS_WORLD, [
+            { code: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))" },
+          ]);
+        };
+        const setViewport = async (width: number, height: number) => {
+          if (w.isDestroyed()) throw new Error("measurement window timed out");
+          const vw = Math.max(100, Math.round(width));
+          const vh = Math.max(100, Math.round(height));
+          // Use Chromium device emulation so macOS/Windows/Linux screen work-area bounds never clamp tall viewports.
+          w.webContents.enableDeviceEmulation({
+            screenPosition: "desktop",
+            screenSize: { width: vw, height: vh },
+            viewPosition: { x: 0, y: 0 },
+            viewSize: { width: vw, height: vh },
+            deviceScaleFactor: 1,
+            scale: 1,
+          });
+          await settleFrame();
+        };
+        const probe: ContentProbe = {
+          async height(width, vh) {
+            await setViewport(width, vh);
+            return (await w.webContents.executeJavaScriptInIsolatedWorld(CHECKS_WORLD, [
+              { code: MEASURE_EXTENT_SCRIPT },
+            ])) as ContentExtent;
+          },
+          async width(maxWidth, vh) {
+            await setViewport(maxWidth, vh);
+            const measured = (await w.webContents.executeJavaScriptInIsolatedWorld(CHECKS_WORLD, [
+              { code: MEASURE_INTRINSIC_WIDTH_SCRIPT },
+            ])) as number;
+            return Number.isFinite(measured) && measured > 0 ? measured : maxWidth;
+          },
+          async overflow(width, height) {
+            await setViewport(width, height);
+            return (await w.webContents.executeJavaScriptInIsolatedWorld(CHECKS_WORLD, [
+              { code: MEASURE_OVERFLOW_SCRIPT },
+            ])) as { width: number; height: number };
+          },
+        };
+        return await solveFitSize({ width: b.width, height: b.height }, axes, probe);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return {
+          ok: false,
+          error: `fitToContent failed to measure board: ${error instanceof Error ? error.message : String(error)}`,
+        };
       } finally {
         clearTimeout(timeout);
         signal?.removeEventListener("abort", stop);
