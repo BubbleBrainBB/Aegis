@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { AgentProvider, SessionStartPayload } from '../../../shared/types';
 import { MainBotMemory } from '../main-bot/memory';
 import { BotService, type BotAutomation, type BotChatLine, type BotSession } from './service';
+import { withBotDefaults } from './defaults';
 import { BotStore, type BotDb, type LegacyBotRoutine } from './store';
 
 /** What the main process lends bots: the same entry points the composer uses. */
@@ -20,7 +21,8 @@ export interface BotDeps {
   /** Why a bot cannot be made on an agent; null when it can. */
   agentRefusal(provider: string): string | null;
   /** What the composer would start a conversation on an agent with: its model, permission mode and effort. */
-  agentDefaults(provider: AgentProvider): Partial<SessionStartPayload>;
+  /** What the composer would start `provider` with, on `model` when one is given. */
+  agentDefaults(provider: AgentProvider, model?: string): Partial<SessionStartPayload>;
   /** Puts a conversation's agent on an empty thread; false while a turn of it runs. `automatic`: its context filled up. */
   freshThread(sessionId: string, automatic: boolean): boolean;
   /** What was said in a conversation, oldest first. */
@@ -98,7 +100,8 @@ export function setupBots(needs: BotDeps): BotService {
       const provider = input.provider as AgentProvider;
       const id = await needs.start(
         {
-          ...needs.agentDefaults(provider),
+          // What the composer would start this agent with, under what the person picked for the bot.
+          ...withBotDefaults(needs.agentDefaults(provider), provider, input.defaults, (model) => needs.agentDefaults(provider, model)),
           provider,
           title: input.title,
           prompt: input.shown,

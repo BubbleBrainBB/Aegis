@@ -34,6 +34,8 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
   const broadcasts: FollowUpProposalView[] = [];
   /** The session each start took its agent, model and permission settings from. */
   const inherited: string[] = [];
+  /** Per inherited read: whether it was for a task of the bot whose conversation it is (which takes the bot's defaults). */
+  const inheritedForBot: boolean[] = [];
   let provisions = 0;
   let nextChild = 0;
   const worktrees = new Set<string>();
@@ -56,8 +58,9 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
     isBusy: (id) => sessions.get(id)?.status === 'running',
     getSession: (id) => sessions.get(id) ?? null,
     history: (id) => histories.get(id) ?? [],
-    inheritedOptions: (id) => {
+    inheritedOptions: (id, forBot) => {
       inherited.push(id);
+      inheritedForBot.push(forBot === true);
       return { provider: 'claude', claudeAccessMode: 'acceptEdits' as SessionStartPayload['claudeAccessMode'] };
     },
     permissionMode: () => 'acceptEdits',
@@ -82,7 +85,7 @@ function setup(options: { startResult?: 'ok' | 'null-after-create' | 'throw'; pr
     broadcast: (view) => broadcasts.push(view),
   };
   const service = new FollowUpService(store, host);
-  return { db, store, service, host, sessions, histories, starts, continues, broadcasts, worktrees, inherited, provisions: () => provisions };
+  return { db, store, service, host, sessions, histories, starts, continues, broadcasts, worktrees, inherited, inheritedForBot, provisions: () => provisions };
 }
 
 function typed(prompt: string, workflowPrompt?: string): StreamMessage {
@@ -144,6 +147,7 @@ test('start creates one session in a worktree with the parent settings and a fix
   assert.equal(result.proposal?.status, 'started');
   assert.equal(t.starts.length, 1);
   const payload = t.starts[0];
+  assert.deepEqual(t.inheritedForBot, [false], 'an ordinary session goes on as its parent does, whatever a bot set for its tasks');
   assert.equal(payload.cwd, '/repo/.worktrees/1', 'the session runs in the worktree, not the project');
   assert.equal(payload.worktreePath, '/repo/.worktrees/1');
   assert.equal(payload.envMode, 'worktree');
@@ -718,6 +722,7 @@ test('a bot asks another bot: a task of that bot, on its agent, without the pers
   assert.deepEqual([row.bot_id, row.provider, row.model, row.kind, row.place], ['bot-rel', 'claude', 'haiku', 'session', 'worktree']);
   // It runs with the other bot's own settings, not the asker's.
   assert.equal(t.inherited.at(-1), 'rel-chat');
+  assert.equal(t.inheritedForBot.at(-1), true, "a task of that bot takes what was set for its tasks");
   assert.equal(t.starts.length, 1);
   assert.equal(t.starts[0].prompt, question.prompt, 'the task shows the question only');
   assert.match(t.starts[0].effectivePrompt ?? '', /^# Task from another bot/);

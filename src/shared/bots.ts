@@ -77,8 +77,49 @@ export interface BotInfo {
   avatarColor: BotAvatarColor;
   /** Its own folder, outside every project. */
   folder: string;
+  /**
+   * The model its tasks run on: null when none was set (its tasks take its
+   * conversation's model, as before defaults existed), '' for the agent's own
+   * default.
+   */
+  defaultModel: string | null;
+  /** The reasoning level its tasks run at, in its agent's own words; null when none was set (the composer's level for that model, or the agent's own). */
+  defaultEffort: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** What a bot's tasks run on unless a task names another model. */
+export interface BotDefaults {
+  model: string | null;
+  effort: string | null;
+}
+
+/**
+ * The start-payload field a reasoning level goes in, per agent; null for an
+ * agent that takes none. The names are the session start payload's.
+ */
+export function botEffortField(provider: string): string | null {
+  switch (provider) {
+    case 'claude': return 'claudeReasoningEffort';
+    case 'codex': return 'codexReasoningEffort';
+    case 'grok': return 'grokReasoningEffort';
+    case 'deepseek': return 'deepseekReasoningEffort';
+    case 'bubble': return 'bubbleThinkingLevel';
+    case 'devin': return 'devinThoughtLevel';
+    case 'mimo': return 'mimoReasoningEffort';
+    case 'minimax': return 'minimaxThinkingEffort';
+    case 'antigravity': return 'antigravityThoughtLevel';
+    case 'kimi': return 'kimiThinking';
+    default: return null;
+  }
+}
+
+/** Defaults as they are kept: a model of one line (or '' for the agent's own), a level of one word. */
+export function botDefaultsOf(model: unknown, effort: unknown): BotDefaults {
+  const cleanModel = typeof model === 'string' ? model.replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+  const cleanEffort = typeof effort === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(effort.trim()) ? effort.trim() : null;
+  return { model: cleanModel, effort: cleanEffort };
 }
 
 /** Who gave a bot a task: the main bot, the person themselves, another bot that asked it, or an automation it runs on a schedule. */
@@ -113,6 +154,9 @@ export interface BotDraft {
 export interface BotCreateDraft extends BotDraft {
   /** The agent's id (`claude`, `codex`, …). It cannot be changed afterwards. */
   provider: string;
+  /** The model and reasoning level its conversation starts on and its tasks run on; left out, the composer's choice for that agent. */
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
   /** Made by the main bot for the person, and why, in a sentence. Left out when the person made it. */
   madeByMainBot?: { brief: string };
 }

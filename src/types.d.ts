@@ -172,6 +172,8 @@ declare global {
       /** Put a bot's agent on an empty thread; refused while it works. The app does this by itself when the bot's context fills up, and offers it nowhere: this is for scripts that check it. */
       freshContext: (botId: string) => Promise<import('./shared/bots').BotResult<Record<never, never>>>;
       update: (botId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
+      /** What a bot's new tasks run on: model null for its conversation's, '' for its agent's own; level null for the composer's. */
+      setDefaults: (botId: string, defaults: import('./shared/bots').BotDefaults) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
       remove: (botId: string) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
       notes: (botId: string) => Promise<import('./shared/bots').BotNoteInfo[]>;
     };

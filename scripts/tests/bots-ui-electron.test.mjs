@@ -253,13 +253,20 @@ app.whenReady().then(async()=>{
   await type('[data-bot-dialog] input','Ada');
   await type('[data-bot-role-input]','Developer');
   await type('[data-bot-instructions-input]','Fix bugs.\\nRun the tests first.');
-  await js('document.querySelector("[data-bot-agent] button").click()');await delay(150);
-  await js('[...document.querySelectorAll("[data-bot-agent] .popover-surface button")].find(b=>b.textContent.trim()==="Codex").click()');await delay(150);
+  // Runs on, Model and Reasoning effort: one grouped block, each a menu whose pick carries a check only.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-defaults] > button, [data-bot-defaults] > div")].map(e=>e.firstElementChild.textContent)'),['Runs on','Model','Reasoning effort']);
+  assert.equal(await js('document.querySelector("[data-bot-default-model]").textContent'),'ModelDefault');
+  await js('document.querySelector("[data-bot-agent]").click()');await delay(150);
+  // Only the Runs on menu is open, so its Codex row is the one there.
+  await js('document.querySelector("[data-bot-choice-menu] [data-bot-choice=codex]").click()');await delay(150);
+  assert.equal(await js('document.querySelector("[data-bot-agent]").textContent'),'Runs onCodex');
   await screenshot('new-bot-dialog');
   await js('document.querySelector("[data-bot-dialog] button[type=submit]").click()');await delay(400);
   assert.equal(await js('!!document.querySelector("[data-bot-dialog]")'),false,'created: the dialog closes');
   const draft=created[1];
   assert.deepEqual([draft.name,draft.role,draft.instructions,draft.provider],['Ada','Developer','Fix bugs.\\nRun the tests first.','codex']);
+  // Default for both: nothing set, the bot runs as before.
+  assert.deepEqual([draft.defaultModel,draft.defaultEffort],[null,null]);
   // It is opened, and listed with the bots.
   assert.equal(await js('window.qa.app.getState().activeSessionId'),'task1');
   assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>e.dataset.sessionId)'),['release','watch','docs','plain','task1']);

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../../shared/bots';
+import type { BotCreateDraft, BotDefaults, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../../shared/bots';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
 
 /** Unique, non-empty bot ids whose task lists are folded in the sidebar. */
@@ -37,6 +37,8 @@ type BotState = {
   /** Make a bot from nothing, on the agent the draft names. */
   create: (draft: BotCreateDraft) => Promise<BotResult<{ bot: BotInfo; started: boolean }>>;
   update: (botId: string, draft: BotDraft) => Promise<BotResult<{ bot: BotInfo }>>;
+  /** What a bot's new tasks run on. */
+  setDefaults: (botId: string, defaults: BotDefaults) => Promise<BotResult<{ bot: BotInfo }>>;
   remove: (botId: string) => Promise<BotResult<{ sessionId: string }>>;
   toggleBotCollapsed: (botId: string) => void;
   setBotCollapsed: (botId: string, collapsed: boolean) => void;
@@ -131,6 +133,12 @@ export const useBotStore = create<BotState>()(
       update: async (botId, draft) => {
         const result = await window.electron.bots.update(botId, draft);
         if (result.ok) await get().refresh();
+        return result;
+      },
+
+      setDefaults: async (botId, defaults) => {
+        const result = await window.electron.bots.setDefaults(botId, defaults);
+        if (result.ok) set((state) => ({ bots: state.bots.map((bot) => (bot.id === botId ? result.bot : bot)) }));
         return result;
       },
 

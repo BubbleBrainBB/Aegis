@@ -130,8 +130,10 @@ export interface MainBotStart {
   project: MainBotProject | null;
   agent: string;
   model?: string;
-  /** No model given means the agent's usual one, never the composer's: the work it goes on with ran on that. */
+  /** No model given means the agent's usual one, never the composer's: the work it goes on with ran on that, or the bot was set to its agent's own. */
   usualModel?: boolean;
+  /** The reasoning level the bot doing it was set to, in its agent's own words; left out, the composer's level for the model. */
+  effort?: string;
   title: string;
   /** What the task's conversation shows. */
   prompt: string;
@@ -153,8 +155,14 @@ export interface MainBotBot {
   /** The agent it runs on, for good: its id and its name. */
   agent: string;
   agentLabel: string;
-  /** The model its own conversation runs on, which its tasks take too. */
+  /** The model its tasks run on: the one set for it, else its own conversation's. */
   model?: string | null;
+  /**
+   * What the person set for its tasks on its settings page or when making it:
+   * model null when none was set (then `model` is its conversation's), '' for
+   * the agent's own; the reasoning level null when none was set.
+   */
+  defaults?: { model: string | null; effort: string | null } | null;
   /** Its own conversation. */
   sessionId: string;
   /** The titles of its tasks at work now. */
@@ -170,6 +178,8 @@ export interface MainBotBots {
   taskContext(botId: string, elsewhere?: string): string;
   /** The task is the bot's from now on. */
   assign(botId: string, taskId: string): void;
+  /** The id of the bot whose task it is; null for none. */
+  ofTask?(taskId: string): string | null;
 }
 
 /**
@@ -1290,6 +1300,30 @@ export class MainBotService {
       : json({ saved: written.saved.name, description: written.saved.description, bytes: written.saved.bytes });
   }
 
+  /** Whether the task is one the bot did. */
+  private ownTask(bot: MainBotBot, taskId: string): boolean {
+    try {
+      return this.host.bots?.ofTask?.(taskId) === bot.id;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The reasoning level a bot was set to, for a task on `model`: kept when the
+   * task runs on the model it was set for (Claude takes the same levels on
+   * every model), dropped when another model was named, where the composer's
+   * level for that model applies as before.
+   */
+  private botEffort(bot: MainBotBot | null, model: string | undefined, usualModel: boolean): string | undefined {
+    const defaults = bot?.defaults;
+    if (!bot || !defaults?.effort) return undefined;
+    if (bot.agent === 'claude') return defaults.effort;
+    const setFor = defaults.model === null ? (bot.model ?? '') : defaults.model;
+    const runsOn = usualModel ? '' : (model ?? '');
+    return same(runsOn, setFor) || runsOn === setFor ? defaults.effort : undefined;
+  }
+
   async startTask(args: StartTaskArgs): Promise<ToolOutcome> {
     if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const title = args.title?.trim() ?? '';
@@ -1330,6 +1364,8 @@ export class MainBotService {
     // Which agent and model do the work is the person's to change: a turn a report began goes on
     // only on the agent and model the task it follows ran on.
     let model = args.model?.trim() || bot?.model || undefined;
+    // The bot was set to its agent's own model: no model, and never the composer's either.
+    let botUsualModel = !args.model?.trim() && bot?.defaults?.model === '';
     const follows = this.turn()?.typed === true ? null : this.followedTask(args.follows);
     if (follows && 'error' in follows) return fail(follows.error);
     const followed = follows as ReportedTask | null;
@@ -1340,11 +1376,18 @@ export class MainBotService {
         // Its model, unless another is named: then that is a change.
         if (args.model?.trim() && !same(args.model, ran.model)) return fail(this.switchRefusal(followed, `the model ${args.model.trim()}`));
         model = ran.model;
+        botUsualModel = false;
       } else if (model) {
-        // It ran on its agent's usual model: one named here, or the bot's own, may not be that one.
-        return fail(this.switchRefusal(followed, `the model ${model}`, 'it ran on its agent\'s usual model, so another cannot be told apart from it'));
+        if (!args.model?.trim() && bot && this.ownTask(bot, followed.id)) {
+          // Its own work goes on as it ran, on its agent's usual model, whatever model its tasks were set to since.
+          model = undefined;
+        } else {
+          // It ran on its agent's usual model: one named here, or another bot's own, may not be that one.
+          return fail(this.switchRefusal(followed, `the model ${model}`, 'it ran on its agent\'s usual model, so another cannot be told apart from it'));
+        }
       }
     }
+    const effort = this.botEffort(bot, model, botUsualModel);
     const picked = await this.pickAgent(device, project, bot ? bot.agent : args.agent, model);
     if ('error' in picked) {
       // The bot keeps its agent wherever it works: where that agent cannot work, the person decides.
@@ -1363,8 +1406,9 @@ export class MainBotService {
       project,
       agent: picked.provider,
       ...(model ? { model } : {}),
-      // Going on from work that ran on its agent's usual model: that one, not the composer's pick.
-      ...(followed?.ran && !followed.ran.model ? { usualModel: true } : {}),
+      // Going on from work that ran on its agent's usual model, or a bot set to it: that one, not the composer's pick.
+      ...((followed?.ran && !followed.ran.model) || botUsualModel ? { usualModel: true } : {}),
+      ...(effort ? { effort } : {}),
       title,
       prompt,
       effectivePrompt: taskBrief(prompt) + (bot ? this.botTaskContext(bot, device.id === null ? undefined : device.name) : ''),

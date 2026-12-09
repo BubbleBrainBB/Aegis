@@ -1,16 +1,16 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE } from '../../../shared/main-bot';
 import type { AgentProvider } from '../../../shared/types';
 import { subscribeAppPreferences } from '../../store/useAppPreferences';
 import { useAppStore } from '../../store/useAppStore';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
 import { PROVIDERS } from '../../utils/provider';
-import { openTask } from '../../utils/task-state';
 import { AgentProviderLogo } from '../AgentProviderLogo';
 import { BotAvatar } from '../bots/BotAvatar';
 import { openCreateBotDialog } from '../bots/BotDialog';
 import { ChevronRight, Lock, Plus } from '../icons';
 import { openMainBotAgentDialog, useMainBotProvider } from '../main-bot/MainBotAgent';
+import { BotSettingsPage } from './BotSettingsPage';
 import { SettingsGroup, SettingsRow } from './SettingsPrimitives';
 
 function labelOf(provider: AgentProvider): string {
@@ -24,6 +24,10 @@ export function BotsSettingsContent() {
   const provider = useMainBotProvider();
   const bots = useBotStore((state) => state.bots);
   const sessions = useAppStore((state) => state.sessions);
+  // A bot's row opens its own page here; its conversation is one click further.
+  const [openBotId, setOpenBotId] = useState<string | null>(null);
+  const openBot = openBotId ? bots.find((bot) => bot.id === openBotId) : undefined;
+  if (openBot) return <BotSettingsPage key={openBot.id} bot={openBot} onBack={() => setOpenBotId(null)} />;
 
   return (
     <div className="space-y-8">
@@ -75,7 +79,7 @@ export function BotsSettingsContent() {
                   key={bot.id}
                   type="button"
                   data-settings-bot={bot.id}
-                  onClick={() => openTask(bot.sessionId)}
+                  onClick={() => setOpenBotId(bot.id)}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-secondary)]"
                 >
                   <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={22} />

@@ -31,6 +31,9 @@ import { MAIN_BOT_MEMORY_LIMITS, MainBotMemory } from '../../src/electron/libs/m
 import { STARTUP_FAILED, localStartSettings, remoteStartSettings, startTaskSession } from '../../src/electron/libs/main-bot/start';
 import { MainBotStore, type MainBotDb } from '../../src/electron/libs/main-bot/store';
 import { mainBotTurnOptions } from '../../src/electron/libs/main-bot/tools';
+import { withBotDefaults } from '../../src/electron/libs/bots/defaults';
+import { resolveAgent } from '../../src/electron/feishu/agent-settings';
+import { codexLevelHere, remoteTaskPayload } from '../../src/electron/remote/task-payload';
 
 /** The notes listed in full: with the message that opens a context, and now and then after. */
 const NOTES_IN_FULL = /Your notes(?:: none yet| \(read_memory shows one in full)/;
@@ -200,6 +203,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
         },
         taskContext: (botId: string, elsewhere?: string) => `\n\n<aegis_bot>\nYou do this task as ${bots.find((bot) => bot.id === botId)?.name}${elsewhere ? `, on ${elsewhere}` : ''}.\n</aegis_bot>`,
         assign: (botId: string, taskId: string) => void world.assigned.push([botId, taskId]),
+        ofTask: (taskId: string) => world.assigned.find(([, task]) => task === taskId)?.[0] ?? null,
       };
     },
     tellMain: async (label, text) => {
@@ -977,6 +981,170 @@ async function main() {
     await bot.checkRemote();
     assert.equal(world.told.length, 3);
     assert.match(world.told[2].text, /done once more/);
+  }
+
+  // --- A bot's defaults: what its new tasks run on, set on its settings page; a model named for one task still wins ---
+  {
+    const { bot, world } = setup();
+    world.bots = [
+      // Bob: set to Opus 5.5 at Extra High, though its conversation runs on Fable 5.2.
+      { id: 'bot-bob', name: 'Bob', role: 'Developer', instructions: '', agent: 'claude', agentLabel: 'Claude', model: 'claude-opus-5-5', defaults: { model: 'claude-opus-5-5', effort: 'xhigh' }, sessionId: 'bot-chat-bob', working: [] },
+      // Ada: a level only, on its conversation's model.
+      { ...ADA, defaults: { model: null, effort: 'high' } },
+      // Hano: its agent's own model, at a level.
+      { id: 'bot-hano', name: 'Hano', role: 'Designer', instructions: '', agent: 'codex', agentLabel: 'Codex', model: null, defaults: { model: '', effort: 'low' }, sessionId: 'bot-chat-hano', working: [] },
+      // Rel: made before, nothing set.
+      { id: 'bot-rel', name: 'Release', role: 'Releases', instructions: '', agent: 'claude', agentLabel: 'Claude', model: 'claude-fable-5-2', sessionId: 'bot-chat-rel', working: [] },
+    ];
+    ok(await bot.startTask({ title: 'Fix', prompt: 'x', project: '/code/coworker', bot: 'Bob' }));
+    assert.equal(world.starts.at(-1)!.model, 'claude-opus-5-5');
+    assert.equal(world.starts.at(-1)!.effort, 'xhigh', 'the level set for the bot, with no message to it');
+    assert.equal(world.starts.at(-1)!.usualModel, undefined);
+    // A model named for this one task wins; Claude takes the bot's level on it too.
+    ok(await bot.startTask({ title: 'Quick', prompt: 'x', project: '/code/coworker', bot: 'Bob', model: 'claude-haiku-5-5' }));
+    assert.equal(world.starts.at(-1)!.model, 'claude-haiku-5-5');
+    assert.equal(world.starts.at(-1)!.effort, 'xhigh');
+    ok(await bot.startTask({ title: 'Check', prompt: 'x', project: '/code/coworker', bot: 'Ada' }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-5.2-codex');
+    assert.equal(world.starts.at(-1)!.effort, 'high');
+    // Another model named for one task: the level set was for its own model, so the composer's for that one applies.
+    ok(await bot.startTask({ title: 'Try', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-6' }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-6');
+    assert.equal(world.starts.at(-1)!.effort, undefined);
+    ok(await bot.startTask({ title: 'Same', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'GPT-5.2-codex' }));
+    assert.equal(world.starts.at(-1)!.effort, 'high', 'its own model named again is no other model');
+    // Set to its agent's own model: no model, never the composer's, and its level.
+    ok(await bot.startTask({ title: 'Draw', prompt: 'x', project: '/code/coworker', bot: 'Hano' }));
+    assert.equal(world.starts.at(-1)!.model, undefined);
+    assert.equal(world.starts.at(-1)!.usualModel, true);
+    assert.equal(world.starts.at(-1)!.effort, 'low');
+    ok(await bot.startTask({ title: 'Draw more', prompt: 'x', project: '/code/coworker', bot: 'Hano', model: 'gpt-6' }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-6');
+    assert.equal(world.starts.at(-1)!.usualModel, undefined);
+    assert.equal(world.starts.at(-1)!.effort, undefined);
+    // A bot made before, with nothing set, starts as it did.
+    ok(await bot.startTask({ title: 'Notes', prompt: 'x', project: '/code/coworker', bot: 'Release' }));
+    assert.equal(world.starts.at(-1)!.model, 'claude-fable-5-2');
+    assert.equal('effort' in world.starts.at(-1)!, false);
+    assert.equal('usualModel' in world.starts.at(-1)!, false);
+
+    // What the task starts with: the bot's level in place of the composer's, in that agent's own field.
+    const composer = {
+      'cowork.preferredClaudeModel': 'claude-fable-5-2',
+      'cowork.preferredClaudeReasoningEfforts': JSON.stringify({ 'claude-fable-5-2': 'xhigh', 'claude-opus-5-5': 'medium' }),
+      'cowork.preferredCodexReasoningEfforts': JSON.stringify({ 'gpt-6': 'minimal' }),
+    };
+    assert.equal(localStartSettings('claude', 'claude-opus-5-5', false, composer).claudeReasoningEffort, 'medium', 'none set: the composer\'s for that model');
+    assert.equal(localStartSettings('claude', 'claude-opus-5-5', false, composer, 'xhigh').claudeReasoningEffort, 'xhigh');
+    assert.equal(localStartSettings('claude', 'claude-opus-5-5', false, composer, 'xhigh').model, 'claude-opus-5-5');
+    const own = localStartSettings('codex', undefined, true, composer, 'low');
+    assert.equal('model' in own, false);
+    assert.equal(own.codexReasoningEffort, 'low');
+    assert.equal(localStartSettings('codex', 'gpt-6', false, composer).codexReasoningEffort, 'minimal');
+    assert.equal('effort' in localStartSettings('qoder', undefined, false, {}, 'high'), false, 'an agent with no level takes none');
+    // Another Mac takes a level for Claude and Codex; the rest start on their own there.
+    assert.deepEqual(remoteStartSettings('claude', 'claude-opus-5-5', {}, 'xhigh'), { model: 'claude-opus-5-5', effort: 'xhigh' });
+    assert.deepEqual(remoteStartSettings('codex', undefined, {}, 'low'), { effort: 'low' });
+    // R10-12: another Mac reads the level for Bubble, Devin, MiMo and MiniMax too, and checks it against its own catalog.
+    for (const [provider, field] of [['bubble', 'bubbleThinkingLevel'], ['devin', 'devinThoughtLevel'], ['mimo', 'mimoReasoningEffort'], ['minimax', 'minimaxThinkingEffort'], ['codex', 'codexReasoningEffort'], ['claude', 'claudeReasoningEffort']] as const) {
+      const sent = remoteStartSettings(provider, 'some-model', {}, 'high');
+      assert.deepEqual(sent, { model: 'some-model', effort: 'high' }, provider);
+      const there = remoteTaskPayload(provider, { settings: sent }) as Record<string, unknown>;
+      assert.equal(there[field], 'high', `${provider}: the level arrives in ${field}`);
+      assert.equal(there.model, 'some-model');
+    }
+    // B5: that Mac checks a Codex level against its own catalog for the model it runs (its default when none is named).
+    const there = { defaultModel: 'gpt-small', availableModels: [
+      { name: 'gpt-small', isDefault: true, supportedReasoningLevels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }] },
+      { name: 'gpt-big', isDefault: false, supportedReasoningLevels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'xhigh' }] },
+      { name: 'gpt-unlisted-levels', isDefault: false },
+    ] };
+    const arrives = (model: string | undefined, effort: string) => {
+      const payload = remoteTaskPayload('codex', { settings: remoteStartSettings('codex', model, {}, effort) }) as { model?: string; codexReasoningEffort?: string };
+      return codexLevelHere(payload.codexReasoningEffort, payload.model, there);
+    };
+    assert.equal(arrives(undefined, 'xhigh'), undefined, "Default there takes no xhigh: it starts at that model's own level, not a refused turn");
+    assert.equal(arrives(undefined, 'high'), 'high');
+    assert.equal(arrives('gpt-big', 'xhigh'), 'xhigh');
+    assert.equal(arrives('gpt-unlisted-levels', 'xhigh'), 'xhigh', 'a model it cannot describe keeps the level');
+    assert.equal(arrives('gpt-not-there', 'xhigh'), 'xhigh', 'nor one it does not list');
+    assert.equal(codexLevelHere('xhigh', undefined, { availableModels: [{ name: 'only', isDefault: true, supportedReasoningLevels: [{ effort: 'low' }] }] }), undefined, 'no default named: the one marked default');
+    assert.equal(codexLevelHere(undefined, 'gpt-big', there), undefined);
+    // Agents that Mac starts at their own level are sent none; none set, none sent.
+    assert.equal(remoteStartSettings('kimi', undefined, {}, 'on'), undefined);
+    assert.equal(remoteStartSettings('grok', undefined, {}, 'high'), undefined);
+    assert.deepEqual(remoteStartSettings('bubble', 'some-model', {}), { model: 'some-model' });
+  }
+
+  // --- Every way a bot's task starts ends on the same model and level: the final model, the composer's level for it, then the bot's ---
+  {
+    // The composer is on A at low, and keeps high for B; Kimi thinks high for its pick.
+    const desktop = {
+      'cowork.preferredCodexModel': 'gpt-a',
+      'cowork.preferredCodexReasoningEfforts': JSON.stringify({ 'gpt-a': 'low', 'gpt-b': 'high' }),
+      'cowork.preferredKimiModel': 'k-thinker',
+      'cowork.preferredKimiThinking': 'high',
+    };
+    const composer = (provider: string) => (model: string | undefined) => resolveAgent({ provider, ...(model ? { model } : {}) }, desktop).payload as Record<string, unknown>;
+    const levels = (payload: Record<string, unknown>) => [payload.model, payload.codexReasoningEffort, payload.kimiThinking];
+    // A bot set to B with Default level.
+    const toB = { model: 'gpt-b', effort: null };
+    // Aegis gives it a task (main bot, this Mac).
+    const fromAegis = localStartSettings('codex', 'gpt-b', false, desktop);
+    // Its conversation, made now (the composer's start, under the bot's defaults).
+    const conversation = withBotDefaults(composer('codex')(undefined), 'codex', toB, composer('codex'));
+    // Another bot asks it, or its automation runs: its conversation's settings (on A, at low) under its defaults.
+    const asked = withBotDefaults({ provider: 'codex', model: 'gpt-a', codexReasoningEffort: 'low' }, 'codex', toB, composer('codex'));
+    assert.deepEqual(levels(fromAegis), ['gpt-b', 'high', undefined]);
+    assert.deepEqual(levels(conversation), levels(fromAegis));
+    assert.deepEqual(levels(asked), levels(fromAegis));
+    // A level set for the bot is over the composer's on every path.
+    assert.equal(localStartSettings('codex', 'gpt-b', false, desktop, 'xhigh').codexReasoningEffort, 'xhigh');
+    assert.equal(withBotDefaults({ model: 'gpt-a', codexReasoningEffort: 'low' }, 'codex', { model: 'gpt-b', effort: 'xhigh' }, composer('codex')).codexReasoningEffort, 'xhigh');
+    // R10-01: a bot set to B whose conversation is on B too, at low, while the composer keeps high for B:
+    // the level is the composer's for B on every path, as Aegis gives it.
+    const sameModel = withBotDefaults({ provider: 'codex', model: 'gpt-b', codexReasoningEffort: 'low' }, 'codex', toB, composer('codex'));
+    assert.deepEqual(levels(sameModel), levels(fromAegis));
+    // A bot made before, with nothing set, still starts its asked tasks on its conversation's own level.
+    assert.equal(withBotDefaults({ model: 'gpt-a', codexReasoningEffort: 'medium' }, 'codex', null, composer('codex')).codexReasoningEffort, 'medium');
+    // Set to the agent's own model: no model, and no level picked for another model, Kimi's thinking too.
+    const kimiOwn = { model: '', effort: null };
+    const kimiFromAegis = localStartSettings('kimi', undefined, true, desktop);
+    assert.deepEqual(levels(kimiFromAegis), [undefined, undefined, undefined]);
+    assert.equal('kimiThinking' in kimiFromAegis, false);
+    assert.equal('model' in kimiFromAegis, false);
+    const kimiAsked = withBotDefaults({ provider: 'kimi', model: 'k-thinker', kimiThinking: 'high', kimiPermissionMode: 'default' }, 'kimi', kimiOwn, composer('kimi'));
+    assert.deepEqual(kimiAsked, { provider: 'kimi', kimiPermissionMode: 'default' });
+    // Its conversation on Kimi's own model too (no model): the composer's thinking still does not come along.
+    const kimiNoModel = withBotDefaults({ provider: 'kimi', kimiThinking: 'high', kimiPermissionMode: 'default' }, 'kimi', kimiOwn, composer('kimi'));
+    assert.deepEqual(kimiNoModel, { provider: 'kimi', kimiPermissionMode: 'default' });
+    const kimiConversation = withBotDefaults(composer('kimi')(undefined), 'kimi', kimiOwn, composer('kimi'));
+    assert.equal('kimiThinking' in kimiConversation || 'model' in kimiConversation, false);
+    assert.equal(localStartSettings('kimi', undefined, true, desktop, 'on').kimiThinking, 'on', 'a level set for it still goes');
+  }
+
+  // --- A bot's own work that ran on its agent's usual model goes on so, after its tasks were set to another model ---
+  {
+    const { bot, world, now } = setup();
+    const cleo: MainBotBot = { id: 'bot-cleo', name: 'Cleo', role: 'Developer', instructions: '', agent: 'codex', agentLabel: 'Codex', model: null, sessionId: 'bot-chat-cleo', working: [] };
+    const codi: MainBotBot = { id: 'bot-codi', name: 'Codi', role: 'Tester', instructions: '', agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.2-codex', sessionId: 'bot-chat-codi', working: [] };
+    world.bots = [cleo, codi];
+    const first = ok(await bot.startTask({ title: 'First', prompt: 'x', project: '/code/coworker', bot: 'Cleo' })).sessionId as string;
+    assert.equal(world.starts.at(-1)!.model, undefined);
+    // While it runs, the person sets Cleo's tasks to gpt-6 at high on its settings page.
+    world.bots[0] = { ...cleo, model: 'gpt-6', defaults: { model: 'gpt-6', effort: 'high' } };
+    finish(world.tasks.find((task) => task.id === first));
+    world.replies.set(first, { asked: 'x', reply: 'Done.' });
+    await bot.onTaskTurnEnded(first, 'completed');
+    world.main.turn = { startedAt: now(), typed: false };
+    // Another bot on its own model still may not take it, nor may a model named for it.
+    assert.match(error(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Codi' })), /this would put its work on the model gpt-5\.2-codex \(it ran on its agent's usual model/);
+    assert.match(error(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })), /this would put its work on the model gpt-6 \(it ran on its agent's usual model/);
+    // Cleo itself goes on as it ran: no model, the agent's usual one, and not the level set for gpt-6.
+    ok(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Cleo' }));
+    assert.equal(world.starts.at(-1)!.model, undefined);
+    assert.equal(world.starts.at(-1)!.usualModel, true);
+    assert.equal(world.starts.at(-1)!.effort, undefined);
   }
 
   // --- A task on another Mac starts with this Mac's composer permission mode, as one here does ---

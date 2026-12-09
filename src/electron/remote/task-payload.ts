@@ -77,6 +77,33 @@ export function keptSettings(provider: string | null | undefined): Array<keyof R
   }
 }
 
+/** What `codexLevelHere` reads of this Mac's Codex catalog. */
+export interface CodexLevelCatalog {
+  defaultModel?: string | null;
+  availableModels?: Array<{ name: string; isDefault?: boolean; supportedReasoningLevels?: Array<{ effort: string }> }>;
+}
+
+/**
+ * The Codex level a task from another device starts with here, checked
+ * against this Mac's catalog for the model it runs (the default when none is
+ * named). The sender (a bot's set level) cannot see this Mac's models, and
+ * Codex passes the level into turn/start as it is, so one the model does not
+ * list is dropped: the task starts at that model's own level instead of its
+ * first turn being refused. A model the catalog does not describe keeps it.
+ */
+export function codexLevelHere(effort: string | undefined, model: string | undefined, catalog: CodexLevelCatalog): string | undefined {
+  if (!effort) return undefined;
+  const models = catalog.availableModels ?? [];
+  const wanted = model || catalog.defaultModel || null;
+  const entry = wanted ? models.find((candidate) => candidate.name === wanted) : models.find((candidate) => candidate.isDefault);
+  const levels = (entry?.supportedReasoningLevels ?? []).map((level) => level.effort).filter(Boolean);
+  if (levels.length === 0) return effort;
+  return levels.includes(effort) ? effort : undefined;
+}
+
+/** The agents whose reasoning level `remoteTaskPayload` takes from a task's `effort`. */
+export const REMOTE_EFFORT_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "bubble", "devin", "mimo", "minimax"]);
+
 /**
  * Maps task settings from another device onto the desktop composer's payload
  * fields. `current` is what the session is set to, for a message to a session

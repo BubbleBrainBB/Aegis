@@ -23,6 +23,8 @@ import {
   type BotResult,
   type BotTaskGiver,
   type BotTaskInfo,
+  type BotDefaults,
+  botDefaultsOf,
 } from '../../../shared/bots';
 import type { BotRecord, BotStore, LegacyBotRoutine } from './store';
 
@@ -52,6 +54,8 @@ export interface BotConversationStart {
   shown: string;
   /** What the agent is told. */
   prompt: string;
+  /** The model and reasoning level the person picked for the bot, when they picked any. */
+  defaults?: BotDefaults;
 }
 
 /** One thing said in a bot's conversation. */
@@ -276,6 +280,9 @@ export class BotService {
       instructions: botInstructionsOf(draft.instructions),
       ...this.look(draft, name),
       folder,
+      // It goes on as the conversation did: its tasks take the conversation's model until defaults are set.
+      defaultModel: null,
+      defaultEffort: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -306,6 +313,7 @@ export class BotService {
       return { ok: false, error: `Its folder could not be made: ${error instanceof Error ? error.message : String(error)}` };
     }
     const now = this.host.now();
+    const defaults = botDefaultsOf(draft.defaultModel, draft.defaultEffort);
     const pending: Omit<BotRecord, 'sessionId'> = {
       id: this.host.newId(),
       name,
@@ -313,6 +321,8 @@ export class BotService {
       instructions: botInstructionsOf(draft.instructions),
       ...this.look(draft, name),
       folder,
+      defaultModel: defaults.model,
+      defaultEffort: defaults.effort,
       createdAt: now,
       updatedAt: now,
     };
@@ -326,6 +336,7 @@ export class BotService {
           title: name,
           cwd: folder,
           shown: BOT_CREATED_LABEL,
+          ...(defaults.model !== null || defaults.effort !== null ? { defaults } : {}),
           prompt: [
             draft.madeByMainBot ? botGreetingFromMainBot(oneLine(draft.madeByMainBot.brief ?? '').slice(0, BOT_LIMITS.brief)) : BOT_GREETING_PROMPT,
             this.contextOf({ ...pending, sessionId: '' }, null),
@@ -366,6 +377,21 @@ export class BotService {
     );
     // Its agent hears of its new name or job with its next turn.
     this.told.delete(bot.sessionId);
+    this.host.changed();
+    return { ok: true, bot: this.store.bot(id)! };
+  }
+
+  /**
+   * What the bot's tasks run on from now on: the model (null for its
+   * conversation's, as before defaults; '' for the agent's own) and the
+   * reasoning level (null for the composer's level for that model). Tasks
+   * already running keep what they started with.
+   */
+  setDefaults(id: string, draft: { model?: unknown; effort?: unknown }): BotResult<{ bot: BotInfo }> {
+    const bot = this.store.bot(id);
+    if (!bot) return { ok: false, error: 'This bot no longer exists.' };
+    const defaults = botDefaultsOf(draft?.model, draft?.effort);
+    this.store.updateDefaults(id, { defaultModel: defaults.model, defaultEffort: defaults.effort }, this.host.now());
     this.host.changed();
     return { ok: true, bot: this.store.bot(id)! };
   }

@@ -15,12 +15,13 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
 import type { AgentProvider } from '../../types';
-import { loadPreferredProvider } from '../../utils/provider';
+import { loadPreferredProvider, PROVIDERS } from '../../utils/provider';
 import { openTask } from '../../utils/task-state';
-import { Bot, Folder, Lock } from '../icons';
-import { ProviderPicker } from '../ProviderPicker';
+import { AgentProviderLogo } from '../AgentProviderLogo';
+import { Bot, ChevronDown, Folder, Lock } from '../icons';
 import * as Dialog from '../ui/dialog';
 import { BotAvatar } from './BotAvatar';
+import { BotChoiceMenu, levelMenuChoices, useBotModelChoices, useEffortDraft } from './BotModelChoices';
 
 type Request =
   | { id: number; kind: 'create' }
@@ -52,6 +53,10 @@ export function BotDialogHost() {
 const close = () => useRequest.setState({ request: null });
 const INPUT = 'w-full rounded-lg border border-[var(--border)] bg-[var(--bg-primary)] px-3 py-2 text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 const LABEL = 'text-[12px] font-medium text-[var(--text-secondary)]';
+/** One row of the Runs on group: the label left, the value and a chevron right. */
+const ROW = 'flex h-10 w-full items-center gap-3 border-t border-[var(--border)] px-3 text-left text-[13px] outline-none first:border-t-0 transition-colors hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)] data-[popup-open]:bg-[var(--sidebar-item-hover)] disabled:cursor-default disabled:hover:bg-transparent';
+const ROW_LABEL = 'min-w-0 flex-1 text-[var(--text-primary)]';
+const ROW_VALUE = 'flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]';
 
 function BotDialog({ request }: { request: Request }) {
   const editing = request.kind === 'edit' ? request.bot : null;
@@ -61,6 +66,13 @@ function BotDialog({ request }: { request: Request }) {
   const [instructions, setInstructions] = useState(editing?.instructions ?? '');
   // The agent is the bot's for good, so the person picks it when they make the bot.
   const [provider, setProvider] = useState<AgentProvider>(() => loadPreferredProvider());
+  // What its tasks run on; Default (null) leaves it to the composer's choice for that agent, as before.
+  const [defaultModel, setDefaultModel] = useState<string | null>(null);
+  // Default starts its conversation on the composer's pick: its levels are that model's.
+  const choices = useBotModelChoices(provider, defaultModel, 'composer');
+  // The level shown is the one sent: Default for a model that does not take it, or until a new model's levels confirm it.
+  const { shown: keptEffort, setEffort } = useEffortDraft(choices, defaultModel, { effort: null, model: null });
+  const levelChoices = levelMenuChoices(choices, keptEffort);
   const [shape, setShape] = useState<BotAvatarShape | null>(editing?.avatarShape ?? null);
   const [color, setColor] = useState<BotAvatarColor | null>(editing?.avatarColor ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +88,11 @@ function BotDialog({ request }: { request: Request }) {
     const draft = { name, role, instructions, avatarShape: look.shape, avatarColor: look.color };
     try {
       if (request.kind === 'create') {
-        const created = await useBotStore.getState().create({ ...draft, provider });
+        // A level picked on Default is for the model Default starts on now: that model is kept with it
+        // (Claude's levels are the same on every model, so its Default stays the composer's).
+        const effort = keptEffort;
+        const model = defaultModel ?? (effort && provider !== 'claude' ? (choices.runsOn ?? '') : null);
+        const created = await useBotStore.getState().create({ ...draft, provider, defaultModel: model, defaultEffort: effort });
         if (!created.ok) {
           setError(created.error);
           return;
@@ -195,11 +211,68 @@ function BotDialog({ request }: { request: Request }) {
               />
             </label>
             {request.kind !== 'create' ? null : (
-              <div className="flex flex-col gap-1.5" data-bot-agent>
-                <span className={LABEL}>Runs on</span>
-                <div className="flex items-center">
-                  <ProviderPicker value={provider} onChange={setProvider} disabled={saving} />
-                </div>
+              <div className="flex flex-col overflow-hidden rounded-lg border border-[var(--border)]" data-bot-defaults>
+                <BotChoiceMenu
+                  label="Runs on"
+                  defaultRow={false}
+                  choices={PROVIDERS.map((item) => ({ value: item.id, label: item.label, icon: <AgentProviderLogo provider={item.id} className="h-3.5 w-3.5 shrink-0" /> }))}
+                  value={provider}
+                  onPick={(next) => {
+                    if (!next || next === provider) return;
+                    // Another agent has models and levels of its own.
+                    setProvider(next as AgentProvider);
+                    setDefaultModel(null);
+                    setEffort(null, null);
+                  }}
+                  trigger={
+                    <button type="button" className={ROW} disabled={saving} data-bot-agent>
+                      <span className={ROW_LABEL}>Runs on</span>
+                      <span className={ROW_VALUE}>
+                        <AgentProviderLogo provider={provider} className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{PROVIDERS.find((item) => item.id === provider)?.label ?? provider}</span>
+                        <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                      </span>
+                    </button>
+                  }
+                />
+                <BotChoiceMenu
+                  label="Model"
+                  choices={choices.modelsWith(defaultModel)}
+                  value={defaultModel}
+                  onPick={setDefaultModel}
+                  trigger={
+                    <button type="button" className={ROW} disabled={saving} data-bot-default-model>
+                      <span className={ROW_LABEL}>Model</span>
+                      <span className={ROW_VALUE}>
+                        <span className="truncate">{choices.modelLabel(defaultModel)}</span>
+                        <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                      </span>
+                    </button>
+                  }
+                />
+                {levelChoices.length > 0 ? (
+                  <BotChoiceMenu
+                    label="Reasoning effort"
+                    choices={levelChoices}
+                    value={keptEffort}
+                    onPick={(next) => setEffort(next, defaultModel)}
+                    trigger={
+                      <button type="button" className={ROW} disabled={saving} data-bot-default-effort>
+                        <span className={ROW_LABEL}>Reasoning effort</span>
+                        <span className={ROW_VALUE}>
+                          <span className="truncate">{choices.effortLabel(keptEffort)}</span>
+                          <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                        </span>
+                      </button>
+                    }
+                  />
+                ) : (
+                  // A model without levels: the agent decides, and there is nothing to pick.
+                  <div className={`${ROW} cursor-default hover:bg-transparent`} data-bot-default-effort="none">
+                    <span className={ROW_LABEL}>Reasoning effort</span>
+                    <span className="text-[var(--text-muted)]">Default</span>
+                  </div>
+                )}
               </div>
             )}
             {request.kind !== 'make' ? null : (

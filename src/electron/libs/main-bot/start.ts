@@ -3,6 +3,9 @@
 import type { RemoteTaskSettings } from '../../../shared/remote/protocol';
 import { REMOTE_PERMISSION_MODES } from '../../../shared/remote/agent-catalog';
 import { resolveAgent } from '../../feishu/agent-settings';
+import { botEffortField } from '../../../shared/bots';
+import { withoutLevels } from '../bots/defaults';
+import { REMOTE_EFFORT_PROVIDERS } from '../../remote/task-payload';
 
 /**
  * The agent fields of a task the bot starts on this Mac: the model, permission
@@ -15,12 +18,18 @@ export function localStartSettings(
   model: string | undefined,
   usualModel: boolean,
   desktop: Record<string, string>,
+  effort?: string,
 ): ReturnType<typeof resolveAgent>['payload'] {
   const { payload } = resolveAgent({ provider, ...(model ? { model } : {}) }, desktop);
-  if (!usualModel || model) return payload;
-  // The effort the composer keeps per model was for its model: the agent's own goes with its usual one.
-  const perModel = /(ReasoningEffort|ThinkingLevel|ThoughtLevel|ThinkingEffort|FastMode)$/;
-  return Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'model' && !perModel.test(key))) as typeof payload;
+  let settings = payload;
+  if (usualModel && !model) {
+    // The level the composer keeps was for its model (Kimi's thinking too): the agent's own goes with its usual one.
+    settings = withoutLevels(payload);
+    delete settings.model;
+  }
+  // The level the bot doing the task was set to, in place of the composer's.
+  const field = effort ? botEffortField(provider) : null;
+  return field ? ({ ...settings, [field]: effort } as typeof payload) : settings;
 }
 
 /**
@@ -35,13 +44,17 @@ export function remoteStartSettings(
   provider: string,
   model: string | undefined,
   desktop: Record<string, string>,
+  effort?: string,
 ): RemoteTaskSettings | undefined {
   const preferred = resolveAgent({ provider }, desktop).permissionMode;
   const modes: Record<string, string[]> = REMOTE_PERMISSION_MODES;
   // (Where plan is one of the agent's listed modes it is the composer's pick like any other, as it is for a task here.)
   const permissionMode = preferred && modes[provider]?.includes(preferred) ? preferred : undefined;
-  if (!model && !permissionMode) return undefined;
-  return { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) };
+  // The agents whose level another Mac reads from a new task (remote/task-payload.ts); it checks the
+  // level against its own catalog for that model. The rest start there at their own level.
+  const level = effort && REMOTE_EFFORT_PROVIDERS.has(provider) ? effort : undefined;
+  if (!model && !permissionMode && !level) return undefined;
+  return { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}), ...(level ? { effort: level } : {}) };
 }
 
 /** What the bot reads as the report of a task whose agent never started. */

@@ -1,4 +1,4 @@
-import { captureRemoteEvent, setRemoteWorkflows, setupRemoteIPC, closeRemoteGateway, remoteTaskPayload, sessionTaskSettings, codexReferences, setupRemoteHosts, remoteHostSessions, handleRemoteHostEvent, isRemoteSessionId, loadOlderRemoteHistory } from './remote/integration';
+import { captureRemoteEvent, setRemoteWorkflows, setupRemoteIPC, closeRemoteGateway, remoteTaskPayload, codexLevelHere, sessionTaskSettings, codexReferences, setupRemoteHosts, remoteHostSessions, handleRemoteHostEvent, isRemoteSessionId, loadOlderRemoteHistory } from './remote/integration';
 import {
   getWorkflowSessionPolicy,
   observeTurnMessage,
@@ -292,6 +292,7 @@ import { normalizeAntigravityPermissionMode, normalizeAntigravityThoughtLevel } 
 import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProvider, type PromptOrigin } from '../shared/human-driven-providers';
 import { READ_ONLY_COMMAND_REFUSAL, readOnlyToolRefusal } from '../shared/read-only-commands';
 import { bots, botTurnContext, noteBotContextUsage, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
+import { botDefaults, withBotDefaults } from './libs/bots/defaults';
 import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../shared/bots';
 import { describeAutomationSchedule } from '../shared/automations';
 import type { MainBotBot, MainBotBots } from './libs/main-bot/service';
@@ -5340,7 +5341,9 @@ function mainBotBots(): MainBotBots {
       instructions: bot.instructions,
       agent: provider,
       agentLabel: PROVIDER_LABELS[provider] ?? provider,
-      model: row?.model ?? null,
+      // The model set for its tasks; none set, its conversation's, as before defaults.
+      model: bot.defaultModel !== null ? bot.defaultModel || null : row?.model ?? null,
+      defaults: botDefaults(bot),
       sessionId: bot.sessionId,
       working,
     };
@@ -5358,6 +5361,7 @@ function mainBotBots(): MainBotBots {
       const result = bots()?.assignTask(botId, taskId, 'aegis', { elsewhere: isRemoteSessionId(taskId) });
       if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
     },
+    ofTask: (taskId) => bots()?.ofTask(taskId)?.id ?? null,
   };
 }
 
@@ -5378,7 +5382,7 @@ function automationBotRun(automation: AutomationDefinition): AutomationBotRun | 
     return { error: `${bot.name}'s folder could not be made: ${failure instanceof Error ? failure.message : String(failure)}` };
   }
   return {
-    options: withoutPlanMode(inheritedStartOptions(bot.sessionId)),
+    options: withoutPlanMode(inheritedStartOptions(bot.sessionId, true)),
     folder: bot.folder,
     context: service.taskContext(bot.id, { automation: automation.name }),
     assign: (sessionId) => {
@@ -5729,7 +5733,7 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
       return null;
     },
     // The model, permission mode and effort the composer would start this agent with; never plan mode.
-    agentDefaults: (provider) => withoutPlanMode(resolveAgent({ provider }, readDesktopPreferences(join(app.getPath('userData'), 'renderer-state.json'))).payload),
+    agentDefaults: (provider, model) => withoutPlanMode(resolveAgent({ provider, ...(model ? { model } : {}) }, readDesktopPreferences(join(app.getPath('userData'), 'renderer-state.json'))).payload),
     freshThread: (sessionId, automatic) => startFreshAgentThread(mainWindow, sessionId, false, automatic),
     // What a bot's agent is told of its conversation once it starts on an empty thread.
     conversation: (sessionId) =>
@@ -5788,6 +5792,8 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
   ipcMainHandle('bots-tasks', async (): Promise<BotTaskInfo[]> => bots()?.tasks() ?? []);
   ipcMainHandle('bot-make', async (_event, sessionId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
     text(sessionId) && draft && typeof draft === 'object' ? (bots()?.make(sessionId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
+  ipcMainHandle('bot-set-defaults', async (_event, botId: string, draft: { model?: unknown; effort?: unknown }): Promise<BotResult<{ bot: BotInfo }>> =>
+    text(botId) && draft && typeof draft === 'object' ? (bots()?.setDefaults(botId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-update', async (_event, botId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
     text(botId) && draft && typeof draft === 'object' ? (bots()?.update(botId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-create', async (_event, draft: BotCreateDraft): Promise<BotResult<{ bot: BotInfo; started: boolean }>> =>
@@ -5800,10 +5806,24 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
 }
 
 /** The agent, model and permission settings of a session, for one started on its behalf. */
-function inheritedStartOptions(parentSessionId: string): Partial<SessionStartPayload> {
+/**
+ * What a session started from `parentSessionId` takes of it. `forBot`: the
+ * session is a task given to the bot whose conversation that is (asked of it
+ * by another bot, or an automation it runs), so it takes what was set for its
+ * tasks; any other session started from there goes on as its parent does.
+ */
+function inheritedStartOptions(parentSessionId: string, forBot = false): Partial<SessionStartPayload> {
   const row = sessions.getSession(parentSessionId);
   if (!row) return {};
   const provider = (row.provider || 'claude') as AgentProvider;
+  const options = sessionStartOptionsOf(row, provider, parentSessionId);
+  if (!forBot) return options;
+  const composer = (model: string | undefined) =>
+    resolveAgent({ provider, ...(model ? { model } : {}) }, readDesktopPreferences(join(app.getPath('userData'), 'renderer-state.json'))).payload;
+  return withBotDefaults(options, provider, botDefaults(bots()?.ofSession(parentSessionId)), composer);
+}
+
+function sessionStartOptionsOf(row: import('./types').SessionRow, provider: AgentProvider, parentSessionId: string): Partial<SessionStartPayload> {
   return {
     provider,
     ...(row.model ? { model: row.model } : {}),
@@ -5846,7 +5866,7 @@ function setupFollowUps(mainWindow: BrowserWindow): void {
         : null;
     },
     history: (sessionId) => sessions.getSessionHistory(sessionId),
-    inheritedOptions: (parentSessionId) => inheritedStartOptions(parentSessionId),
+    inheritedOptions: (parentSessionId, forBot) => inheritedStartOptions(parentSessionId, forBot === true),
     permissionMode: (parentSessionId) => {
       const row = sessions.getSession(parentSessionId);
       if (!row) return null;
@@ -5962,6 +5982,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         ...remoteTaskPayload(provider, extras),
         ...(provider === 'codex' ? await codexReferences(prompt, project.path) : {}),
       };
+      // A level the sender could not check against this Mac's models: kept only when the model here takes it.
+      if (provider === 'codex' && payload.codexReasoningEffort) {
+        payload.codexReasoningEffort = codexLevelHere(payload.codexReasoningEffort, payload.model, getCodexModelConfig());
+      }
       // Answer the phone once the session exists. Runtime checks and the agent's
       // startup follow (seconds for some agents); their errors land in the session.
       return new Promise<string | null>((resolve, reject) => {

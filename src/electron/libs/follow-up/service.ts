@@ -111,7 +111,8 @@ export interface FollowUpHost {
   getSession(sessionId: string): FollowUpSessionInfo | null;
   history(sessionId: string): StreamMessage[];
   /** The parent's provider, model and permission settings, for the new session. */
-  inheritedOptions(parentSessionId: string): Partial<SessionStartPayload>;
+  /** `forBot`: the session is a task for the bot whose conversation `parentSessionId` is, which takes what was set for its tasks. */
+  inheritedOptions(parentSessionId: string, forBot?: boolean): Partial<SessionStartPayload>;
   /** A short label for the permission mode the new session would get. */
   permissionMode(parentSessionId: string): string | null;
   /** The parent's own folder, for a sub-session that shares it. */
@@ -669,7 +670,7 @@ export class FollowUpService {
       return;
     }
     const payload: SessionStartPayload = {
-      ...this.host.inheritedOptions(target ? target.sessionId : row.parent_session_id),
+      ...this.host.inheritedOptions(target ? target.sessionId : row.parent_session_id, Boolean(target)),
       title: row.title,
       skipTitleGeneration: true,
       background: true,

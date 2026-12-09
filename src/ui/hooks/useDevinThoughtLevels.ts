@@ -26,15 +26,16 @@ export function requestDevinThoughtLevels(key: string): Promise<DevinThoughtLeve
 /** Thinking levels for a Devin model ('' / null = the Default row); null while loading. */
 export function useDevinThoughtLevels(model: string | null, enabled = true): DevinThoughtLevels | null {
   const key = model?.trim() || '';
-  const [levels, setLevels] = useState<DevinThoughtLevels | null>(() => resolved.get(key) ?? null);
+  // Kept with the key it was read for: a read for another model is never this model's answer.
+  const [read, setRead] = useState<{ key: string; levels: DevinThoughtLevels | null }>(() => ({ key, levels: resolved.get(key) ?? null }));
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    setLevels(resolved.get(key) ?? null);
+    setRead({ key, levels: resolved.get(key) ?? null });
     requestDevinThoughtLevels(key)
       .then((next) => {
-        if (!cancelled) setLevels(next);
+        if (!cancelled) setRead({ key, levels: next });
       })
       .catch(() => {
         // Picker falls back to the models-only view.
@@ -44,5 +45,6 @@ export function useDevinThoughtLevels(model: string | null, enabled = true): Dev
     };
   }, [enabled, key]);
 
-  return levels;
+  // Right after the key changes (before the effect reads again), the one read for this key, from the cache if it is there.
+  return read.key === key ? read.levels : (resolved.get(key) ?? null);
 }

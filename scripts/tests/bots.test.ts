@@ -7,11 +7,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { BOT_GREETING_PROMPT, botGreetingFromMainBot, BotService, type BotAutomation, type BotChatLine, type BotConversationStart, type BotHost, type BotSession } from '../../src/electron/libs/bots/service';
 import { BotStore, type BotDb, type LegacyBotRoutine } from '../../src/electron/libs/bots/store';
+import { botDefaults, withBotDefaults } from '../../src/electron/libs/bots/defaults';
 import { describeAutomationSchedule } from '../../src/shared/automations';
 import {
   BOT_CREATED_LABEL,
   BOT_LIMITS,
   botContextLimit,
+  botDefaultsOf,
+  botEffortField,
   botFolderName,
   botInstructionsOf,
   botRoleOf,
@@ -312,6 +315,96 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.match(prompt, /Aegis, the person's main bot, just made you/);
     assert.doesNotMatch(prompt, /The person just made you/);
     assert.match(prompt, /You are "Triage"/);
+  }],
+  ['a new bot keeps the model and level it was made with, and its conversation starts on them', async () => {
+    const t = setup();
+    const created = await t.service.create({ name: 'Bob', provider: 'claude', defaultModel: ' claude-opus-5-5 ', defaultEffort: 'xhigh' });
+    assert.ok(created.ok);
+    if (!created.ok) return;
+    assert.equal(created.bot.defaultModel, 'claude-opus-5-5');
+    assert.equal(created.bot.defaultEffort, 'xhigh');
+    assert.deepEqual(t.conversations[0].defaults, { model: 'claude-opus-5-5', effort: 'xhigh' });
+    // Read back from the table, as after a restart.
+    assert.equal(new BotStore((t.store as unknown as { db: BotDb }).db).bot(created.bot.id)?.defaultEffort, 'xhigh');
+    // Made with Default for both: nothing set, and its conversation starts as before.
+    const plain = await t.service.create({ name: 'Ada', provider: 'codex', defaultModel: null, defaultEffort: null });
+    assert.ok(plain.ok);
+    assert.equal(plain.ok && plain.bot.defaultModel, null);
+    assert.equal(plain.ok && plain.bot.defaultEffort, null);
+    assert.equal(t.conversations[1].defaults, undefined);
+    // A bot made of a conversation has none set.
+    const made = make(t);
+    assert.equal(made.defaultModel, null);
+    assert.equal(made.defaultEffort, null);
+  }],
+  ['a bot\'s defaults are changed on its settings page, kept as one line and one word', () => {
+    const t = setup();
+    const bot = make(t);
+    const before = t.changes();
+    const set = t.service.setDefaults(bot.id, { model: 'gpt-5.5\n', effort: 'high' });
+    assert.ok(set.ok);
+    assert.equal(set.ok && set.bot.defaultModel, 'gpt-5.5');
+    assert.equal(set.ok && set.bot.defaultEffort, 'high');
+    assert.ok(t.changes() > before);
+    // '' is the agent's own model; a level that is not one word is not kept.
+    const own = t.service.setDefaults(bot.id, { model: '', effort: 'very high; rm -rf' });
+    assert.equal(own.ok && own.bot.defaultModel, '');
+    assert.equal(own.ok && own.bot.defaultEffort, null);
+    assert.equal(t.service.list()[0].defaultModel, '');
+    // Its conversation itself is not restarted or told.
+    assert.equal(t.conversations.length, 0);
+    assert.equal(t.freshened.length, 0);
+    assert.deepEqual(t.service.setDefaults('gone', { model: 'x' }), { ok: false, error: 'This bot no longer exists.' });
+    // FINAL-01: saving its other fields (name, role, words, look) leaves what its tasks run on as it was,
+    // also a level kept for a model the catalog no longer lists.
+    assert.ok(t.service.setDefaults(bot.id, { model: 'gpt-old', effort: 'xhigh' }).ok);
+    const edited = t.service.update(bot.id, { name: 'Release', role: 'Ships releases', instructions: 'Bump, tag, notes.', avatarShape: 'circle', avatarColor: 'black' });
+    assert.ok(edited.ok, edited.ok ? '' : edited.error);
+    assert.deepEqual([edited.ok && edited.bot.defaultModel, edited.ok && edited.bot.defaultEffort], ['gpt-old', 'xhigh']);
+    assert.deepEqual([t.service.list()[0].defaultModel, t.service.list()[0].defaultEffort], ['gpt-old', 'xhigh']);
+  }],
+  ['a bots table of before gets the default columns, its bots none set', () => {
+    const db = new DatabaseSync(':memory:') as unknown as BotDb;
+    db.exec(`CREATE TABLE bots (id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', avatar_shape TEXT NOT NULL, avatar_color TEXT NOT NULL, folder TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    db.prepare(`INSERT INTO bots VALUES ('old', 's1', 'Old', '', 'circle', 'blue', '/bots/old', 1, 1)`).run();
+    const store = new BotStore(db);
+    const old = store.bot('old');
+    assert.equal(old?.defaultModel, null);
+    assert.equal(old?.defaultEffort, null);
+    store.updateDefaults('old', { defaultModel: 'claude-opus-5-5', defaultEffort: 'high' }, 2);
+    assert.equal(new BotStore(db).bot('old')?.defaultModel, 'claude-opus-5-5');
+  }],
+  ['a bot\'s defaults over a session\'s start: its model and level, and no level picked for another model', () => {
+    const composer = { model: 'claude-fable-5-2', claudeReasoningEffort: 'xhigh', claudeFastMode: true, claudeAccessMode: 'default' };
+    // What the composer keeps for each model (its other settings are not taken from here).
+    const kept = (model: string | undefined) => ({ model, claudeReasoningEffort: model === 'claude-opus-5-5' ? 'medium' : model === 'claude-fable-5-2' ? 'high' : undefined, claudeAccessMode: 'plan' });
+    const none = () => ({});
+    // None set: as before.
+    assert.equal(withBotDefaults(composer, 'claude', null, kept), composer);
+    assert.equal(withBotDefaults(composer, 'claude', { model: null, effort: null }, kept), composer);
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: 'claude-opus-5-5', effort: 'high' }, kept), { model: 'claude-opus-5-5', claudeReasoningEffort: 'high', claudeAccessMode: 'default' });
+    // A model set with Default level: the composer's level for that model, its other settings stay.
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: 'claude-opus-5-5', effort: null }, kept), { model: 'claude-opus-5-5', claudeReasoningEffort: 'medium', claudeAccessMode: 'default' });
+    // The same model as the session: still the composer's level for it, not the session's (R10-01), so every path agrees.
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: 'claude-fable-5-2', effort: null }, kept), { model: 'claude-fable-5-2', claudeReasoningEffort: 'high', claudeAccessMode: 'default' });
+    // A model the composer keeps no level for: the agent's own level.
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: 'claude-haiku-5-5', effort: null }, kept), { model: 'claude-haiku-5-5', claudeAccessMode: 'default' });
+    // '' is the agent's own model, at its own level, also when the session had no model either (Kimi's thinking included).
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: '', effort: null }, kept), { claudeAccessMode: 'default' });
+    assert.deepEqual(withBotDefaults({ kimiThinking: 'high', kimiPermissionMode: 'default' }, 'kimi', { model: '', effort: null }, () => ({ kimiThinking: 'high' })), { kimiPermissionMode: 'default' });
+    assert.deepEqual(withBotDefaults({ model: 'k2', kimiThinking: 'high', kimiPermissionMode: 'default' }, 'kimi', { model: '', effort: null }, () => ({ kimiThinking: 'high' })), { kimiPermissionMode: 'default' });
+    // A level only, on the model it would run anyway: the session's model, the level over its own.
+    assert.deepEqual(withBotDefaults({ model: 'gpt-5.5', codexReasoningEffort: 'low', codexFastMode: true }, 'codex', { model: null, effort: 'high' }, none), { model: 'gpt-5.5', codexReasoningEffort: 'high', codexFastMode: true });
+    assert.deepEqual(withBotDefaults({ model: 'k2' }, 'kimi', { model: 'k3', effort: 'on' }, none), { model: 'k3', kimiThinking: 'on' });
+    assert.deepEqual(withBotDefaults({ model: 'agy' }, 'antigravity', { model: null, effort: 'high' }, none), { model: 'agy', antigravityThoughtLevel: 'high' });
+    assert.deepEqual(withBotDefaults(composer, 'claude', { model: 'claude-opus-5-5', effort: 'low' }, kept).claudeReasoningEffort, 'low');
+    // An agent with no level field takes the model only.
+    assert.deepEqual(withBotDefaults({}, 'qoder', { model: 'q1', effort: 'high' }, none), { model: 'q1' });
+    assert.deepEqual(botDefaults({ defaultModel: null, defaultEffort: null }), null);
+    assert.deepEqual(botDefaults({ defaultModel: '', defaultEffort: null }), { model: '', effort: null });
+    assert.equal(botDefaults(null), null);
+    assert.deepEqual(botDefaultsOf(7, 'high'), { model: null, effort: 'high' });
+    assert.equal(botEffortField('opencode'), null);
   }],
   ['a task is given to a bot: it is listed as the bot\'s, and goes when the task or the bot does', () => {
     const t = setup();

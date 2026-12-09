@@ -539,7 +539,7 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
   if (input.device.id !== null) {
     if (!input.project?.remoteId) return { error: `A task on ${input.device.name} needs one of its projects.` };
     // The permission mode the composer here would start this agent with, as below.
-    const settings = remoteStartSettings(provider, input.model, readDesktopPreferences(join(needs.userDataDir, 'renderer-state.json')));
+    const settings = remoteStartSettings(provider, input.model, readDesktopPreferences(join(needs.userDataDir, 'renderer-state.json')), input.effort);
     return createRemoteTask(input.device.id, {
       projectId: input.project.remoteId,
       provider,
@@ -552,7 +552,7 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
   }
   // The same model, permission mode and effort the composer would start this agent with.
   const desktop = readDesktopPreferences(join(needs.userDataDir, 'renderer-state.json'));
-  const settings = localStartSettings(provider, input.model, input.usualModel === true, desktop);
+  const settings = localStartSettings(provider, input.model, input.usualModel === true, desktop, input.effort);
   const cwd = input.project?.path;
   const payload: SessionStartPayload = {
     title: input.title,

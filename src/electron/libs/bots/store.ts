@@ -25,6 +25,9 @@ export interface BotRecord {
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
   folder: string;
+  /** What its tasks run on: null when none was set, '' for the agent's own model. */
+  defaultModel: string | null;
+  defaultEffort: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -50,6 +53,8 @@ type BotRow = {
   avatar_shape: string;
   avatar_color: string;
   folder: string;
+  default_model?: string | null;
+  default_effort?: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -78,6 +83,8 @@ function botFromRow(row: BotRow): BotRecord {
     avatarShape: isBotAvatarShape(row.avatar_shape) ? row.avatar_shape : 'circle',
     avatarColor: isBotAvatarColor(row.avatar_color) ? row.avatar_color : 'orange',
     folder: row.folder,
+    defaultModel: typeof row.default_model === 'string' ? row.default_model : null,
+    defaultEffort: typeof row.default_effort === 'string' && row.default_effort ? row.default_effort : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -101,6 +108,9 @@ export class BotStore {
     // A table made before bots had a role gets the column.
     const columns = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === 'role')) db.exec("ALTER TABLE bots ADD COLUMN role TEXT NOT NULL DEFAULT ''");
+    // What a bot's tasks run on, set when it is made or on its settings page; NULL in a bot made before.
+    if (!columns.some((column) => column.name === 'default_model')) db.exec('ALTER TABLE bots ADD COLUMN default_model TEXT');
+    if (!columns.some((column) => column.name === 'default_effort')) db.exec('ALTER TABLE bots ADD COLUMN default_effort TEXT');
     // The tasks bots do: one row per task session, naming its bot and who gave it.
     db.exec(`
       CREATE TABLE IF NOT EXISTS bot_tasks (
@@ -200,16 +210,34 @@ export class BotStore {
   insertBot(bot: BotRecord): void {
     this.db
       .prepare(
-        `INSERT INTO bots (id, session_id, name, role, description, avatar_shape, avatar_color, folder, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bots (id, session_id, name, role, description, avatar_shape, avatar_color, folder, default_model, default_effort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(bot.id, bot.sessionId, bot.name, bot.role, bot.instructions, bot.avatarShape, bot.avatarColor, bot.folder, bot.createdAt, bot.updatedAt);
+      .run(
+        bot.id,
+        bot.sessionId,
+        bot.name,
+        bot.role,
+        bot.instructions,
+        bot.avatarShape,
+        bot.avatarColor,
+        bot.folder,
+        bot.defaultModel ?? null,
+        bot.defaultEffort ?? null,
+        bot.createdAt,
+        bot.updatedAt,
+      );
   }
 
   updateBot(id: string, patch: Pick<BotRecord, 'name' | 'role' | 'instructions' | 'avatarShape' | 'avatarColor'>, at: number): void {
     this.db
       .prepare('UPDATE bots SET name = ?, role = ?, description = ?, avatar_shape = ?, avatar_color = ?, updated_at = ? WHERE id = ?')
       .run(patch.name, patch.role, patch.instructions, patch.avatarShape, patch.avatarColor, at, id);
+  }
+
+  /** What a bot's tasks run on from now on. */
+  updateDefaults(id: string, defaults: Pick<BotRecord, 'defaultModel' | 'defaultEffort'>, at: number): void {
+    this.db.prepare('UPDATE bots SET default_model = ?, default_effort = ?, updated_at = ? WHERE id = ?').run(defaults.defaultModel, defaults.defaultEffort, at, id);
   }
 
   /** The bot. Its folder is the person's and stays. */

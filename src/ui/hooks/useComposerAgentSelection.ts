@@ -2061,3 +2061,65 @@ export function useComposerAgentSelection(input?: {
     setBubbleExecutionMode,
   };
 }
+
+/**
+ * Every agent's model options, as the composer offers them, and the model
+ * catalogs reasoning levels are read from. Read-only: nothing here saves a
+ * composer preference (a bot's defaults are its own, Settings → Bots).
+ */
+export function useAgentModelCatalog() {
+  const claudeModelConfig = useClaudeModelConfig();
+  const codexModelConfig = useCodexModelConfig();
+  const opencodeModelConfig = useOpencodeModelConfig();
+  const kimiModelConfig = useKimiModelConfig();
+  const grokModelConfig = useGrokModelConfig();
+  const piModelConfig = usePiModelConfig();
+  const bubbleModelConfig = useBubbleModelConfig();
+  const qoderModelConfig = useQoderModelConfig();
+  const deepseekModelConfig = useDeepseekModelConfig();
+  const devinModelConfig = useDevinModelConfig();
+  const { config: mimoModelConfig, load: loadMimoModels } = useMimoModelConfig();
+  const minimaxModelConfig = useMinimaxModelConfig();
+  const antigravityModelConfig = useAntigravityModelConfig();
+  const options = useMemo<Record<AgentProvider, ComposerModelOption[]>>(() => ({
+    claude: buildConfiguredClaudeModelValues(claudeModelConfig).map((option) => ({
+      key: `claude:official:${option}`,
+      value: option,
+      label: formatClaudeModelLabel(option, claudeModelConfig.listed),
+    })),
+    codex: buildCodexModelOptions(codexModelConfig).map((option) => {
+      const meta = codexModelConfig.availableModels.find((entry) => entry.name === option);
+      return { key: `codex:${option}`, value: option, label: formatCodexModelLabel(option, meta?.label) };
+    }),
+    opencode: buildOpencodeComposerModelOptions(opencodeModelConfig),
+    kimi: buildKimiModelOptions(kimiModelConfig),
+    grok: buildGrokModelOptions(grokModelConfig),
+    pi: buildPiModelOptions(piModelConfig),
+    bubble: buildBubbleModelOptions(bubbleModelConfig),
+    qoder: buildQoderModelOptions(qoderModelConfig),
+    deepseek: buildDeepseekModelOptions(deepseekModelConfig),
+    devin: buildDevinModelOptions(devinModelConfig),
+    mimo: buildMimoModelOptions(mimoModelConfig),
+    minimax: buildMinimaxModelOptions(minimaxModelConfig),
+    antigravity: buildAntigravityModelOptions(antigravityModelConfig),
+  }), [claudeModelConfig, codexModelConfig, opencodeModelConfig, kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig, devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig]);
+  return {
+    options,
+    claudeListed: claudeModelConfig.listed,
+    codexModels: codexModelConfig.availableModels,
+    codexDefaultModel: codexModelConfig.defaultModel,
+    grokModels: grokModelConfig.availableModels,
+    grokDefaultModel: grokModelConfig.defaultModel,
+    grokLoaded: grokModelConfig.loaded,
+    bubbleModels: bubbleModelConfig.availableModels,
+    bubbleDefaultModel: bubbleModelConfig.defaultModel,
+    bubbleLoaded: bubbleModelConfig.loaded,
+    mimoModelConfig,
+    /** MiMo's catalog is read only when asked for. */
+    loadMimoModels,
+    kimiModelConfig,
+    devinHasModels: devinModelConfig.options.length > 0,
+    minimaxHasModels: minimaxModelConfig.options.length > 0,
+    antigravityHasModels: antigravityModelConfig.options.length > 0,
+  };
+}

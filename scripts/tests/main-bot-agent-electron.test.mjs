@@ -156,8 +156,17 @@ app.whenReady().then(async()=>{
   await until('!document.querySelector("'+dialog+'")');
   assert.equal(moves.length,3);
 
-  // A bot's row opens its conversation and leaves Settings.
+  // A bot's row opens its settings page: its agent locked, the model and level its new tasks run on, Save and Cancel off until a change.
   await js('document.querySelector("[data-settings-bot=b-hano]").click()');
+  await until('document.querySelector("[data-bot-settings=b-hano]")');
+  assert.equal(await js('document.querySelector("[data-bot-settings-agent]").dataset.botSettingsAgent'),'codex');
+  assert.equal(await js('!!document.querySelector("[data-bot-settings-model]")'),true);
+  assert.equal(await js('document.querySelector("[data-bot-settings-save]").disabled'),true);
+  assert.equal(await js('document.querySelector("[data-bot-settings-cancel]").disabled'),true);
+  assert.equal(await js('window.qa.app.getState().showSettings'),true);
+  await screenshot('5-bot-settings');
+  // Open conversation goes to it and leaves Settings.
+  await js('document.querySelector("[data-bot-open-conversation]").click()');
   await until('window.qa.app.getState().activeSessionId==="hano-dm"');
   assert.equal(await js('window.qa.app.getState().showSettings'),false);
 

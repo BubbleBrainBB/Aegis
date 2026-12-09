@@ -17,7 +17,7 @@ import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
 import { keptSettings, sessionTaskSettings } from "./task-payload";
-export { remoteTaskPayload, sessionTaskSettings } from "./task-payload";
+export { codexLevelHere, remoteTaskPayload, sessionTaskSettings } from "./task-payload";
 import { getClaudeModelConfigWithCatalog } from "../libs/claude-settings";
 import { getCodexModelConfig } from "../libs/codex-settings";
 import { getBubbleModelConfig } from "../libs/bubble-settings";
