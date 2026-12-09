@@ -54,8 +54,8 @@ import { sanitizeReviewComments, type ReviewComment } from '../shared/review-com
 import { designContextText, designEmbeddedResource } from './design/focus';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
-import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, ensureMainBotSession, handOffMainBot, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
-import type { MainBotWaitView } from '../shared/main-bot';
+import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, deliverMainBotPending, ensureMainBotSession, handOffMainBot, isMainBotHandingOff, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotHandoffMessage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
+import { isMainBotHandoffPromptMessage, stripMainBotHandoffTurns, type MainBotWaitView } from '../shared/main-bot';
 import { setDesignProjectRoot } from './design/styles';
 import { setDesignAgentNamer, setDesignPromptSource } from './design/tools';
 import { setDesignCanFollowUp, setDesignFollowUp } from './design/project/tools';
@@ -347,6 +347,7 @@ import {
 import * as folderConfig from './libs/folder-config';
 import { ipcMainHandle, ipcMainOn, isDev, normalizeExternalUrl } from './util';
 import { getHistorySourceForSession, toUnifiedSessionRecord } from './libs/history/registry';
+import type { SessionHistorySource, UnifiedHistoryPage, UnifiedSessionRecord } from './libs/history/types';
 import { DEFAULT_WORKSPACE_CHANNEL_ID } from '../shared/types';
 import type {
   ClientEvent,
@@ -3741,6 +3742,8 @@ const runnerHandles = new Map<
     stopFallbackAttempts?: number;
     /** Working directory the runner was spawned with — reuse must match it. */
     cwd?: string | null;
+    /** Internal silent main-bot handoff turn: suppresses chat persistence and UI broadcasts. */
+    silentHandoff?: boolean;
   }
 >();
 
@@ -4069,14 +4072,17 @@ function flushComputerUseRunners(): void {
  */
 const staleProjectSourceSessions = new Set<string>();
 
-function retireSessionRunner(sessionId: string): void {
+function retireSessionRunner(sessionId: string, force = false): void {
   const entry = runnerHandles.get(sessionId);
   if (!entry) return;
-  if (entry.provider === 'claude' && (entry.inFlightTurns ?? 0) > 0) {
+  if (!force && entry.provider === 'claude' && (entry.inFlightTurns ?? 0) > 0) {
     entry.doomed = true;
     return;
   }
   clearStopFallbackTimer(entry);
+  // A forced retire may cut a turn short: whatever that runner still emits
+  // while it tears down is no longer this session's.
+  if (force) userStoppedRunnerHandles.add(entry.handle);
   entry.handle.abort();
   runnerHandles.delete(sessionId);
 }
@@ -5286,10 +5292,15 @@ function sharedWorktreeRefusal(sessionId: string): { ok: false; message: string 
 }
 
 /** Turn-end observers: workflow members, and follow-up sessions reporting back to their parent. */
-function settleWorkflowTurn(sessionId: string, status: 'completed' | 'error' | 'stopped', error?: string): void {
+function settleWorkflowTurn(
+  sessionId: string,
+  status: 'completed' | 'error' | 'stopped',
+  error?: string,
+  options?: { handoff?: boolean },
+): void {
   settleWorkflowMemberTurn(sessionId, status, error);
   // The main bot hears of its own turn ending, and of a task's it waits on.
-  noteMainBotTurnEnded(sessionId, status, error);
+  noteMainBotTurnEnded(sessionId, status, error, options);
   // A bot's own conversation whose context is full starts afresh before its next turn.
   noteBotTurnEnded(sessionId);
   const service = followUps;
@@ -5379,6 +5390,8 @@ function automationBotRun(automation: AutomationDefinition): AutomationBotRun | 
 
 /** Set while Aegis is moved to another agent, handoff included: a second move waits for the first. */
 let mainBotSwitching = false;
+let mainBotSwitchPromise: Promise<void> | null = null;
+let waitingMainBotSends = 0;
 
 /**
  * Switches Aegis (the main bot) to another agent engine in place. When the
@@ -5410,14 +5423,20 @@ async function switchMainBotProvider(
     return { ok: false, error: 'Wait for Aegis to finish its current reply before switching its agent.' };
   }
   mainBotSwitching = true;
+  let releaseSwitch: () => void = () => {};
+  mainBotSwitchPromise = new Promise<void>((resolve) => {
+    releaseSwitch = resolve;
+  });
   try {
     if (before && (before.provider || 'bubble') !== provider) {
       await handOffMainBot(PROVIDER_LABELS[provider] ?? provider);
     }
     return applyMainBotProvider(mainWindow, provider, nextModel);
   } finally {
-    mainBotHandoffDone();
+    mainBotHandoffDone({ deferDeliver: waitingMainBotSends > 0 });
     mainBotSwitching = false;
+    mainBotSwitchPromise = null;
+    releaseSwitch();
   }
 }
 
@@ -5438,11 +5457,14 @@ function applyMainBotProvider(
       ? null
       : (existing.model ?? null);
   if (providerChanged) {
-    retireSessionRunner(existing.id);
+    retireSessionRunner(existing.id, true);
     sessions.clearAgentThread(existing.id);
     sessions.updateSessionProvider(existing.id, provider);
     sessions.updateSessionModel(existing.id, resolvedModel);
-    const hasHistory = sessions.getSessionHistory(existing.id).some((message) => message.type === 'user_prompt');
+    if (existing.status === 'running' || existing.status === 'error') {
+      sessions.updateSessionStatus(existing.id, 'idle');
+    }
+    const hasHistory = stripMainBotHandoffTurns(sessions.getSessionHistory(existing.id)).some((message) => message.type === 'user_prompt');
     noteMainBotProviderChanged(hasHistory);
   } else if (nextModel !== undefined) {
     sessions.updateSessionModel(existing.id, resolvedModel);
@@ -5479,8 +5501,17 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
         (onCreated) => handleSessionStart(mainWindow, payload, onCreated),
         (sessionId, error) => noteMainBotTurnEnded(sessionId, 'error', error),
       ),
-    continue: (payload) => handleSessionContinue(mainWindow, payload),
-    stop: (sessionId) => handleSessionStop(mainWindow, sessionId),
+    continue: (payload, options) =>
+      handleSessionContinue(
+        mainWindow,
+        payload,
+        options?.silentHandoff ? { silentHandoff: true } : undefined,
+      ),
+    stop: (sessionId, options) => handleSessionStop(mainWindow, sessionId, options?.silentHandoff === true),
+    hasAgentThread: (sessionId) => {
+      const row = sessions.getSession(sessionId);
+      return Boolean((row && agentThreadIdOf(row)) || runnerHandles.has(sessionId));
+    },
     // The same change the Change status menu makes, told to every window.
     setTaskStatus: (sessionId, status) => broadcastSessionOrganization(sessions.changeSessionOrganization({ kind: 'status', sessionId, status })),
     waitsForApproval: (sessionId) => (sessionStates.get(sessionId)?.pendingPermissions.size ?? 0) > 0,
@@ -5550,6 +5581,77 @@ function historySinceFreshContext(history: StreamMessage[]): StreamMessage[] {
     if (message.type === 'system' && message.subtype === 'context_refreshed') return history.slice(index + 1);
   }
   return history;
+}
+
+function filterMainBotHistoryPage(
+  session: { id: string; session_role?: string | null },
+  messages: StreamMessage[],
+  cursor: string | null,
+  renderableCache?: { value?: StreamMessage[] },
+): StreamMessage[] {
+  if (session.session_role !== 'main' || messages.length === 0) return messages;
+  let startsInHandoff = false;
+  const first = messages[0];
+  const cursorOffset = cursor !== null ? Number(cursor) : 0;
+  if (
+    Number.isFinite(cursorOffset) &&
+    cursorOffset > 0 &&
+    first.type !== 'user_prompt' &&
+    !(first.type === 'system' && first.subtype === 'context_refreshed')
+  ) {
+    // Only when pagination cuts mid-turn: inspect the preceding turn opener so
+    // an orphaned legacy handoff reply at the start of a page is also hidden.
+    const renderable =
+      renderableCache?.value ??
+      sessions.getSessionHistory(session.id).filter((message) => message.type !== 'stream_event');
+    if (renderableCache) renderableCache.value = renderable;
+    for (let index = Math.min(cursorOffset, renderable.length) - 1; index >= 0; index -= 1) {
+      const candidate = renderable[index];
+      if (candidate.type === 'user_prompt') {
+        startsInHandoff = isMainBotHandoffPromptMessage(candidate);
+        break;
+      }
+      if (candidate.type === 'system' && candidate.subtype === 'context_refreshed') {
+        break;
+      }
+    }
+  }
+  return stripMainBotHandoffTurns(messages, startsInHandoff);
+}
+
+export async function loadVisibleSessionHistoryPage(
+  session: { id: string; session_role?: string | null },
+  source: Pick<SessionHistorySource, 'loadLatest' | 'loadBefore'>,
+  unifiedSession: UnifiedSessionRecord,
+  cursor: string | null,
+  limit: number,
+): Promise<UnifiedHistoryPage> {
+  const renderableCache: { value?: StreamMessage[] } = {};
+  let page =
+    cursor === null
+      ? await source.loadLatest(unifiedSession, limit)
+      : await source.loadBefore(unifiedSession, cursor, limit);
+  let visible = filterMainBotHistoryPage(session, page.messages, page.cursor, renderableCache);
+  while (
+    session.session_role === 'main' &&
+    visible.length === 0 &&
+    page.hasMore &&
+    page.cursor !== null
+  ) {
+    const previousCursor = page.cursor;
+    const older = await source.loadBefore(unifiedSession, previousCursor, limit);
+    if (older.messages.length === 0 || older.cursor === previousCursor) {
+      page = { messages: [], cursor: null, hasMore: false };
+      break;
+    }
+    page = older;
+    visible = filterMainBotHistoryPage(session, page.messages, page.cursor, renderableCache);
+  }
+  return {
+    messages: visible,
+    cursor: page.cursor,
+    hasMore: page.hasMore,
+  };
 }
 
 /** The thread a session's agent would go on from, if it has one. */
@@ -7320,11 +7422,13 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
 
     const unifiedSession = toUnifiedSessionRecord(session);
     const source = getHistorySourceForSession(unifiedSession);
-    const page = await source.loadBefore(unifiedSession, cursor, Math.max(1, Math.min(200, Math.trunc(limit || 100))));
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit || 100)));
+    const page = await loadVisibleSessionHistoryPage(session, source, unifiedSession, cursor, safeLimit);
+    const visibleMessages = page.messages;
     const finalMessages =
       session.provider === 'claude' && session.session_origin === 'aegis'
-        ? sanitizeStoredClaudeHistoryPage(sessionId, page.messages)
-        : page.messages;
+        ? sanitizeStoredClaudeHistoryPage(sessionId, visibleMessages)
+        : visibleMessages;
 
     return {
       sessionId,
@@ -7349,7 +7453,9 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     const messages = await (source.loadOutlineMessages
       ? source.loadOutlineMessages(unifiedSession)
       : source.loadAll(unifiedSession));
-    return buildSessionUserPromptSummaries(messages);
+    return buildSessionUserPromptSummaries(
+      session.session_role === 'main' ? stripMainBotHandoffTurns(messages) : messages
+    );
   });
 
   const loadSessionSources = async (sessionId: string) => {
@@ -7401,10 +7507,17 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         Math.max(0, Math.min(200, Math.trunc(before ?? 30))),
         Math.max(0, Math.min(200, Math.trunc(after ?? 30)))
       );
+      const visibleMessages = filterMainBotHistoryPage(session, page.messages, page.cursor);
+      if (
+        session.session_role === 'main' &&
+        !visibleMessages.some((message) => message.createdAt === messageCreatedAt)
+      ) {
+        throw new Error('Target message not found in session history.');
+      }
       const finalMessages =
         session.provider === 'claude' && session.session_origin === 'aegis'
-          ? sanitizeStoredClaudeHistoryPage(sessionId, page.messages)
-          : page.messages;
+          ? sanitizeStoredClaudeHistoryPage(sessionId, visibleMessages)
+          : visibleMessages;
 
       return {
         sessionId,
@@ -10664,13 +10777,16 @@ function handleSessionList(mainWindow: BrowserWindow, replyOnly = false): void {
  */
 function failSendNotReady(
   mainWindow: BrowserWindow,
-  session: { id: string; hidden_from_threads?: number | null }
+  session: { id: string; hidden_from_threads?: number | null },
+  silent = false
 ): void {
   sessions.updateSessionStatus(session.id, 'error');
-  broadcast(mainWindow, {
-    type: 'session.status',
-    payload: { sessionId: session.id, status: 'error', hiddenFromThreads: session.hidden_from_threads === 1 },
-  });
+  if (!silent) {
+    broadcast(mainWindow, {
+      type: 'session.status',
+      payload: { sessionId: session.id, status: 'error', hiddenFromThreads: session.hidden_from_threads === 1 },
+    });
+  }
 }
 
 // 新建会话
@@ -11333,54 +11449,78 @@ const stoppedDispatches = new Set<string>();
 async function handleSessionContinue(
   mainWindow: BrowserWindow,
   payload: SessionContinuePayload,
-  internal?: { hideGoalPrompt: boolean },
+  internal?: { hideGoalPrompt?: boolean; silentHandoff?: boolean },
   /** Who wrote the prompt. Only the composer's client event says `user`. */
   origin: PromptOrigin = 'app',
 ): Promise<boolean> {
-  // An agent that only a person may drive takes no turn from anything else.
-  // Checked against the agent the turn would run on: the session's own, or
-  // the one this message moves it to.
-  const refusal = humanDrivenOnlyRefusal(
-    payload.provider || sessions.getSession(payload.sessionId)?.provider || 'claude',
-    origin,
-    Boolean(payload.workflowPrompt)
-  );
-  if (refusal) {
-    broadcast(mainWindow, { type: 'runner.error', payload: { sessionId: payload.sessionId, message: refusal } });
-    return false;
+  const isSilentHandoffSend = internal?.silentHandoff === true;
+  let deferredMainBotDeliver = false;
+  if (!isSilentHandoffSend && mainBotSwitchPromise && mainBotSession()?.id === payload.sessionId) {
+    // Hold real user or external prompts until Aegis's in-flight silent handoff
+    // finishes so they run visibly on the new agent instead of steering into
+    // (or being swallowed by) the outgoing handoff turn.
+    waitingMainBotSends += 1;
+    deferredMainBotDeliver = true;
+    try {
+      await mainBotSwitchPromise;
+    } finally {
+      waitingMainBotSends = Math.max(0, waitingMainBotSends - 1);
+    }
   }
-  if (sessionDispatchLeases.has(payload.sessionId)) {
-    broadcast(mainWindow, { type: 'runner.error', payload: { sessionId: payload.sessionId, message: 'A message is already being submitted. Please wait.' } });
-    return false;
-  }
-  sessionDispatchLeases.add(payload.sessionId);
-  // Aegis stays on the agent it was set to: a message never moves it. Only
-  // Settings → Bots and a failed turn's "Switch Aegis's agent…" do, through
-  // switchMainBotProvider (handoff included); its model may change here.
-  const mainBotRow = mainBotSession();
-  if (mainBotRow?.id === payload.sessionId && payload.provider && payload.provider !== (mainBotRow.provider || 'bubble')) {
-    payload = { ...payload, provider: (mainBotRow.provider || 'bubble') as AgentProvider, model: undefined };
-  }
-  // A bot is the agent it was made on, for good: only its model changes.
-  if (payload.provider && bots()?.ofSession(payload.sessionId)) {
-    const own = sessions.getSession(payload.sessionId)?.provider || 'claude';
-    if (payload.provider !== own) payload = { ...payload, provider: own as AgentProvider, model: undefined };
-  }
+  let sent = false;
   try {
-    // Before the session row is read: a fresh context asked for mid-turn starts with this one.
-    prepareMainBotTurn(payload.sessionId, !payload.workflowPrompt);
-    return await handleSessionContinueImpl(mainWindow, payload, internal);
-  }
-  finally {
-    sessionDispatchLeases.delete(payload.sessionId);
-    stoppedDispatches.delete(payload.sessionId);
+    // An agent that only a person may drive takes no turn from anything else.
+    // Checked against the agent the turn would run on: the session's own, or
+    // the one this message moves it to.
+    const refusal = humanDrivenOnlyRefusal(
+      payload.provider || sessions.getSession(payload.sessionId)?.provider || 'claude',
+      origin,
+      Boolean(payload.workflowPrompt)
+    );
+    if (refusal) {
+      broadcast(mainWindow, { type: 'runner.error', payload: { sessionId: payload.sessionId, message: refusal } });
+      return false;
+    }
+    if (sessionDispatchLeases.has(payload.sessionId)) {
+      broadcast(mainWindow, { type: 'runner.error', payload: { sessionId: payload.sessionId, message: 'A message is already being submitted. Please wait.' } });
+      return false;
+    }
+    sessionDispatchLeases.add(payload.sessionId);
+    // Aegis stays on the agent it was set to: a message never moves it. Only
+    // Settings → Bots and a failed turn's "Switch Aegis's agent…" do, through
+    // switchMainBotProvider (handoff included); its model may change here.
+    const mainBotRow = mainBotSession();
+    if (mainBotRow?.id === payload.sessionId && payload.provider && payload.provider !== (mainBotRow.provider || 'bubble')) {
+      payload = { ...payload, provider: (mainBotRow.provider || 'bubble') as AgentProvider, model: undefined };
+    }
+    // A bot is the agent it was made on, for good: only its model changes.
+    if (payload.provider && bots()?.ofSession(payload.sessionId)) {
+      const own = sessions.getSession(payload.sessionId)?.provider || 'claude';
+      if (payload.provider !== own) payload = { ...payload, provider: own as AgentProvider, model: undefined };
+    }
+    try {
+      // Before the session row is read: a fresh context asked for mid-turn starts with this one.
+      if (!isSilentHandoffSend) {
+        prepareMainBotTurn(payload.sessionId, !payload.workflowPrompt);
+      }
+      sent = await handleSessionContinueImpl(mainWindow, payload, internal);
+      return sent;
+    }
+    finally {
+      sessionDispatchLeases.delete(payload.sessionId);
+      stoppedDispatches.delete(payload.sessionId);
+    }
+  } finally {
+    if (deferredMainBotDeliver && !sent && waitingMainBotSends === 0) {
+      deliverMainBotPending();
+    }
   }
 }
 
 async function handleSessionContinueImpl(
   mainWindow: BrowserWindow,
   payload: SessionContinuePayload,
-  internal?: { hideGoalPrompt: boolean },
+  internal?: { hideGoalPrompt?: boolean; silentHandoff?: boolean },
 ): Promise<boolean> {
   const {
     sessionId,
@@ -11848,53 +11988,56 @@ async function handleSessionContinueImpl(
   stoppedDispatches.delete(sessionId);
 
   // 更新状态
+  const isSilentHandoff = Boolean(internal?.silentHandoff && session.session_role === 'main');
   sessions.updateSessionStatus(sessionId, 'running');
   const hideGoalPrompt = internal?.hideGoalPrompt && nextProvider === 'claude' && parseGoalInput(prompt, false).isGoal;
-  if (!hideGoalPrompt) sessions.updateLastPrompt(sessionId, outgoingPrompt);
+  if (!hideGoalPrompt && !isSilentHandoff) sessions.updateLastPrompt(sessionId, outgoingPrompt);
   // Claude: a deferred prompt's id on the SDK wire (its uuid, echoed by the
   // runner): how the CLI's lifecycle frames and the turn ledger name it.
   const nextClaudePromptId = claudeDeferred ? uuidv4() : undefined;
 
   // 广播状态
-  broadcast(mainWindow, {
-    type: 'session.status',
-    payload: {
-      sessionId,
-      status: 'running',
-      scope: normalizeSessionScope(session.conversation_scope),
-      agentId: session.agent_id || null,
-      cwd: session.cwd || undefined,
-      projectCwd: session.project_cwd || session.cwd || null,
-      ...(session.is_chat === 1 ? { isChat: true } : {}),
-      envMode: session.env_mode === 'worktree' ? 'worktree' : 'local',
-      worktreePath: session.worktree_path || null,
-      associatedWorktreePath: session.associated_worktree_path || null,
-      associatedWorktreeBranch: session.associated_worktree_branch || null,
-      associatedWorktreeRef: session.associated_worktree_ref || null,
-      provider: nextProvider,
-      model: nextModel ?? '',
-      betas: nextBetas,
-      claudeAccessMode: nextProvider === 'claude' ? nextClaudeAccessMode : undefined,
-      claudeExecutionMode: nextProvider === 'claude' ? nextClaudeExecutionMode : undefined,
-      claudeReasoningEffort: nextProvider === 'claude' ? nextClaudeReasoningEffort : undefined,
-      codexExecutionMode: nextProvider === 'codex' ? (nextCodexExecutionMode || 'execute') : undefined,
-      codexPermissionMode: nextProvider === 'codex' ? (nextCodexPermissionMode || 'defaultPermissions') : undefined,
-      codexReasoningEffort: nextProvider === 'codex' ? nextCodexReasoningEffort : undefined,
-      codexFastMode: nextProvider === 'codex' ? nextCodexFastMode : undefined,
-      kimiPermissionMode: nextKimiPermissionMode,
-      opencodePermissionMode:
-        nextProvider === 'opencode' ? (nextOpenCodePermissionMode || 'defaultPermissions') : undefined,
-      hiddenFromThreads: session.hidden_from_threads === 1,
-      teamMode: nextTeamMode,
-      teamId: nextTeamId,
-    },
-  });
+  if (!isSilentHandoff) {
+    broadcast(mainWindow, {
+      type: 'session.status',
+      payload: {
+        sessionId,
+        status: 'running',
+        scope: normalizeSessionScope(session.conversation_scope),
+        agentId: session.agent_id || null,
+        cwd: session.cwd || undefined,
+        projectCwd: session.project_cwd || session.cwd || null,
+        ...(session.is_chat === 1 ? { isChat: true } : {}),
+        envMode: session.env_mode === 'worktree' ? 'worktree' : 'local',
+        worktreePath: session.worktree_path || null,
+        associatedWorktreePath: session.associated_worktree_path || null,
+        associatedWorktreeBranch: session.associated_worktree_branch || null,
+        associatedWorktreeRef: session.associated_worktree_ref || null,
+        provider: nextProvider,
+        model: nextModel ?? '',
+        betas: nextBetas,
+        claudeAccessMode: nextProvider === 'claude' ? nextClaudeAccessMode : undefined,
+        claudeExecutionMode: nextProvider === 'claude' ? nextClaudeExecutionMode : undefined,
+        claudeReasoningEffort: nextProvider === 'claude' ? nextClaudeReasoningEffort : undefined,
+        codexExecutionMode: nextProvider === 'codex' ? (nextCodexExecutionMode || 'execute') : undefined,
+        codexPermissionMode: nextProvider === 'codex' ? (nextCodexPermissionMode || 'defaultPermissions') : undefined,
+        codexReasoningEffort: nextProvider === 'codex' ? nextCodexReasoningEffort : undefined,
+        codexFastMode: nextProvider === 'codex' ? nextCodexFastMode : undefined,
+        kimiPermissionMode: nextKimiPermissionMode,
+        opencodePermissionMode:
+          nextProvider === 'opencode' ? (nextOpenCodePermissionMode || 'defaultPermissions') : undefined,
+        hiddenFromThreads: session.hidden_from_threads === 1,
+        teamMode: nextTeamMode,
+        teamId: nextTeamId,
+      },
+    });
 
-  clearTurnReport(mainWindow, sessionId);
+    clearTurnReport(mainWindow, sessionId);
+  }
 
   // 广播用户 prompt（在运行时检查之前，让用户消息立即显示）
   let persistedUserPrompt: Extract<StreamMessage, { type: 'user_prompt' }> | undefined;
-  if (!hideGoalPrompt) {
+  if (!hideGoalPrompt && !isSilentHandoff) {
     const createdAt = Date.now();
     broadcast(mainWindow, {
       type: 'stream.user_prompt',
@@ -11961,95 +12104,55 @@ async function handleSessionContinueImpl(
   // Claude's check guards spawning only (below the reuse branch): a live
   // runner already proves its runtime, and the warm path must not await
   // between planning and dispatch (see claudePlan).
+  const notifyRuntimeNotReady = (message: string) => {
+    failSendNotReady(mainWindow, session, isSilentHandoff);
+    if (!isSilentHandoff) {
+      broadcast(mainWindow, {
+        type: 'runner.error',
+        payload: { message, sessionId },
+      });
+    }
+  };
   if (nextProvider === 'opencode') {
     const runtimeStatus = await getOpencodeRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: 'OpenCode SDK is not ready. Check Settings > Providers.',
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady('OpenCode SDK is not ready. Check Settings > Providers.');
       return false;
     }
   } else if (nextProvider === 'kimi') {
     const runtimeStatus = await getKimiRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatKimiRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatKimiRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'grok') {
     const runtimeStatus = await getGrokRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatGrokRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatGrokRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'deepseek') {
     const runtimeStatus = getDeepseekRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatDeepseekRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatDeepseekRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'devin') {
     const runtimeStatus = await getDevinRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatDevinRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatDevinRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'mimo') {
     const runtimeStatus = await getMimoRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatMimoRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatMimoRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'minimax') {
     const runtimeStatus = await getMinimaxRuntimeStatus();
     if (!runtimeStatus.ready && !stoppedDispatches.has(sessionId)) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatMinimaxRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatMinimaxRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   } else if (nextProvider === 'antigravity') {
@@ -12061,15 +12164,17 @@ async function handleSessionContinueImpl(
       // window telling different things. Otherwise the task failed, and the
       // window is told so; the error alone leaves it showing as running.
       if (!getProviderService().promptWithdrawn(sessionId)) {
-        failSendNotReady(mainWindow, session);
+        failSendNotReady(mainWindow, session, isSilentHandoff);
       }
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatAntigravityRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      if (!isSilentHandoff) {
+        broadcast(mainWindow, {
+          type: 'runner.error',
+          payload: {
+            message: formatAntigravityRuntimeBlockingMessage(runtimeStatus),
+            sessionId,
+          },
+        });
+      }
       return false;
     }
   }
@@ -12148,6 +12253,7 @@ async function handleSessionContinueImpl(
     } else {
       // A steer joins the run already going: its replies keep that run's id,
       // or the transcript would split the one turn at the steer.
+      existingEntry.silentHandoff = isSilentHandoff;
       if (!(claudeSteer && existingEntry.activeAgentRunId && existingEntry.activeAgentId === sessionAgentId)) {
         existingEntry.activeAgentId = sessionAgentId;
         existingEntry.activeAgentRunId = createAgentRunId(sessionAgentId, 'continue');
@@ -12285,14 +12391,7 @@ async function handleSessionContinueImpl(
     // of the conversation below either, and a failed check stays the Stop's idle.
     if (stoppedDispatches.has(sessionId)) return false;
     if (!runtimeStatus.ready) {
-      failSendNotReady(mainWindow, session);
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: formatClaudeRuntimeBlockingMessage(runtimeStatus),
-          sessionId,
-        },
-      });
+      notifyRuntimeNotReady(formatClaudeRuntimeBlockingMessage(runtimeStatus));
       return false;
     }
   }
@@ -12338,6 +12437,9 @@ async function handleSessionContinueImpl(
                                 : undefined;
   let nextResumeSessionId = resumeSessionId;
 
+  const bootstrapHistory = session.session_role === 'main'
+    ? stripMainBotHandoffTurns(historySinceFreshContext(historyBeforeContinue))
+    : historySinceFreshContext(historyBeforeContinue);
   if (
     nextProvider === 'claude' &&
     !providerChanged &&
@@ -12347,11 +12449,11 @@ async function handleSessionContinueImpl(
     !handoffContextText &&
     historyBeforeContinue.length > 0 &&
     // Nor what was said before a fresh context: leaving it behind is the point.
-    historySinceFreshContext(historyBeforeContinue).length > 0
+    bootstrapHistory.length > 0
   ) {
     try {
       const bootstrap = await bootstrapClaudeSessionFromHistory({
-        history: historySinceFreshContext(historyBeforeContinue),
+        history: bootstrapHistory,
         cwd: session.cwd,
         model: nextModel,
         betas: nextBetas,
@@ -12364,22 +12466,24 @@ async function handleSessionContinueImpl(
       if (stoppedDispatches.has(sessionId)) return false;
       const message = error instanceof Error ? error.message : String(error);
       sessions.updateSessionStatus(sessionId, 'error');
-      broadcast(mainWindow, {
-        type: 'session.status',
-        payload: {
-          sessionId,
-          status: 'error',
-          provider: nextProvider,
-          hiddenFromThreads: session.hidden_from_threads === 1,
-        },
-      });
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: {
-          message: `Failed to rebuild Claude conversation context: ${message}`,
-          sessionId,
-        },
-      });
+      if (!isSilentHandoff) {
+        broadcast(mainWindow, {
+          type: 'session.status',
+          payload: {
+            sessionId,
+            status: 'error',
+            provider: nextProvider,
+            hiddenFromThreads: session.hidden_from_threads === 1,
+          },
+        });
+        broadcast(mainWindow, {
+          type: 'runner.error',
+          payload: {
+            message: `Failed to rebuild Claude conversation context: ${message}`,
+            sessionId,
+          },
+        });
+      }
       return false;
     }
   }
@@ -12434,7 +12538,8 @@ async function handleSessionContinueImpl(
     nextClaudePromptId,
     nextAntigravityPermissionMode ?? (nextProvider === 'antigravity' ? normalizeAntigravityPermissionMode(session.antigravity_permission_mode) : undefined),
     nextAntigravityThoughtLevel,
-    nextEmbeddedResources
+    nextEmbeddedResources,
+    isSilentHandoff
   );
   return true;
 }
@@ -12493,7 +12598,8 @@ function startRunner(
   claudePromptId?: string,
   antigravityPermissionMode?: import('../shared/types').AntigravityPermissionMode,
   antigravityThoughtLevel?: string,
-  embeddedResources?: import('./libs/provider/types').ProviderEmbeddedResource[]
+  embeddedResources?: import('./libs/provider/types').ProviderEmbeddedResource[],
+  silentHandoff = false
 ): void {
   if (!session) return;
 
@@ -12553,6 +12659,11 @@ function startRunner(
   let sawTurnOutput = false;
   let localFailureMessage: string | null = null;
   const retryTracker = new StreamRetryTracker();
+  const isSilentHandoffTurn = () => {
+    const current = runnerHandles.get(session.id);
+    if (current?.handle === handle) return current.silentHandoff === true;
+    return silentHandoff;
+  };
 
   // Never orphan a previous runner: overwriting the map entry would leave its
   // CLI process alive with no owner able to abort it. Abort BEFORE creating
@@ -12744,7 +12855,7 @@ function startRunner(
           }
         }
 
-        broadcast(mainWindow, {
+        if (!isSilentHandoffTurn()) broadcast(mainWindow, {
           type: 'session.status',
           payload: {
             sessionId: session.id,
@@ -12919,9 +13030,10 @@ function startRunner(
         const tracked = provider === 'claude'
           ? retryTracker.observe(sanitizedStreamMessage.message, { agentId: turnAgentId, agentRunId: turnAgentRunId })
           : { message: sanitizedStreamMessage.message, resolved: undefined };
+        const silentHandoff = isSilentHandoffTurn();
         // Persist the recovery boundary too: deltas themselves are intentionally
         // ephemeral, so history otherwise cannot distinguish waiting from resumed.
-        if (tracked.resolved) {
+        if (tracked.resolved && !silentHandoff) {
           const resolved = tracked.resolved;
           sessions.addMessage(session.id, resolved, provider === 'claude' ? { sortKey: claudeSortKey(session.id) } : undefined);
           broadcast(mainWindow, {
@@ -12940,68 +13052,74 @@ function startRunner(
             localFailureMessage || detectLocalRunnerFailureMessage(extractAssistantText(attributedMessage));
         }
         const shouldPersistMessage = shouldPersistProviderMessage(attributedMessage);
-        // The main bot's context starts afresh by itself once it fills up (libs/main-bot), on whichever agent it runs.
-        if (session.session_role === 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
-          if (attributedMessage.subtype === 'token_usage') noteMainBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
-          else if (attributedMessage.subtype === 'context_usage') noteMainBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
-        }
-        // So does a bot's own conversation (libs/bots), on whichever agent it runs: Claude and Qoder say it one way, the others another.
-        if (session.session_role !== 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
-          if (attributedMessage.subtype === 'token_usage') noteBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
-          else if (attributedMessage.subtype === 'context_usage') noteBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
-        }
-        if (shouldPersistMessage) {
-          // 保存消息. Stored Claude messages reload in the order they arrived.
-          sessions.addMessage(
-            session.id,
-            attributedMessage,
-            provider === 'claude' ? { sortKey: claudeSortKey(session.id, attributedMessage.createdAt ?? Date.now()) } : undefined
-          );
-        }
-        // A PR the agent opened with `gh pr create` belongs to this session,
-        // as if it had been made with the Create PR button.
-        const createdPullRequest = pullRequestCreatedBy(session.id, attributedMessage);
-        if (createdPullRequest) {
-          void attachAgentPullRequest(session.id, createdPullRequest)
-            .then((created) => { if (created) notifySessionPullRequestsChanged(session.id); })
-            .catch(() => undefined);
-        }
-        // After the agent merges or closes a PR, show it in the sidebar now
-        // rather than at the next poll. The PR may belong to another session.
-        if (pullRequestStateChangedBy(session.id, attributedMessage)) {
-          void refreshSidebarPullRequestsNow()
-            .then((changed) => { if (changed) notifySessionPullRequestsChanged(session.id); })
-            .catch(() => undefined);
-        }
-        observeAgentWorktree(session.id, attributedMessage, (path) => {
-          broadcast(mainWindow, { type: 'session.agentWorktree', payload: { sessionId: session.id, path } });
-        });
-
-        // Subagent stream_events have no renderer consumer: the store drops
-        // them before touching state (they never enter messages or the
-        // streaming buffer), so broadcasting them is pure IPC/parse waste —
-        // during parallel Task runs they dominate delta traffic. Subagent
-        // assistant/user messages still flow (nested traces need them).
-        const isSubagentStreamEvent =
-          attributedMessage.type === 'stream_event' && Boolean(attributedMessage.parentToolUseId);
-        // Freeze the UI at the stop click: streaming deltas of a codex turn
-        // being interrupted are not broadcast (they're never persisted, so
-        // nothing is lost — the finalize message still lands below).
-        const isCodexStoppingDelta =
-          codexStopping && attributedMessage.type === 'stream_event';
-        if (!isSubagentStreamEvent && !isCodexStoppingDelta) {
-          // 广播消息. Widget drafts (a show_widget call's HTML while it is
-          // written, several per second) go to the app's windows only: the
-          // remote and Feishu mirrors would treat each as a history change.
-          (attributedMessage.type === 'widget_draft' ||
-          attributedMessage.type === 'design_draft' ||
-          (attributedMessage.type === 'system' &&
-            (attributedMessage.subtype === 'context_usage' || attributedMessage.subtype === 'background_tasks'))
-            ? broadcastSessionEvent
-            : broadcast)(mainWindow, {
-            type: 'stream.message',
-            payload: { sessionId: session.id, message: attributedMessage },
+        if (silentHandoff) {
+          if (shouldPersistMessage) {
+            noteMainBotHandoffMessage(session.id, attributedMessage);
+          }
+        } else {
+          // The main bot's context starts afresh by itself once it fills up (libs/main-bot), on whichever agent it runs.
+          if (session.session_role === 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
+            if (attributedMessage.subtype === 'token_usage') noteMainBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+            else if (attributedMessage.subtype === 'context_usage') noteMainBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
+          }
+          // So does a bot's own conversation (libs/bots), on whichever agent it runs: Claude and Qoder say it one way, the others another.
+          if (session.session_role !== 'main' && attributedMessage.type === 'system' && !attributedMessage.parentToolUseId) {
+            if (attributedMessage.subtype === 'token_usage') noteBotContextUsage(session.id, attributedMessage.usage.totalTokens, attributedMessage.usage.contextWindow);
+            else if (attributedMessage.subtype === 'context_usage') noteBotContextUsage(session.id, attributedMessage.contextUsage.totalTokens, attributedMessage.contextUsage.maxTokens);
+          }
+          if (shouldPersistMessage) {
+            // 保存消息. Stored Claude messages reload in the order they arrived.
+            sessions.addMessage(
+              session.id,
+              attributedMessage,
+              provider === 'claude' ? { sortKey: claudeSortKey(session.id, attributedMessage.createdAt ?? Date.now()) } : undefined
+            );
+          }
+          // A PR the agent opened with `gh pr create` belongs to this session,
+          // as if it had been made with the Create PR button.
+          const createdPullRequest = pullRequestCreatedBy(session.id, attributedMessage);
+          if (createdPullRequest) {
+            void attachAgentPullRequest(session.id, createdPullRequest)
+              .then((created) => { if (created) notifySessionPullRequestsChanged(session.id); })
+              .catch(() => undefined);
+          }
+          // After the agent merges or closes a PR, show it in the sidebar now
+          // rather than at the next poll. The PR may belong to another session.
+          if (pullRequestStateChangedBy(session.id, attributedMessage)) {
+            void refreshSidebarPullRequestsNow()
+              .then((changed) => { if (changed) notifySessionPullRequestsChanged(session.id); })
+              .catch(() => undefined);
+          }
+          observeAgentWorktree(session.id, attributedMessage, (path) => {
+            broadcast(mainWindow, { type: 'session.agentWorktree', payload: { sessionId: session.id, path } });
           });
+
+          // Subagent stream_events have no renderer consumer: the store drops
+          // them before touching state (they never enter messages or the
+          // streaming buffer), so broadcasting them is pure IPC/parse waste —
+          // during parallel Task runs they dominate delta traffic. Subagent
+          // assistant/user messages still flow (nested traces need them).
+          const isSubagentStreamEvent =
+            attributedMessage.type === 'stream_event' && Boolean(attributedMessage.parentToolUseId);
+          // Freeze the UI at the stop click: streaming deltas of a codex turn
+          // being interrupted are not broadcast (they're never persisted, so
+          // nothing is lost — the finalize message still lands below).
+          const isCodexStoppingDelta =
+            codexStopping && attributedMessage.type === 'stream_event';
+          if (!isSubagentStreamEvent && !isCodexStoppingDelta) {
+            // 广播消息. Widget drafts (a show_widget call's HTML while it is
+            // written, several per second) go to the app's windows only: the
+            // remote and Feishu mirrors would treat each as a history change.
+            (attributedMessage.type === 'widget_draft' ||
+            attributedMessage.type === 'design_draft' ||
+            (attributedMessage.type === 'system' &&
+              (attributedMessage.subtype === 'context_usage' || attributedMessage.subtype === 'background_tasks'))
+              ? broadcastSessionEvent
+              : broadcast)(mainWindow, {
+              type: 'stream.message',
+              payload: { sessionId: session.id, message: attributedMessage },
+            });
+          }
         }
       }
 
@@ -13047,7 +13165,7 @@ function startRunner(
               )
             : null;
 
-        if (slashFailureMessage) {
+        if (slashFailureMessage && !isSilentHandoffTurn()) {
           const activeEntry = runnerHandles.get(session.id);
           // The live CLI fixed its command/skill list at init and this turn
           // proved the list is stale (e.g. a user/project skill added after
@@ -13093,7 +13211,7 @@ function startRunner(
           sessions.updateSessionStatus(session.id, status);
         }
 
-        if (!suppressStatusBroadcast) broadcast(mainWindow, {
+        if (!suppressStatusBroadcast && !isSilentHandoffTurn()) broadcast(mainWindow, {
           type: 'session.status',
           payload: {
             sessionId: session.id,
@@ -13164,7 +13282,8 @@ function startRunner(
           settleWorkflowTurn(
             session.id,
             stoppedByUser ? 'stopped' : turnStatus === 'error' ? 'error' : 'completed',
-            explicitFailureMessage || undefined
+            explicitFailureMessage || undefined,
+            { handoff: isSilentHandoffTurn() }
           );
           // The turn is over: the agent's browser tabs go back to the panel.
           finishBrowserUseTurn(browserManager, session.id);
@@ -13252,14 +13371,16 @@ function startRunner(
       }
       if (sessions.getSession(session.id)?.status === 'running') return;
       sessions.updateSessionStatus(session.id, 'running');
-      broadcast(mainWindow, {
-        type: 'session.status',
-        payload: {
-          sessionId: session.id,
-          status: 'running',
-          hiddenFromThreads: sessions.getSession(session.id)?.hidden_from_threads === 1,
-        },
-      });
+      if (!isSilentHandoffTurn()) {
+        broadcast(mainWindow, {
+          type: 'session.status',
+          payload: {
+            sessionId: session.id,
+            status: 'running',
+            hiddenFromThreads: sessions.getSession(session.id)?.hidden_from_threads === 1,
+          },
+        });
+      }
     },
     onError: (error) => {
       if (codexGoal) rejectSessionGoalStart(session.id, error instanceof Error ? error : new Error(String(error)));
@@ -13323,20 +13444,22 @@ function startRunner(
       }
 
       sessions.updateSessionStatus(session.id, 'error');
-      broadcast(mainWindow, {
-        type: 'session.status',
-        payload: {
-          sessionId: session.id,
-          status: 'error',
-          scope: normalizeSessionScope(session.conversation_scope),
-          agentId: session.agent_id || null,
-          hiddenFromThreads: session.hidden_from_threads === 1,
-        },
-      });
-      broadcast(mainWindow, {
-        type: 'runner.error',
-        payload: { message, sessionId: session.id },
-      });
+      if (!isSilentHandoffTurn()) {
+        broadcast(mainWindow, {
+          type: 'session.status',
+          payload: {
+            sessionId: session.id,
+            status: 'error',
+            scope: normalizeSessionScope(session.conversation_scope),
+            agentId: session.agent_id || null,
+            hiddenFromThreads: session.hidden_from_threads === 1,
+          },
+        });
+        broadcast(mainWindow, {
+          type: 'runner.error',
+          payload: { message, sessionId: session.id },
+        });
+      }
 
       if (runnerHandles.get(session.id)?.handle === handle) {
         const currentEntry = runnerHandles.get(session.id);
@@ -13346,7 +13469,7 @@ function startRunner(
           clearStopFallbackTimer(currentEntry);
         }
         turnDone?.('error', message);
-        settleWorkflowTurn(session.id, 'error', message);
+        settleWorkflowTurn(session.id, 'error', message, { handoff: isSilentHandoffTurn() });
         finishBrowserUseTurn(browserManager, session.id);
         getComputerUseGateway()?.finishTurn(session.id);
         clearComputerUseLive(session.id);
@@ -13383,15 +13506,17 @@ function startRunner(
       const sessionMode = provider === 'bubble'
         ? normalizeBubblePermissionMode(current?.bubble_permission_mode) ?? mode
         : undefined;
-      broadcast(mainWindow, {
-        type: 'session.status',
-        payload: {
-          sessionId: session.id,
-          status: (current?.status || 'running') as SessionStatus,
-          provider,
-          bubblePermissionMode: sessionMode,
-        },
-      });
+      if (!isSilentHandoffTurn()) {
+        broadcast(mainWindow, {
+          type: 'session.status',
+          payload: {
+            sessionId: session.id,
+            status: (current?.status || 'running') as SessionStatus,
+            provider,
+            bubblePermissionMode: sessionMode,
+          },
+        });
+      }
     },
     onClaudeExecutionModeChange: (mode, permissionMode) => {
       sessions.updateSessionClaudeAccessMode(session.id, permissionMode);
@@ -13404,7 +13529,7 @@ function startRunner(
         entry.claudeExecutionMode = mode;
       }
 
-      broadcast(mainWindow, {
+      if (!isSilentHandoffTurn()) broadcast(mainWindow, {
         type: 'session.status',
         payload: {
           sessionId: session.id,
@@ -13453,6 +13578,12 @@ function startRunner(
       });
     },
     onPermissionRequest: async (toolUseId, toolName, input, card) => {
+      if (isSilentHandoffTurn()) {
+        return {
+          behavior: 'deny',
+          message: 'Aegis is handing off to another agent; write the plain-text handoff directly without asking for approval or input.',
+        };
+      }
       // Workflow members (plan §6.2–6.3): read-only roles may not write, run
       // commands or call MCP tools, and nobody may start work that outlives
       // the turn. These are answered here, never shown to the user.
@@ -13644,6 +13775,7 @@ function startRunner(
     prewarmed: prewarmRunner || undefined,
     autoApprove: autoApprovePermissions || undefined,
     cwd: runnerSession.cwd || null,
+    silentHandoff,
   });
   // A new runner owns the session with no background tasks. Its predecessor's
   // closing snapshot, if late, is no longer the owner's and gets dropped — and
@@ -13935,7 +14067,7 @@ function handleSessionHistory(mainWindow: BrowserWindow, sessionId: string, repl
   void (async () => {
     const unifiedSession = toUnifiedSessionRecord(session);
     const source = getHistorySourceForSession(unifiedSession);
-    const page = await source.loadLatest(unifiedSession, 100);
+    const page = await loadVisibleSessionHistoryPage(session, source, unifiedSession, null, 100);
     const messages = page.messages;
     const finalMessages =
       session.provider === 'claude' && session.session_origin === 'aegis'
@@ -14062,24 +14194,33 @@ function stopComputerUseSession(mainWindow: BrowserWindow, sessionId: string): v
   handleSessionStop(mainWindow, sessionId);
 }
 
-function handleSessionStop(mainWindow: BrowserWindow, sessionId: string): void {
+function handleSessionStop(mainWindow: BrowserWindow, sessionId: string, silent = false): void {
   // A message of this task is between being shown and being sent: it is not sent.
   if (sessionDispatchLeases.has(sessionId)) stoppedDispatches.add(sessionId);
-  finishComputerUseUi(mainWindow, sessionId);
+  const session = sessions.getSession(sessionId);
+  const entry = runnerHandles.get(sessionId);
+  const isSilentStop =
+    silent ||
+    entry?.silentHandoff === true ||
+    (session?.session_role === 'main' && isMainBotHandingOff(sessionId));
+  if (!isSilentStop) {
+    finishComputerUseUi(mainWindow, sessionId);
+  } else {
+    clearComputerUseLive(sessionId);
+  }
   finishBrowserUseTurn(browserManager, sessionId);
   getComputerUseGateway()?.forgetSession(sessionId, 'stop');
   // Stop-cascade: stopping the parent also stops every delegated agent
   // running under it (their runners are separate entries keyed by their
   // hidden execution session ids).
   stopDelegationsForParent(sessionId);
-  const session = sessions.getSession(sessionId);
-  const entry = runnerHandles.get(sessionId);
   let softStopped = false;
   if (entry) {
     const turnDone = entry.onTurnDone;
     entry.onTurnDone = undefined;
     turnDone?.('idle');
     const canSoftInterrupt =
+      !isSilentStop &&
       entry.provider === 'claude' &&
       typeof entry.handle.interrupt === 'function' &&
       (entry.inFlightTurns ?? 0) > 0;
@@ -14091,7 +14232,11 @@ function handleSessionStop(mainWindow: BrowserWindow, sessionId: string): void {
     // Codex two-phase stop (P0-6): request the interrupt and settle on the
     // provider's confirmation ('turn/completed(interrupted)') instead of
     // pretending the turn stopped the moment the button was clicked.
+    // A silent handoff timeout is tearing down the outgoing provider's thread,
+    // so it hard-aborts quietly without broadcasting 'stopping' or persisting
+    // an unconfirmed-stop warning message in chat.
     const canCodexTwoPhase =
+      !isSilentStop &&
       isTwoPhaseStopProvider(entry.provider) &&
       typeof entry.handle.interruptAndSettle === 'function' &&
       !stoppingCodexSessions.has(sessionId);
@@ -14251,16 +14396,18 @@ function handleSessionStop(mainWindow: BrowserWindow, sessionId: string): void {
 
   // 更新状态为 idle（stop 不算 error）
   sessions.updateSessionStatus(sessionId, 'idle');
-  settleWorkflowTurn(sessionId, 'stopped');
+  settleWorkflowTurn(sessionId, 'stopped', undefined, isSilentStop ? { handoff: true } : undefined);
 
-  broadcast(mainWindow, {
-    type: 'session.status',
-    payload: {
-      sessionId,
-      status: 'idle',
-      hiddenFromThreads: session?.hidden_from_threads === 1,
-    },
-  });
+  if (!isSilentStop) {
+    broadcast(mainWindow, {
+      type: 'session.status',
+      payload: {
+        sessionId,
+        status: 'idle',
+        hiddenFromThreads: session?.hidden_from_threads === 1,
+      },
+    });
+  }
 }
 
 // 删除会话

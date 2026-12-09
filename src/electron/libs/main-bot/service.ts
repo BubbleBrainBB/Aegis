@@ -215,9 +215,9 @@ export interface MainBotHost {
   /**
    * The bot's conversation, once made; `turn` is the one running or last run.
    * `typed`: the person's own words began it. `wait`: a wait that ended did,
-   * not a task's report.
+   * not a task's report. `handoff`: the silent turn before an agent switch.
    */
-  main(): { id: string; busy: boolean; turn: { startedAt: number; typed: boolean; wait?: boolean } | null } | null;
+  main(): { id: string; busy: boolean; turn: { startedAt: number; typed: boolean; wait?: boolean; handoff?: boolean } | null } | null;
   /**
    * Put the bot's agent on an empty thread: the conversation stays as the
    * person sees it, its agent no longer has it. Only between turns; false
@@ -310,6 +310,9 @@ const NOTES_INLINE_BYTES = 4_000;
 const REFRESH_PENDING = 'refresh_pending';
 /** `main_bot_meta`: the agent's thread is empty and has yet to be told what went before. */
 const BRIEF_PENDING = 'brief_pending';
+/** `main_bot_meta`: internal handoff memo written by the agent Aegis left, kept out of chat history. */
+const HANDOFF = 'handoff';
+const HANDOFF_TURN_REFUSAL = 'Aegis is handing off to another agent. Write the handoff only; start no tasks, send no messages and make no waits.';
 /** `main_bot_meta`: turns the bot answered since its context last started afresh; none before the first time. */
 const FRESH_TURNS = 'fresh_turns';
 /** `main_bot_meta`: the window of the model the bot last ran on, in tokens. */
@@ -348,7 +351,7 @@ interface WaitTurnEntry {
 }
 
 /** A turn of the bot's conversation, by what began it. */
-type MainTurn = { startedAt: number; typed: boolean; wait?: boolean };
+type MainTurn = { startedAt: number; typed: boolean; wait?: boolean; handoff?: boolean };
 
 const fail = (error: string): ToolOutcome => ({ ok: false, error });
 const json = (value: unknown): ToolOutcome => ({ ok: true, text: JSON.stringify(value) });
@@ -631,12 +634,14 @@ export class MainBotService {
    * so often (a long conversation's start may have been compacted away) and
    * when it changed, not every time.
    */
-  turnContext(sessionId: string, options?: { includeRole?: boolean }): string {
+  turnContext(sessionId: string, options?: { includeRole?: boolean; handoff?: boolean }): string {
     const since = this.turnsSinceNotes.get(sessionId);
-    const fresh = this.store.meta(BRIEF_PENDING) !== null;
+    const fresh = !options?.handoff && this.store.meta(BRIEF_PENDING) !== null;
     const first = fresh || since === undefined || since >= NOTES_EVERY;
-    this.turnsSinceNotes.set(sessionId, first || since === undefined ? 1 : since + 1);
-    if (fresh) this.briefed = true;
+    if (!options?.handoff) {
+      this.turnsSinceNotes.set(sessionId, first || since === undefined ? 1 : since + 1);
+      if (fresh) this.briefed = true;
+    }
     const now = this.host.now();
     const devices = this.host.devices();
     const tasks = this.host.tasks();
@@ -754,6 +759,7 @@ export class MainBotService {
 
   /** Makes a bot for the person, when no bot's role covers the work. */
   async createBot(args: CreateBotArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const bots = this.host.bots;
     if (!bots) return fail('Bots cannot be made on this Mac.');
     const name = args.name?.trim() ?? '';
@@ -877,12 +883,18 @@ export class MainBotService {
     // The latest turns first, as far as there is room: the person may be answering what the bot just asked.
     const recent = answeredTurns(said).slice(-MAIN_BOT_LIMITS.recapTurns);
     // The handoff the agent before wrote when Aegis moved the bot: shown whole, apart from the turns and their room.
-    let handoff: { turn: (typeof recent)[number]; target: string } | null = null;
+    // Prefer the internal meta handoff (never persisted to chat); fall back to any legacy handoff turn still in history.
+    const stored = this.storedHandoff();
+    let legacyHandoff: { seq: number; target: string; text: string } | null = null;
+    const turns: typeof recent = [];
     for (const turn of recent) {
       const target = turn.opener.who === 'report' ? mainBotHandoffTarget(turn.opener.text) : null;
-      if (target) handoff = { turn, target };
+      if (target) legacyHandoff = { seq: turn.opener.seq, target, text: turn.reply };
+      else turns.push(turn);
     }
-    const turns = recent.filter((turn) => turn !== handoff?.turn);
+    const handoff = stored
+      ? { seq: null as number | null, target: stored.target, text: stored.text }
+      : legacyHandoff;
     const told: string[] = [];
     let room = whole;
     let from = Number.POSITIVE_INFINITY;
@@ -909,9 +921,10 @@ export class MainBotService {
     }
     if (earlier.length) lines.push('What the person wrote earlier, oldest first (each has been answered; read_conversation shows what came of it):', ...earlier);
     if (handoff) {
+      const prefix = handoff.seq !== null ? `[#${handoff.seq}] ` : '';
       lines.push(
-        `[#${handoff.turn.opener.seq}] Before Aegis moved this conversation to ${handoff.target}, the agent it ran on then wrote this handoff for you, holding the whole conversation:`,
-        `"${clipEnds(handoff.turn.reply, MAIN_BOT_LIMITS.recapHandoff)}"`,
+        `${prefix}Before Aegis moved this conversation to ${handoff.target}, the agent it ran on then wrote this handoff for you, holding the whole conversation:`,
+        `"${clipEnds(handoff.text, MAIN_BOT_LIMITS.recapHandoff)}"`,
       );
     }
     if (told.length) lines.push('The end of the conversation, oldest first:', ...told);
@@ -1019,10 +1032,60 @@ export class MainBotService {
     return true;
   }
 
+  /** Stores the internal handoff memo written by the outgoing agent so the next agent receives it in its recap without showing it in chat. */
+  saveHandoff(target: string, text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.store.setMeta(
+      HANDOFF,
+      JSON.stringify({
+        target: target.trim() || 'the next agent',
+        text: clipEnds(trimmed, MAIN_BOT_LIMITS.recapHandoff),
+        at: this.host.now(),
+      }),
+    );
+  }
+
+  /** Whether the current agent has completed at least one turn on its thread (`brief_pending` cleared) and can write a firsthand handoff. */
+  canWriteHandoff(): boolean {
+    return this.store.meta(BRIEF_PENDING) === null;
+  }
+
+  /** Updates the destination label of a preserved handoff when switching again before the intermediate agent ever took over. */
+  retargetHandoff(target: string): void {
+    const existing = this.storedHandoff();
+    if (!existing) return;
+    const nextTarget = target.trim() || existing.target;
+    if (nextTarget === existing.target) return;
+    this.store.setMeta(
+      HANDOFF,
+      JSON.stringify({
+        target: nextTarget,
+        text: existing.text,
+        at: existing.at,
+      }),
+    );
+  }
+
+  private storedHandoff(): { target: string; text: string; at: number } | null {
+    const raw = this.store.meta(HANDOFF);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const target = typeof parsed.target === 'string' && parsed.target.trim() ? parsed.target.trim() : '';
+      const text = typeof parsed.text === 'string' && parsed.text.trim() ? parsed.text.trim() : '';
+      const at = typeof parsed.at === 'number' && Number.isFinite(parsed.at) ? parsed.at : 0;
+      return target && text ? { target, text, at } : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** The person switched Aegis to another agent: the new engine starts on an empty thread and gets the recap + notes on its first turn. */
   noteProviderChanged(hasHistory: boolean): void {
     this.store.setMeta(REFRESH_PENDING, null);
     this.store.setMeta(BRIEF_PENDING, hasHistory ? '1' : null);
+    if (!hasHistory) this.store.setMeta(HANDOFF, null);
     this.store.setMeta(FRESH_TURNS, hasHistory ? '0' : null);
     this.store.setMeta(FRESH_BASELINE, BASELINE_DUE);
     this.turnsSinceNotes.clear();
@@ -1228,6 +1291,7 @@ export class MainBotService {
   }
 
   async startTask(args: StartTaskArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const title = args.title?.trim() ?? '';
     const prompt = args.prompt?.trim() ?? '';
     if (!title) return fail('"title" is required.');
@@ -1409,6 +1473,7 @@ export class MainBotService {
   }
 
   async messageTask(args: { task: string; message: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const message = args.message?.trim() ?? '';
@@ -1517,6 +1582,7 @@ export class MainBotService {
 
   /** The person's answer to a workflow a task prepared: start it, or call it off. */
   async confirmWorkflow(args: { task: string; decision: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const decision = args.decision?.trim().toLowerCase();
@@ -1547,6 +1613,7 @@ export class MainBotService {
   }
 
   async stopTask(args: { task: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     // A wait that ended is no word of the person's: the bot stops only what it has taken on, and nothing for what others wrote.
@@ -1586,6 +1653,7 @@ export class MainBotService {
    * working and waits for nothing.
    */
   async setTaskStatus(args: { task: string; status: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const status = mainBotStatusOf(args);
@@ -1728,7 +1796,13 @@ export class MainBotService {
   }
 
   /** The bot's own turn ended: it can take what came in meanwhile. */
-  async onMainTurnEnded(status: 'completed' | 'error' | 'stopped' = 'completed'): Promise<void> {
+  async onMainTurnEnded(
+    status: 'completed' | 'error' | 'stopped' = 'completed',
+    options?: { handoff?: boolean },
+  ): Promise<void> {
+    if (options?.handoff || this.turn()?.handoff) {
+      return;
+    }
     this.heldTurn = null;
     // A report holds for the turn it began, and no longer. The end of a turn is heard a moment late: by then a
     // report may already have begun the next turn, which is running, and that one's report stays.
@@ -1742,7 +1816,10 @@ export class MainBotService {
     }
     try {
       if (status === 'completed') {
-        if (this.briefed) this.store.setMeta(BRIEF_PENDING, null);
+        if (this.briefed) {
+          this.store.setMeta(BRIEF_PENDING, null);
+          this.store.setMeta(HANDOFF, null);
+        }
         const turns = this.store.meta(FRESH_TURNS);
         if (turns !== null) this.store.setMeta(FRESH_TURNS, String((Number(turns) || 0) + 1));
       } else if (status === 'error') {
@@ -1911,6 +1988,7 @@ export class MainBotService {
    * has already happened is answered at once.
    */
   async waitFor(args: WaitForArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const outside = this.outside;
     if (!outside) return fail('Waits are not available right now.');
     const label = (args.label ?? '').replace(/\s+/g, ' ').trim();
@@ -2146,6 +2224,7 @@ export class MainBotService {
 
   /** The person no longer wants a wait: it ends without waking the bot. */
   cancelWait(args: { wait: string }): ToolOutcome {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     if (!this.outside) return fail('Waits are not available right now.');
     const found = findWait(this.store.waits('waiting'), args.wait);
     if ('error' in found) return fail(found.error);

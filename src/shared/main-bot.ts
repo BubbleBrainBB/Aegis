@@ -5,6 +5,8 @@
 // already offers (start, send, stop, read), so the agents that do the work
 // need to know nothing about it.
 
+import type { StreamMessage } from './types';
+
 /** The main bot's name, as the user and the sidebar know it. */
 export const MAIN_BOT_NAME = 'Aegis';
 /** `sessions.session_role` of the one conversation that is the main bot. */
@@ -378,6 +380,50 @@ const HANDOFF_LABEL = /^Handoff to (.+)$/;
 export function mainBotHandoffTarget(text: string): string | null {
   const match = HANDOFF_LABEL.exec(text.trim());
   return match ? match[1] : null;
+}
+
+/** Whether a stored transcript message opened an internal main-bot agent handoff turn. */
+export function isMainBotHandoffPromptMessage(message: StreamMessage | undefined): boolean {
+  return (
+    message?.type === 'user_prompt' &&
+    message.workflowPrompt === 'follow-up' &&
+    mainBotHandoffTarget(message.prompt) !== null
+  );
+}
+
+/**
+ * Strips internal main-bot agent handoff turns (the synthetic "Handoff to …"
+ * prompt and every reply/tool/result row belonging to that turn) from a
+ * transcript slice shown to the user or replayed as chat history.
+ */
+export function stripMainBotHandoffTurns(
+  messages: readonly StreamMessage[],
+  startsInHandoff = false,
+): StreamMessage[] {
+  let skipping = startsInHandoff;
+  let changed = false;
+  const visible: StreamMessage[] = [];
+  for (const message of messages) {
+    if (isMainBotHandoffPromptMessage(message)) {
+      skipping = true;
+      changed = true;
+      continue;
+    }
+    if (skipping) {
+      if (
+        message.type === 'user_prompt' ||
+        (message.type === 'system' && message.subtype === 'context_refreshed')
+      ) {
+        skipping = false;
+        visible.push(message);
+      } else {
+        changed = true;
+      }
+      continue;
+    }
+    visible.push(message);
+  }
+  return changed ? visible : [...messages];
 }
 
 /** What the agent the bot leaves reads in that turn: it alone holds the whole conversation, so it writes what the next one needs. */

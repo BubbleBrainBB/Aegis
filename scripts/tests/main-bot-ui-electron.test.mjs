@@ -104,7 +104,7 @@ function Harness(){
   <div data-qa="cards" style={{maxWidth:560}}><Cards/></div>
   <Toaster/>
   <div data-qa="returned" style={{maxWidth:560}}>
-   {['Task report: Fix black screen after rotation','Task reports: One · Two','Sub-session finished: Fix it','Sub-sessions finished: A · B','Sub-session result: Fix it','Follow-up result: Fix it'].map((prompt)=>(
+   {['Task report: Fix black screen after rotation','Task reports: One · Two','Sub-session finished: Fix it','Sub-sessions finished: A · B','Sub-session result: Fix it','Follow-up result: Fix it','Handoff to Codex'].map((prompt)=>(
     <MessageCard key={prompt} sessionId="main" message={{type:'user_prompt',prompt,workflowPrompt:'follow-up',createdAt:now}}/>
    ))}
   </div>
@@ -205,7 +205,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('!!document.querySelector("[data-main-bot-task-line=stop] [data-main-bot-task-mark]")'),false);
 
   // A result coming back draws nothing: the row that sent the work shows how it stands.
-  assert.equal(await js('document.querySelector("[data-qa=returned]").childElementCount'),0,'no row for a delivered result');
+  assert.equal(await js('document.querySelector("[data-qa=returned]").childElementCount'),0,'no row for a delivered result, nor for a handoff between agents');
   assert.equal(await js('document.querySelector("[data-qa=here]").textContent'),'Fix empty file names','a task the user started here still names itself');
 
   // A link to a task in the bot's reply carries the task's state icon; the same link elsewhere is a plain one.
