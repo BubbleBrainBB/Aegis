@@ -27,6 +27,8 @@ type BotState = {
   collapsedBotIds: string[];
   /** Whether the Bots section in the sidebar is collapsed. */
   sidebarSectionCollapsed: boolean;
+  /** Bots whose sidebar list shows every task, not only the newest few. Not saved: a restart shows the newest again. */
+  allTasksShownBotIds: string[];
   load: () => Promise<void>;
   /** Read again what is shown: the list, and the details of bots whose card was opened. */
   refresh: () => Promise<void>;
@@ -38,6 +40,7 @@ type BotState = {
   remove: (botId: string) => Promise<BotResult<{ sessionId: string }>>;
   toggleBotCollapsed: (botId: string) => void;
   setBotCollapsed: (botId: string, collapsed: boolean) => void;
+  toggleBotAllTasksShown: (botId: string) => void;
   toggleSidebarSectionCollapsed: () => void;
   setSidebarSectionCollapsed: (collapsed: boolean) => void;
 };
@@ -63,6 +66,7 @@ export const useBotStore = create<BotState>()(
       notes: {},
       collapsedBotIds: [],
       sidebarSectionCollapsed: false,
+      allTasksShownBotIds: [],
 
       load: () => {
         // A window without the bridge (a test page) has no bots.
@@ -90,6 +94,7 @@ export const useBotStore = create<BotState>()(
             loaded: true,
             notes: keep(state.notes),
             collapsedBotIds: state.collapsedBotIds.filter((id) => alive.has(id)),
+            allTasksShownBotIds: state.allTasksShownBotIds.filter((id) => alive.has(id)),
           }));
           await Promise.all(Object.keys(get().notes).map((id) => get().loadDetails(id)));
         } catch {
@@ -152,6 +157,13 @@ export const useBotStore = create<BotState>()(
               : state.collapsedBotIds.filter((id) => id !== botId),
           };
         }),
+
+      toggleBotAllTasksShown: (botId) =>
+        set((state) => ({
+          allTasksShownBotIds: state.allTasksShownBotIds.includes(botId)
+            ? state.allTasksShownBotIds.filter((id) => id !== botId)
+            : [...state.allTasksShownBotIds, botId],
+        })),
 
       toggleSidebarSectionCollapsed: () =>
         set((state) => ({ sidebarSectionCollapsed: !state.sidebarSectionCollapsed })),

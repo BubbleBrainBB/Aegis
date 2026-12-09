@@ -38,6 +38,9 @@ interface SidebarViewStore extends SidebarViewOptions {
    */
   activeSectionCollapsed: boolean;
   toggleActiveSectionCollapsed: () => void;
+  /** Whether Active shows every task, not only the newest few. Not persisted: a restart shows the newest again. */
+  activeAllShown: boolean;
+  toggleActiveAllShown: () => void;
   toggleStateView: () => void;
   reset: () => void;
 }
@@ -72,6 +75,8 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
       activeSectionCollapsed: false,
       toggleActiveSectionCollapsed: () =>
         set((state) => ({ activeSectionCollapsed: !state.activeSectionCollapsed })),
+      activeAllShown: false,
+      toggleActiveAllShown: () => set((state) => ({ activeAllShown: !state.activeAllShown })),
       toggleStateView: () =>
         set((state) =>
           state.groupBy === 'state'

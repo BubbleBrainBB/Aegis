@@ -1769,6 +1769,8 @@ export interface SessionStatusPayload {
   status: SessionStatus;
   /** The task's short number (#128); every status sent to a window carries it. */
   number?: number;
+  /** When the task was made; every status sent to a window carries it, as the sidebar orders tasks by it. */
+  createdAt?: number;
   /** The task's agent is naming it (true) or has (false); absent leaves it as it was. */
   titlePending?: boolean;
   /** Set when the session runs on another Mac. */

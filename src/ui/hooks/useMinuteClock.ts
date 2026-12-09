@@ -25,5 +25,10 @@ function subscribe(listener: () => void) {
 
 /** The current time, moving on once a minute: enough for ages shown in minutes or coarser. */
 export function useMinuteClock(): number {
-  return useSyncExternalStore(subscribe, () => now);
+  // The third reader is for a row drawn outside a browser, as the tsx tests draw them.
+  return useSyncExternalStore(subscribe, readNow, readNow);
+}
+
+function readNow(): number {
+  return now;
 }

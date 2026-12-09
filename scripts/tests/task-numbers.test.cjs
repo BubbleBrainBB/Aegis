@@ -73,6 +73,39 @@ assert.equal(status({ sessionId: third.id, status: 'running' }).number, 3);
 assert.equal(status({ sessionId: member.id, status: 'running' }).number, undefined);
 assert.equal(status({ sessionId: 'not-here', status: 'idle' }).number, undefined);
 assert.equal(status({ sessionId: third.id, status: 'idle', device: { id: 'mac', name: 'Studio', online: true } }).number, undefined);
+// It carries when the task was made too, from its row: a window that first hears of a task
+// through a status puts it in its place by that, and later work in the task does not move it.
+const made = sessions.getSession(third.id).created_at;
+assert.ok(Number.isFinite(made) && made > 0);
+assert.equal(status({ sessionId: third.id, status: 'running' }).createdAt, made);
+const wait = Date.now();
+while (Date.now() - wait < 3) { /* let the clock move past the row's creation */ }
+sessions.updateSessionStatus(third.id, 'completed');
+sessions.updateSessionStatus(third.id, 'running');
+assert.ok(sessions.getSession(third.id).updated_at > made, 'a status change moves the last change');
+assert.equal(sessions.getSession(third.id).created_at, made, 'and leaves when the task was made');
+assert.equal(status({ sessionId: third.id, status: 'running' }).createdAt, made, 'so every later status says the same time');
+// A session kept out of the lists has no number, and still a time.
+assert.equal(status({ sessionId: member.id, status: 'running' }).createdAt, sessions.getSession(member.id).created_at);
+// A sender's own values are left as they are; a task this Mac has no row for, or one on another Mac, gets none.
+assert.deepEqual((({ number, createdAt }) => [number, createdAt])(status({ sessionId: third.id, status: 'running', createdAt: 42 })), [3, 42]);
+assert.deepEqual((({ number, createdAt }) => [number, createdAt])(status({ sessionId: third.id, status: 'running', number: 9 })), [9, made]);
+assert.equal(status({ sessionId: 'not-here', status: 'idle' }).createdAt, undefined);
+assert.equal(status({ sessionId: third.id, status: 'idle', device: { id: 'mac', name: 'Studio', online: true } }).createdAt, undefined);
+// A sender's value that is no time (0, NaN, null, a negative, an endless one, a string) gives way
+// to the row's, as a missing one does: a window never has to guess when a task it has a row for was made.
+for (const noTime of [0, Number.NaN, null, -5, Number.POSITIVE_INFINITY, '1796000000000']) {
+  const sentWith = status({ sessionId: third.id, status: 'running', createdAt: noTime });
+  assert.equal(sentWith.createdAt, made, `createdAt ${String(noTime)} is replaced by the row's`);
+  assert.equal(sentWith.number, 3, 'and the number is still added');
+}
+assert.equal(status({ sessionId: member.id, status: 'running', createdAt: 0 }).createdAt, sessions.getSession(member.id).created_at);
+// A real time a sender names still stands, with or without a number of its own.
+assert.equal(status({ sessionId: third.id, status: 'running', createdAt: made + 1 }).createdAt, made + 1);
+assert.deepEqual((({ number, createdAt }) => [number, createdAt])(status({ sessionId: third.id, status: 'running', number: 9, createdAt: 42 })), [9, 42]);
+// With no row to ask, or for a task on another Mac, what was sent is passed on as it is.
+assert.equal(status({ sessionId: 'not-here', status: 'idle', createdAt: 0 }).createdAt, 0);
+assert.equal(status({ sessionId: third.id, status: 'idle', createdAt: 0, device: { id: 'mac', name: 'Studio', online: true } }).createdAt, 0);
 broadcastSessionEvent(win, { type: 'session.renamed', payload: { sessionId: third.id, title: 'Renamed', updatedAt: 1 } });
 assert.deepEqual(sent.pop().payload, { sessionId: third.id, title: 'Renamed', updatedAt: 1 });
 

@@ -135,8 +135,10 @@ app.whenReady().then(async()=>{
   // The heading is where a bot is made.
   assert.equal(await js('document.querySelector("[data-bots-heading] [data-new-bot]").getAttribute("aria-label")'),'New bot');
   // The work a bot started that is still going hangs under it; work that is done does not.
-  // So does a task it was given, while it is going: the oldest first.
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-family=b1] [data-session-id]")].map(e=>e.dataset.sessionId)'),['release','given1','work1']);
+  // So does a task it was given, while it is going: the newest first.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-family=b1] [data-session-id]")].map(e=>e.dataset.sessionId)'),['release','work1','given1']);
+  // A bot with no more than five tasks has no Show more.
+  assert.equal(await js('!!document.querySelector("[data-sidebar-bots] [data-bot-tasks-more]")'),false);
   // What Release asked PR watch hangs under PR watch, who does it, not under Release, who asked.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-family=b2] [data-session-id]")].map(e=>e.dataset.sessionId)'),['watch','ask1']);
   // In the asker's conversation it is one line: who was asked, what, and how it stands; it opens that task.

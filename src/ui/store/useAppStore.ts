@@ -552,6 +552,14 @@ function layoutPatch(layout: WorkspaceLayout) {
 // Build a fresh (unhydrated) SessionView from a server SessionInfo — used when a
 // session appears outside the normal session.list flow (e.g. forking). History
 // is loaded lazily by ChatPane once the pane mounts.
+/**
+ * A time the main process named, or undefined when it named none: a row from
+ * before the time was kept, a list from an older Mac. Zero and NaN are no time.
+ */
+function knownTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 function freshSessionViewFromInfo(info: import('../../shared/types').SessionInfo): SessionView {
   return {
     id: info.id,
@@ -3268,6 +3276,10 @@ function handleSessionList(
       computerUseGrants: existing?.computerUseGrants || [],
       streaming: existing?.streaming || createEmptyStreamingState(),
       runtimeNotice: existing?.runtimeNotice,
+      // When it was made: the sidebar orders tasks by it. An entry that names no
+      // time keeps the one this window already has, and a session nobody has a
+      // time for stays without one (it then goes by updatedAt).
+      createdAt: knownTime(session.createdAt) ?? existing?.createdAt,
       updatedAt: session.updatedAt,
     };
   }
@@ -3340,6 +3352,8 @@ function handleSessionStatus(
     agentId?: SessionInfo['agentId'];
     /** A new session started in the background: list it without focusing it. */
     background?: boolean;
+    /** When the session was made; the main process puts it on every status it sends a window. */
+    createdAt?: number;
     device?: SessionInfo['device'];
     remoteSettings?: SessionInfo['remoteSettings'];
     cwd?: string;
@@ -3555,6 +3569,9 @@ function handleSessionStatus(
           runtimeNotice: nextRuntimeNotice,
           // A new run starts with no report (main clears it in the same write).
           turnReport: status === 'running' && session.status !== 'running' ? null : session.turnReport,
+          // A status moves the last change, never when the session was made; the
+          // main process's word on that replaces a time this window had to assume.
+          createdAt: knownTime(payload.createdAt) ?? session.createdAt,
           updatedAt: Date.now(),
         },
       },
@@ -3621,6 +3638,8 @@ function handleSessionStatus(
       permissionRequests: [],
       streaming: createEmptyStreamingState(),
       runtimeNotice: undefined,
+      // A session first heard of through a status was made just now, unless the main process says when.
+      createdAt: knownTime(payload.createdAt) ?? Date.now(),
       updatedAt: Date.now(),
     };
 

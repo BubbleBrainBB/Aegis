@@ -6,12 +6,24 @@ import type { ServerEvent } from '../../shared/types';
 /** Secondary windows own ephemeral UI state, while task data stays shared. */
 export const sessionWindows = new Map<number, { window: BrowserWindow; rendererState: Record<string, string> }>();
 
+/** A time worth sending: a finite number above zero. A 0, NaN or null in its place is no time. */
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
 export function broadcastSessionEvent(primary: BrowserWindow, event: ServerEvent): void {
   // A window first hears of a new task through one of many status events; each
-  // one carries the task's number so none of their senders has to.
-  if (event.type === 'session.status' && event.payload.number === undefined && !event.payload.device) {
-    const number = getSession(event.payload.sessionId)?.task_number;
-    if (number) event = { ...event, payload: { ...event.payload, number } };
+  // one carries the task's number and when the task was made, so none of their
+  // senders has to. The sidebar orders tasks by that time, so a sender's value
+  // that is no time gives way to the row's, as a missing one does.
+  if (event.type === 'session.status' && !event.payload.device && (event.payload.number === undefined || !isTime(event.payload.createdAt))) {
+    const row = getSession(event.payload.sessionId);
+    const number = event.payload.number === undefined ? row?.task_number : undefined;
+    const made = row?.created_at;
+    const createdAt = !isTime(event.payload.createdAt) && isTime(made) ? made : undefined;
+    if (number || createdAt) {
+      event = { ...event, payload: { ...event.payload, ...(number ? { number } : {}), ...(createdAt ? { createdAt } : {}) } };
+    }
   }
   const targets = event.type === 'session.open' ? [primary] : [primary, ...[...sessionWindows.values()].map(value => value.window)];
   for (const win of new Set(targets)) {

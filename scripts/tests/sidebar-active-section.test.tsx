@@ -1,12 +1,15 @@
 // The sidebar's Active section (Named bots canvas, Round 8 · 8a): shown only
 // while a task no bot looks after still runs, waits on the user or has a
 // result to look at; hidden as a whole otherwise. Its heading folds the list
-// like the Bots heading, and the fold is remembered.
+// like the Bots heading, and the fold is remembered. Open, it lists the newest
+// five tasks, newest first, with a Show more for the rest. It has no scroller
+// of its own: Bots and Active move together in the sidebar's one scroller.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SessionView } from '../../src/ui/types';
+import type { TaskStateSources } from '../../src/ui/utils/task-state';
 
 // The rows' hover card pulls in provider logos; outside the bundler an asset is just its path.
 const extensions = (Module as unknown as { _extensions: Record<string, (module: { exports: unknown }, filename: string) => void> })._extensions;
@@ -28,7 +31,9 @@ async function main() {
     configurable: true,
   });
 
-  const { ActiveSection, SidebarActiveSection, listUnownedActiveFamilies, loadSidebarOwnership, sidebarOwnershipReady, unownedSidebarTasks } = await import('../../src/ui/components/sidebar/SidebarActiveTasks');
+  const { ActiveSection, ShowMoreRow, SidebarActiveSection, SidebarActiveTasks, listUnownedActiveFamilies, loadSidebarOwnership, sidebarOwnershipReady, unownedSidebarTasks } = await import('../../src/ui/components/sidebar/SidebarActiveTasks');
+  const { SidebarScrollRegion } = await import('../../src/ui/components/sidebar/SidebarScrollRegion');
+  const { taskStateOf } = await import('../../src/ui/utils/task-state');
   const { listActiveTaskFamilies } = await import('../../src/ui/utils/sidebar-view');
   const { useSidebarViewStore } = await import('../../src/ui/store/useSidebarViewStore');
   const { useBotStore } = await import('../../src/ui/store/useBotStore');
@@ -183,7 +188,7 @@ async function main() {
   assert.match(expanded, />Active<svg/, 'the heading reads Active, with the chevron right after it');
   assert.match(expanded, /rotate-90 opacity-60/, 'expanded: the chevron points down, dimmed until hover, as on Bots');
   assert.match(expanded, /id="sidebar-active-list"/);
-  assert.match(expanded, /data-sidebar-scroll-region/);
+  assert.doesNotMatch(expanded, /data-sidebar-scroll-region|overflow-y-|max-h-/, 'Active has no scroller of its own: it moves with the sidebar\'s');
   assert.match(expanded, /data-qa-list/, 'expanded: the list shows');
 
   const collapsed = renderToStaticMarkup(createElement(ActiveSection, { collapsed: true, onToggle: () => {} }, list));
@@ -220,6 +225,132 @@ async function main() {
   memory.set('cowork-sidebar-view', JSON.stringify({ version: 2, state: { groupBy: 'state' } }));
   await store.persist.rehydrate();
   assert.equal(store.getState().activeSectionCollapsed, false, 'an older saved view without the fold starts expanded');
+
+  // --- the newest five show; Show more for the rest ---------------------------
+  const sources: TaskStateSources = {
+    organization: { sessions: {} },
+    prsBySession: {},
+    worktrees: { settledWorktrees: new Set<string>(), settledCheckedAt: 0 },
+    workflowSessions: new Set(),
+    workflowWaiting: new Set(),
+  };
+  const made = (id: string, createdAt: number, extra: Partial<SessionView> = {}) =>
+    session(id, { title: `Task ${id}`, status: 'running', createdAt, updatedAt: createdAt, ...extra });
+  const some = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`a${index + 1}`, made(`a${index + 1}`, 100 + index)]));
+  const listed = (all: Record<string, SessionView>, parents: ReadonlyMap<string, string> = new Map(), bots: { botId: string; sessionId: string }[] = []) =>
+    listUnownedActiveFamilies({
+      sessions: all,
+      mainBotSessionId: null,
+      bots: bots.length ? [{ id: 'ada', sessionId: 'adaChat' }] : [],
+      botTasks: bots,
+      parents,
+      archived: () => false,
+      ready: true,
+      stateOf: (task) => taskStateOf(task, sources),
+    });
+  const draw = (families: ReturnType<typeof listed>, allShown: boolean) =>
+    renderToStaticMarkup(createElement(SidebarActiveTasks, { families, sources, allShown, onToggleAllShown: () => {} }));
+  const rowIds = (html: string) => [...html.matchAll(/data-session-id="([^"]+)"/g)].map((match) => match[1]);
+  const rootIds = (html: string) => [...html.matchAll(/data-active-family="([^"]+)"/g)].map((match) => match[1]);
+
+  // Up to five: every task, newest first, and no Show more.
+  const five = draw(listed(some(5)), false);
+  assert.deepEqual(rowIds(five), ['a5', 'a4', 'a3', 'a2', 'a1'], 'the newest task is on top');
+  assert.doesNotMatch(five, /data-active-more|Show more|Show less/, 'five tasks: no Show more');
+  assert.doesNotMatch(draw(listed(some(1)), false), /data-active-more/);
+  // The order goes by when a task was made: a reply in an old task does not lift it.
+  assert.deepEqual(rowIds(draw(listed({ ...some(3), a1: made('a1', 100, { updatedAt: 999 }) }), false)), ['a3', 'a2', 'a1']);
+
+  // More than five: the newest five, then Show more.
+  const seven = draw(listed(some(7)), false);
+  assert.deepEqual(rowIds(seven), ['a7', 'a6', 'a5', 'a4', 'a3'], 'the newest five, newest on top');
+  assert.match(seven, /<button type="button" data-active-more="true" aria-expanded="false"[^>]*><span[^>]*>Show more<\/span><\/button><\/div>$/, 'Show more closes the list');
+  assert.doesNotMatch(seven, /Task a2|Task a1/, 'the older two are not drawn');
+  assert.doesNotMatch(seven, /data-show-more-needs-you/, 'nothing held back waits on you');
+  // After Show more: every task that qualifies, and Show less.
+  const sevenOpen = draw(listed(some(7)), true);
+  assert.deepEqual(rowIds(sevenOpen), ['a7', 'a6', 'a5', 'a4', 'a3', 'a2', 'a1']);
+  assert.match(sevenOpen, /data-active-more="true" aria-expanded="true"[^>]*><span[^>]*>Show less<\/span><\/button><\/div>$/);
+  // A list that fell back to five has nothing to show or put away, whatever was clicked before.
+  assert.doesNotMatch(draw(listed(some(5)), true), /data-active-more/);
+
+  // Who may be listed is as it was: finished work, drafts and a bot's tasks are not Active and do not count towards the five.
+  const mixed = {
+    ...some(5),
+    finished: made('finished', 900, { status: 'completed' }),
+    draft: made('draft', 901, { isDraft: true }),
+    adaChat: made('adaChat', 902),
+    given: made('given', 903),
+    adaWork: made('adaWork', 904),
+  };
+  const mixedList = listed(mixed, new Map([['adaWork', 'adaChat']]), [{ botId: 'ada', sessionId: 'given' }]);
+  assert.deepEqual(rowIds(draw(mixedList, false)), ['a5', 'a4', 'a3', 'a2', 'a1']);
+  assert.doesNotMatch(draw(mixedList, false), /data-active-more/, 'five tasks that qualify: no Show more, however many others there are');
+
+  // A task with its sub-tasks is one of the five: they hang under it, newest first, all of them.
+  const family = { ...some(4), root: made('root', 50, { status: 'completed' }), subOld: made('subOld', 60), subNew: made('subNew', 500) };
+  const familyList = listed(family, new Map([['subOld', 'root'], ['subNew', 'root']]));
+  const familyHtml = draw(familyList, false);
+  assert.deepEqual(rootIds(familyHtml), ['root', 'a4', 'a3', 'a2', 'a1'], 'a sub-task started just now brings its family to the top');
+  assert.deepEqual(rowIds(familyHtml), ['root', 'subNew', 'subOld', 'a4', 'a3', 'a2', 'a1'], 'seven rows, five tasks');
+  assert.doesNotMatch(familyHtml, /data-active-more/, 'sub-tasks do not count towards the five');
+  const sixFamilies = draw(listed({ ...family, a5: made('a5', 104) }, new Map([['subOld', 'root'], ['subNew', 'root']])), false);
+  assert.deepEqual(rootIds(sixFamilies), ['root', 'a5', 'a4', 'a3', 'a2'], 'a sixth task: the oldest is held back');
+  assert.match(sixFamilies, /data-active-more/);
+
+  // A task that arrives goes on top, and the oldest shown goes behind Show more.
+  const arrived = draw(listed({ ...some(5), fresh: made('fresh', 999) }), false);
+  assert.deepEqual(rowIds(arrived), ['fresh', 'a5', 'a4', 'a3', 'a2']);
+  assert.match(arrived, /data-active-more/);
+  // One that is done leaves, and the next behind Show more moves up.
+  const oneDone = draw(listed({ ...some(7), a5: made('a5', 104, { status: 'completed' }) }), false);
+  assert.deepEqual(rowIds(oneDone), ['a7', 'a6', 'a4', 'a3', 'a2']);
+  assert.match(oneDone, /data-active-more/, 'six still qualify');
+
+  // A task that waits on you behind Show more has no row to say so: Show more says it. A sub-task behind it counts too.
+  const ask = { permissionRequests: [{ toolUseId: 'p1', toolName: 'Bash', input: { command: 'npm test' } }] } as Partial<SessionView>;
+  const waitingOld = draw(listed({ ...some(7), a1: made('a1', 100, { status: 'idle', ...ask }) }), false);
+  assert.match(waitingOld, /Show more<\/span><span[^>]*data-show-more-needs-you[^>]*>Needs you<\/span><\/button>/);
+  assert.equal((waitingOld.match(/data-task-needs-you/g) ?? []).length, 0);
+  const waitingOldOpen = draw(listed({ ...some(7), a1: made('a1', 100, { status: 'idle', ...ask }) }), true);
+  assert.doesNotMatch(waitingOldOpen, /data-show-more-needs-you/, 'once it is out, its own row says it');
+  assert.equal((waitingOldOpen.match(/data-task-needs-you/g) ?? []).length, 1);
+  const waitingSub = draw(listed({ ...some(7), sub: made('sub', 90, { status: 'idle', ...ask }) }, new Map([['sub', 'a1']])), false);
+  assert.match(waitingSub, /data-show-more-needs-you/);
+  // One that waits among the five says so on its own row, not on Show more.
+  const waitingNew = draw(listed({ ...some(7), a7: made('a7', 106, { status: 'idle', ...ask }) }), false);
+  assert.doesNotMatch(waitingNew, /data-show-more-needs-you/);
+  assert.equal((waitingNew.match(/data-task-needs-you/g) ?? []).length, 1);
+
+  // Show more stands where the titles start: full width in Active, indented under a bot.
+  const more = (nested: boolean) => renderToStaticMarkup(createElement(ShowMoreRow, { allShown: false, hiddenNeedsYou: false, nested, onToggle: () => {} }));
+  assert.match(more(false), /w-full/);
+  assert.doesNotMatch(more(false), /margin-left/);
+  assert.match(more(true), /margin-left:24px/);
+  assert.match(more(true), /w-\[calc\(100%-1\.5rem\)\]/);
+
+  // Show more is not a saved preference, and the fold leaves it alone.
+  assert.equal(store.getState().activeAllShown, false, 'Active starts with its newest five');
+  store.getState().toggleActiveAllShown();
+  assert.equal(store.getState().activeAllShown, true);
+  store.getState().toggleActiveSectionCollapsed();
+  store.getState().toggleActiveSectionCollapsed();
+  assert.equal(store.getState().activeAllShown, true, 'folding Active and opening it again leaves what it shows');
+  assert.equal(store.getState().activeSectionCollapsed, false, 'and Show more folds nothing');
+  const savedView = JSON.parse(memory.get('cowork-sidebar-view') ?? '{}') as { state?: Record<string, unknown> };
+  assert.equal('activeAllShown' in (savedView.state ?? {}), false, 'Show more is not saved');
+  assert.equal(savedView.state?.activeSectionCollapsed, false, 'the fold still is');
+  store.getState().toggleActiveAllShown();
+  assert.equal(store.getState().activeAllShown, false, 'Show less');
+
+  // --- one scroller for the sidebar's lists --------------------------------------
+  const region = renderToStaticMarkup(
+    createElement(SidebarScrollRegion, null, createElement('div', { 'data-qa-bots': true }), createElement('div', { 'data-qa-active': true })),
+  );
+  assert.equal((region.match(/data-sidebar-scroll-region/g) ?? []).length, 1);
+  assert.equal((region.match(/overflow-y-auto/g) ?? []).length, 1, 'one scroller');
+  assert.match(region, /<div[^>]*overflow-y-auto[^>]*data-sidebar-scroll-region[^>]*><div data-qa-bots="true"><\/div><div data-qa-active="true"><\/div><\/div>/, 'the sections are inside it, one after the other');
+  assert.match(region, /data-sidebar-scroll-edge="hidden"/, 'the edge under the actions is hidden until something slides beneath');
 
   console.log('sidebar active section: ok');
 }

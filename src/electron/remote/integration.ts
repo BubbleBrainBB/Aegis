@@ -243,6 +243,7 @@ export function setupRemoteIPC(
     provider: s.provider || "claude",
     status: s.status,
     updatedAt: s.updated_at,
+    createdAt: s.created_at,
     runId: null,
     handoffSourceProvider: s.handoff_source_provider,
     pinned: s.pinned === 1,

@@ -41,6 +41,7 @@ import { SessionHistoryButtons } from './SessionHistoryButtons';
 import { SidebarProfileMenu } from './sidebar/SidebarProfileMenu';
 import { SidebarActiveSection } from './sidebar/SidebarActiveTasks';
 import { SidebarBots } from './sidebar/SidebarBots';
+import { SidebarScrollRegion } from './sidebar/SidebarScrollRegion';
 import { SettingsNavPanel } from './settings/Settings';
 import { SidebarUpdateButton } from './sidebar/SidebarUpdateButton';
 import { SidebarUsageButton } from './sidebar/SidebarUsageMenu';
@@ -557,9 +558,10 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                 />
               </div>
 
-              <SidebarBots />
-
-              <SidebarActiveSection />
+              <SidebarScrollRegion>
+                <SidebarBots />
+                <SidebarActiveSection />
+              </SidebarScrollRegion>
             </div>
             )}
           </div>

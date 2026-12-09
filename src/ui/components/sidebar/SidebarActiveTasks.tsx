@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useSidebarViewStore } from '../../store/useSidebarViewStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -8,10 +8,9 @@ import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../store/useWorkflowStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
-import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
+import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import { ChevronRight, PinFilled } from '../icons';
-import { CappedScrollbar } from '../CappedScrollbar';
 import { TaskStatusMenu } from '../TaskStatusMenu';
 import { TaskTitleLoading, useTaskTitleReveal } from '../TaskTitleLoading';
 import { SessionHoverCard, SessionWorktreeMarks } from '../SessionHoverCard';
@@ -152,23 +151,26 @@ export function useActiveTaskFamilies(): { families: TaskFamily<SessionView>[]; 
 /**
  * The sidebar's Active section: shown only while some task no bot looks
  * after is still going or waits on you. Its heading folds the list away the
- * way the Bots heading does, and the fold is remembered.
+ * way the Bots heading does, and the fold is remembered. Open, it lists the
+ * newest tasks, with a Show more for the rest.
  */
 export function SidebarActiveSection() {
   const { families, sources } = useActiveTaskFamilies();
   const collapsed = useSidebarViewStore((s) => s.activeSectionCollapsed);
   const toggleCollapsed = useSidebarViewStore((s) => s.toggleActiveSectionCollapsed);
+  const allShown = useSidebarViewStore((s) => s.activeAllShown);
+  const toggleAllShown = useSidebarViewStore((s) => s.toggleActiveAllShown);
   if (families.length === 0) return null;
   return (
     <ActiveSection collapsed={collapsed} onToggle={toggleCollapsed}>
-      <SidebarActiveTasks families={families} sources={sources} />
+      <SidebarActiveTasks families={families} sources={sources} allShown={allShown} onToggleAllShown={toggleAllShown} />
     </ActiveSection>
   );
 }
 
 const ACTIVE_LIST_ID = 'sidebar-active-list';
 
-/** The Active heading and, unless folded, the list under it. */
+/** The Active heading and, unless folded, the list under it. Both move with the sidebar's one scroller. */
 export function ActiveSection({ collapsed, onToggle, children }: { collapsed: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <>
@@ -195,49 +197,35 @@ export function ActiveSection({ collapsed, onToggle, children }: { collapsed: bo
           />
         </button>
       </div>
-      {!collapsed ? <ActiveScrollRegion>{children}</ActiveScrollRegion> : null}
+      {/* The right padding keeps the rows' hover and selected fill clear of the scroller's thumb. */}
+      {!collapsed ? <div id={ACTIVE_LIST_ID} className="pl-2 pr-4">{children}</div> : null}
     </>
-  );
-}
-
-/** Rows slide under the pinned heading, so the edge shows only once they do. */
-function ActiveScrollRegion({ children }: { children: ReactNode }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [scrolled, setScrolled] = useState(false);
-  return (
-    <div id={ACTIVE_LIST_ID} className="relative min-h-0 flex-1">
-      <div
-        aria-hidden="true"
-        data-sidebar-scroll-edge={scrolled ? 'visible' : 'hidden'}
-        className={`pointer-events-none absolute inset-x-4 top-0 z-10 h-px bg-[var(--border)] transition-opacity duration-150 ${
-          scrolled ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
-      <div
-        ref={scrollRef}
-        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
-        // The right padding keeps the rows' hover and selected fill clear of the
-        // capped scrollbar thumb (right-1, 7px wide), as Codex leaves a gap there.
-        className="sidebar-scrollbar h-full overflow-y-auto overflow-x-hidden pb-2 pl-2 pr-4"
-        data-sidebar-scroll-region
-      >
-        {children}
-      </div>
-      <CappedScrollbar scrollRef={scrollRef} />
-    </div>
   );
 }
 
 /**
  * The Active list: the tasks you are working through, so you can move
  * between them from inside one. Finished tasks leave it; My Tasks has the
- * rest. Sub-tasks hang under the task that started them, all of them.
+ * rest. Sub-tasks hang under the task that started them, all of them. The
+ * newest few tasks show; Show more brings out the rest.
  */
-export function SidebarActiveTasks({ families, sources }: { families: TaskFamily<SessionView>[]; sources: TaskStateSources }) {
+export function SidebarActiveTasks({
+  families,
+  sources,
+  allShown,
+  onToggleAllShown,
+}: {
+  families: TaskFamily<SessionView>[];
+  sources: TaskStateSources;
+  allShown: boolean;
+  onToggleAllShown: () => void;
+}) {
   const { prsBySession } = sources;
+  const { shown, hidden } = shownSidebarTasks(families, allShown);
+  const hiddenNeedsYou = hidden.some(({ root, children }) => [root, ...children].some((task) => taskStateOf(task, sources) === 'needs-input'));
   return (
     <div className="space-y-0.5" data-active-tasks>
-      {families.map(({ root, children }) => (
+      {shown.map(({ root, children }) => (
         <div key={root.id} data-active-family={root.id}>
           <ActiveTaskRow
             session={root}
@@ -264,7 +252,48 @@ export function SidebarActiveTasks({ families, sources }: { families: TaskFamily
           ))}
         </div>
       ))}
+      {families.length > SIDEBAR_TASKS_SHOWN ? (
+        <ShowMoreRow data-active-more allShown={allShown} hiddenNeedsYou={hiddenNeedsYou} onToggle={onToggleAllShown} />
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * The row closing a list that shows only its newest tasks: Show more brings
+ * out the rest, Show less puts them away again. Its words start where the
+ * task titles do, past the state icon. A task held back that waits on you
+ * says so here: it has no row of its own to say it.
+ */
+export function ShowMoreRow({
+  allShown,
+  hiddenNeedsYou,
+  nested = false,
+  onToggle,
+  ...marks
+}: {
+  allShown: boolean;
+  hiddenNeedsYou: boolean;
+  /** Under a bot or a task, where rows are indented. */
+  nested?: boolean;
+  onToggle: () => void;
+} & { [mark: `data-${string}`]: string | boolean | undefined }) {
+  return (
+    <button
+      type="button"
+      {...marks}
+      aria-expanded={allShown}
+      onClick={onToggle}
+      className={`no-drag flex h-7 cursor-pointer items-center gap-2 rounded-md pl-8 pr-2 text-left text-[13px] text-[var(--text-muted)] outline-none transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] focus-visible:bg-[var(--sidebar-item-hover)] focus-visible:text-[var(--text-primary)] ${
+        nested ? 'w-[calc(100%-1.5rem)]' : 'w-full'
+      }`}
+      style={nested ? { marginLeft: CHILD_INDENT } : undefined}
+    >
+      <span className="min-w-0 flex-1 truncate">{allShown ? 'Show less' : 'Show more'}</span>
+      {hiddenNeedsYou ? (
+        <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-show-more-needs-you>{NEEDS_YOU_LABEL}</span>
+      ) : null}
+    </button>
   );
 }
 

@@ -1,77 +1,130 @@
 import { memo, useEffect, useMemo } from 'react';
-import type { BotInfo } from '../../../shared/bots';
+import type { BotInfo, BotTaskInfo } from '../../../shared/bots';
 import { MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE } from '../../../shared/main-bot';
 import { useAppStore } from '../../store/useAppStore';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
 import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/useFollowUpStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
-import { isActiveTaskState, NEEDS_YOU_LABEL, type SidebarSessionState } from '../../utils/sidebar-view';
-import { naturalTaskStateOf, openTask, taskStateOf } from '../../utils/task-state';
+import { compareTasksNewestFirst, isActiveTaskState, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, type SidebarSessionState } from '../../utils/sidebar-view';
+import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import type { SessionView } from '../../types';
 import { BotAvatar } from '../bots/BotAvatar';
 import { openCreateBotDialog } from '../bots/BotDialog';
 import { ChevronRight, Plus } from '../icons';
-import { ActiveTaskRow, useTaskStateSources } from './SidebarActiveTasks';
+import { ActiveTaskRow, ShowMoreRow, useTaskStateSources } from './SidebarActiveTasks';
 
 const TREE_LINE = 'border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)]';
 const BOTS_LIST_ID = 'sidebar-bots-list';
+
+/** A task under a bot, with where it stands. */
+export interface BotTaskEntry {
+  session: SessionView;
+  state: SidebarSessionState | null;
+}
+
+/** A bot's row with the tasks listed under it, the newest first. */
+export interface BotFamily<B> {
+  bot: B;
+  session: SessionView;
+  state: SidebarSessionState | null;
+  work: BotTaskEntry[];
+}
+
+/** What the Bots list is built from; the store slices it reads, passed in so the choice can be checked on its own. */
+export interface BotFamilyInputs<B> {
+  bots: readonly B[];
+  botTasks: readonly Pick<BotTaskInfo, 'botId' | 'sessionId'>[];
+  sessions: Record<string, SessionView>;
+  parents: ReadonlyMap<string, string>;
+  archived: (sessionId: string) => boolean;
+  stateOf: (session: SessionView) => SidebarSessionState | null;
+}
+
+/**
+ * Each bot that has a conversation, with the tasks it does that are still
+ * going: the ones it was given and the work sessions it started itself, the
+ * newest first.
+ */
+export function listBotFamilies<B extends Pick<BotInfo, 'id' | 'sessionId'>>({
+  bots,
+  botTasks,
+  sessions,
+  parents,
+  archived,
+  stateOf,
+}: BotFamilyInputs<B>): BotFamily<B>[] {
+  const byBotSession = new Map<string, SessionView[]>();
+  // A task another bot was asked for hangs under the bot that does it, not under the one that asked.
+  const givenIds = new Set(botTasks.map((task) => task.sessionId));
+  for (const session of Object.values(sessions)) {
+    if (givenIds.has(session.id)) continue;
+    if (session.hiddenFromThreads || session.isDraft || archived(session.id)) continue;
+    const root = rootSessionOf(parents, session.id);
+    if (!root || root === session.id) continue;
+    // Work that is done leaves the sidebar, as it does in Active; My Tasks has it.
+    if (!isActiveTaskState(stateOf(session))) continue;
+    byBotSession.set(root, [...(byBotSession.get(root) ?? []), session]);
+  }
+  // The tasks a bot was given: tasks of their own, not sub-sessions of its conversation.
+  const given = new Map<string, SessionView[]>();
+  for (const task of botTasks) {
+    const session = sessions[task.sessionId];
+    if (!session || session.hiddenFromThreads || session.isDraft || archived(session.id)) continue;
+    if (!isActiveTaskState(stateOf(session))) continue;
+    given.set(task.botId, [...(given.get(task.botId) ?? []), session]);
+  }
+  return bots.flatMap((bot) => {
+    const session = sessions[bot.sessionId];
+    if (!session) return [];
+    const started = byBotSession.get(bot.sessionId) ?? [];
+    const work = [...started, ...(given.get(bot.id) ?? []).filter((task) => !started.includes(task))]
+      .sort(compareTasksNewestFirst)
+      .map((child) => ({ session: child, state: stateOf(child) }));
+    return [{ bot, session, state: stateOf(session), work }];
+  });
+}
 
 /**
  * The sidebar's Bots: the main bot first, which manages the others, then
  * each bot by its face, name and role, with the tasks it does that are still
  * going hanging under it (the ones it was given, and the work sessions it
- * started itself). Shown above Active, always: the heading is where a bot is
- * made.
+ * started itself), the newest first. A bot with more than a few shows the
+ * newest and a Show more for the rest, each bot by itself. Shown above
+ * Active, always: the heading is where a bot is made. The list has no
+ * scroller of its own; it moves with the rest of the sidebar.
  */
 export function SidebarBots() {
   useEffect(() => ensureBotsLoaded(), []);
   const bots = useBotStore((state) => state.bots);
   const botTasks = useBotStore((state) => state.tasks);
   const collapsedBotIds = useBotStore((state) => state.collapsedBotIds);
+  const allTasksShownBotIds = useBotStore((state) => state.allTasksShownBotIds);
+  const toggleBotAllTasksShown = useBotStore((state) => state.toggleBotAllTasksShown);
   const sectionCollapsed = useBotStore((state) => state.sidebarSectionCollapsed);
   const toggleSectionCollapsed = useBotStore((state) => state.toggleSidebarSectionCollapsed);
   const sessions = useAppStore((state) => state.sessions);
   const proposals = useFollowUpStore((state) => state.proposals);
   const parents = useMemo(() => subSessionParents(proposals), [proposals]);
   const sources = useTaskStateSources();
-  const { prsBySession } = sources;
   const collapsedSet = useMemo(() => new Set(collapsedBotIds), [collapsedBotIds]);
+  const allTasksShownSet = useMemo(() => new Set(allTasksShownBotIds), [allTasksShownBotIds]);
 
-  const rows = useMemo(() => {
-    const byBotSession = new Map<string, SessionView[]>();
-    // A task another bot was asked for hangs under the bot that does it, not under the one that asked.
-    const givenIds = new Set(botTasks.map((task) => task.sessionId));
-    for (const session of Object.values(sessions)) {
-      if (givenIds.has(session.id)) continue;
-      if (session.hiddenFromThreads || session.isDraft || sources.organization.sessions[session.id]?.archived) continue;
-      const root = rootSessionOf(parents, session.id);
-      if (!root || root === session.id) continue;
-      // Work that is done leaves the sidebar, as it does in Active; My Tasks has it.
-      if (!isActiveTaskState(taskStateOf(session, sources))) continue;
-      byBotSession.set(root, [...(byBotSession.get(root) ?? []), session]);
-    }
-    // The tasks a bot was given: tasks of their own, not sub-sessions of its conversation.
-    const given = new Map<string, SessionView[]>();
-    for (const task of botTasks) {
-      const session = sessions[task.sessionId];
-      if (!session || session.hiddenFromThreads || session.isDraft || sources.organization.sessions[session.id]?.archived) continue;
-      if (!isActiveTaskState(taskStateOf(session, sources))) continue;
-      given.set(task.botId, [...(given.get(task.botId) ?? []), session]);
-    }
-    return bots.flatMap((bot) => {
-      const session = sessions[bot.sessionId];
-      if (!session) return [];
-      const started = byBotSession.get(bot.sessionId) ?? [];
-      const work = [...started, ...(given.get(bot.id) ?? []).filter((task) => !started.includes(task))]
-        .sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt))
-        .map((child) => ({ session: child, state: taskStateOf(child, sources) }));
-      return [{ bot, session, state: taskStateOf(session, sources), work }];
-    });
-  }, [bots, botTasks, sessions, parents, sources]);
+  const rows = useMemo(
+    () =>
+      listBotFamilies({
+        bots,
+        botTasks,
+        sessions,
+        parents,
+        archived: (id) => Boolean(sources.organization.sessions[id]?.archived),
+        stateOf: (session) => taskStateOf(session, sources),
+      }),
+    [bots, botTasks, sessions, parents, sources]
+  );
 
   return (
-    <div data-sidebar-bots className="flex min-h-0 flex-col">
-      <div className="group/bots flex flex-shrink-0 items-center gap-1 pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-bots-heading>
+    <div data-sidebar-bots>
+      <div className="group/bots flex items-center gap-1 pb-1.5 pl-4 pr-4 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-bots-heading>
         <button
           type="button"
           data-bots-toggle
@@ -108,7 +161,8 @@ export function SidebarBots() {
         <div
           id={BOTS_LIST_ID}
           data-bots-list
-          className="sidebar-scrollbar max-h-[48vh] space-y-0.5 overflow-y-auto overflow-x-hidden px-2"
+          // The right padding keeps the rows' hover and selected fill clear of the scroller's thumb, as Active's does.
+          className="space-y-0.5 pl-2 pr-4"
         >
           <MainBotRow />
           {rows.map(({ bot, session, state, work }) => {
@@ -125,30 +179,67 @@ export function SidebarBots() {
                   tasksListId={tasksListId}
                 />
                 {work.length > 0 && !collapsed ? (
-                  <div id={tasksListId} data-bot-tasks={bot.id}>
-                    {work.map(({ session: child, state: childState }, index) => (
-                      <div key={child.id} className="relative">
-                        <ActiveTaskRow
-                          session={child}
-                          state={childState}
-                          naturalState={naturalTaskStateOf(child, sources)}
-                          pullRequests={prsBySession[child.id] ?? undefined}
-                          nested
-                        />
-                        <span
-                          aria-hidden="true"
-                          className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
-                            index === work.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
-                          }`}
-                        />
-                      </div>
-                    ))}
-                  </div>
+                  <BotTaskList
+                    botId={bot.id}
+                    listId={tasksListId}
+                    work={work}
+                    allShown={allTasksShownSet.has(bot.id)}
+                    onToggleAllShown={() => toggleBotAllTasksShown(bot.id)}
+                    sources={sources}
+                  />
                 ) : null}
               </div>
             );
           })}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A bot's tasks under its row: the newest few, then Show more for the rest
+ * and Show less to put them away again. The tree line ends at the last task
+ * shown; Show more stands under it, in line with the task titles.
+ */
+export function BotTaskList({
+  botId,
+  listId,
+  work,
+  allShown,
+  onToggleAllShown,
+  sources,
+}: {
+  botId: string;
+  listId: string;
+  work: readonly BotTaskEntry[];
+  allShown: boolean;
+  onToggleAllShown: () => void;
+  sources: TaskStateSources;
+}) {
+  const { shown, hidden } = shownSidebarTasks(work, allShown);
+  const hiddenNeedsYou = hidden.some((task) => task.state === 'needs-input');
+  return (
+    <div id={listId} data-bot-tasks={botId}>
+      {shown.map(({ session: child, state: childState }, index) => (
+        <div key={child.id} className="relative">
+          <ActiveTaskRow
+            session={child}
+            state={childState}
+            naturalState={naturalTaskStateOf(child, sources)}
+            pullRequests={sources.prsBySession[child.id] ?? undefined}
+            nested
+          />
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
+              index === shown.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
+            }`}
+          />
+        </div>
+      ))}
+      {work.length > SIDEBAR_TASKS_SHOWN ? (
+        <ShowMoreRow data-bot-tasks-more={botId} allShown={allShown} hiddenNeedsYou={hiddenNeedsYou} nested onToggle={onToggleAllShown} />
       ) : null}
     </div>
   );

@@ -78,6 +78,9 @@ app.whenReady().then(async()=>{
   await js('[...document.querySelectorAll(".aegis-sidebar button")].find(b=>b.getAttribute("aria-label")==="My Tasks").click()');await until('qa.app.getState().activeWorkspace==="tasks"','My Tasks');
   const taskList='document.querySelector("[data-sidebar-scroll-region]")';
   await js('(()=>{const base=qa.app.getState().sessions.s1, sessions={s1:base};for(let i=0;i<35;i++){const id="task-"+i;sessions[id]={...base,id,title:"Task "+i,runtimeNotice:"completed"}}qa.app.setState({sessions})})()');
+  // Active lists its newest five; Show more brings out the rest, enough to scroll the sidebar.
+  await until('!!document.querySelector("[data-active-more]")','Active Show more');
+  await js('document.querySelector("[data-active-more]").click()');
   await until(taskList+'.scrollHeight>'+taskList+'.clientHeight+120','scrollable Home tasks');
   await js(taskList+'.scrollTop=120');
   const homeWidth=await js(taskList+'.getBoundingClientRect().width');

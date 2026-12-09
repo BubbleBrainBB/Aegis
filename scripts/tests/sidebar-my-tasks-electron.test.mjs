@@ -16,6 +16,7 @@ import {SessionTitleActions} from '/src/ui/components/SessionTitleActions';
 import {useAppStore} from '/src/ui/store/useAppStore';
 import {useSidebarViewStore} from '/src/ui/store/useSidebarViewStore';
 import {useFollowUpStore} from '/src/ui/store/useFollowUpStore';
+import {useBotStore} from '/src/ui/store/useBotStore';
 import '/src/ui/index.css';
 const emptyResult=()=>{const done=()=>{};const result=Promise.resolve([]);for(const key of ['then','catch','finally'])done[key]=result[key].bind(result);return done};
 const autoStub=()=>new Proxy(function(){},{get:(_,k)=>k==='then'?undefined:autoStub(),apply:emptyResult});
@@ -34,7 +35,7 @@ const stubs={
 window.electron=new Proxy(stubs,{get:(t,k)=>k in t?t[k]:autoStub()});
 const a=useAppStore.getState();const draft=a.createDraftSession('/projects/coworker');const base=useAppStore.getState().sessions[draft];
 const day=86400000,now=Date.now();
-const task=(id,title,project,extra={})=>[id,{...base,id,isDraft:false,title,cwd:'/projects/'+project,projectCwd:'/projects/'+project,provider:'claude',messages:[],permissionRequests:[],status:'completed',updatedAt:now-day*5,createdAt:now-day*5,...extra}];
+const task=(id,title,project,extra={})=>[id,{...base,id,isDraft:false,title,cwd:'/projects/'+project,projectCwd:'/projects/'+project,provider:'claude',messages:[],permissionRequests:[],status:'completed',updatedAt:now-day*5,createdAt:extra.updatedAt??now-day*5,...extra}];
 const fixed=[
  task('failed','Create a detailed voxel art model and keep every layer editable','test-opus-5.5',{runtimeNotice:'error',updatedAt:now-day*20}),
  task('waiting','Run the release script','coworker',{updatedAt:now-day*30,permissionRequests:[{sessionId:'waiting',toolUseId:'t1',toolName:'Bash',input:{command:'npm run release'}}]}),
@@ -52,12 +53,12 @@ const fixed=[
 const sub=(id,child)=>[id,{id,parentSessionId:'parent',childSessionId:child,detachedAt:null,kind:'session',status:'started'}];
 useFollowUpStore.setState({loaded:true,proposals:Object.fromEntries([sub('fa','child-a'),sub('fb','child-b')])});
 const projects=['test','test-astra','test-mimo-2.6','test-glm-5','digital-garden','insight-daily','desktop-trust','desktop-basic','desktop-deny','podcasts','test-kimi-2.5','voxel-lab','launch-site','notes','pixel-pets','rust-book','tiny-compiler','color-tools','ink-garden','paper-plane'];
-// Results nobody has looked at yet: enough to make the sidebar's Active list scroll.
+// Results nobody has looked at yet: enough to put Active's Show more to work and make the sidebar scroll.
 const filler=projects.map((p,i)=>task('p'+i,'Read README in '+p,p,{runtimeNotice:'completed',updatedAt:now-day*(6+i)}));
 const sessions=()=>Object.fromEntries([...fixed,...filler]);
 useAppStore.setState({sessions:sessions(),sidebarCollapsed:false,sidebarWidth:280,showSettings:false,activeSessionId:'done'});
 useAppStore.getState().setTheme('light');
-window.qa={store:useAppStore,view:useSidebarViewStore,changes};
+window.qa={store:useAppStore,view:useSidebarViewStore,bots:useBotStore,changes};
 function Main(){const workspace=useAppStore(s=>s.activeWorkspace);const active=useAppStore(s=>s.sessions[s.activeSessionId]);return workspace==='tasks'?<TasksView/>:<main data-chat-stub style={{flex:1,minWidth:0}}><div data-chat-title style={{display:'flex',fontSize:13}}><SessionTitleActions session={active} showMenu={false} tasksCrumb/></div></main>;}
 createRoot(document.getElementById('root')).render(<Tooltip.Provider><div style={{height:'100vh',display:'flex',background:'var(--bg-primary)',color:'var(--text-primary)'}}><Sidebar/><Main/></div></Tooltip.Provider>);
 `;
@@ -113,16 +114,40 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-bots-heading]").textContent.trim()'),'Bots');
   assert.ok(label.y>=mainBot.bottom,'Active comes after the bots');
   assert.ok(label.y-myTasks.bottom>=20,'Active sits clearly apart from the actions: '+JSON.stringify({myTasks,label}));
-  assert.ok(label.bottom<=list.y,'Active stays above the scrolling list');
+  // Bots and Active move in one scroller, headings and all; the actions stay above it and nothing else in the panel scrolls.
+  assert.ok(list.y>=myTasks.bottom,'the scroller starts under the actions: '+JSON.stringify({myTasks,list}));
+  assert.equal(await js(scroller+'.contains(document.querySelector("[data-bots-heading]"))&&'+scroller+'.contains('+heading+')&&'+scroller+'.contains(document.querySelector("[data-active-tasks]"))'),true,'Bots and Active are inside the one scroller');
+  assert.equal(await js('["New Task","Search","My Tasks"].some(label=>'+scroller+'.contains(document.querySelector(".aegis-sidebar-panel [aria-label=\\""+label+"\\"]")))'),false,'the actions are not');
+  assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),1,'no list scrolls by itself');
+  // Active shows its newest five tasks, the newest on top, and a Show more for the rest.
+  const families=()=>js('[...document.querySelectorAll("[data-active-family]")].map(e=>e.dataset.activeFamily)');
+  const more='document.querySelector("[data-active-more]")';
+  assert.deepEqual(await families(),['running','review','parent','seen','p0'],'the newest five, the newest on top');
+  assert.equal(await js(more+'.textContent'),'Show moreNeeds you','Show more closes the list, and says a task behind it waits on you');
+  assert.equal(await js(more+'.getAttribute("aria-expanded")'),'false');
+  assert.equal(await js('(()=>{const m='+more+'.firstElementChild,t=document.querySelector("[data-active-tasks] [data-session-id=running] .truncate");const r=document.createRange();r.selectNodeContents(m);const a=r.getBoundingClientRect().x;r.selectNodeContents(t);return Math.abs(a-r.getBoundingClientRect().x)<1})()'),true,'its words start where the titles do');
+  assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-session-id=waiting]")'),false,'the oldest task is behind it');
+  await js(more+'.scrollIntoView({block:"end"})');await shot('sidebar-show-more');await scrollTo(0);
+  await js(more+'.click()');await until(more+'.textContent==="Show less"');
+  assert.equal(await js(more+'.getAttribute("aria-expanded")'),'true');
+  assert.equal((await families()).length,26,'Show more brings out every task that belongs in Active');
+  // The same scroller reaches the last of them, and the Show less under it, in this short window.
+  assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight*2'),'the sidebar overflows');
+  await js(scroller+'.scrollTop='+scroller+'.scrollHeight');await until(edge+'.dataset.sidebarScrollEdge==="visible"');
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),w=document.querySelector("[data-active-tasks] [data-session-id=waiting]").getBoundingClientRect(),m='+more+'.getBoundingClientRect();return w.top>=s.top&&w.bottom<=m.top+1&&m.bottom<=s.bottom+1})()'),true,'scrolled to its end, the last task and Show less are in view');
+  await js(more+'.click()');await until(more+'.textContent.startsWith("Show more")');
+  assert.deepEqual(await families(),['running','review','parent','seen','p0'],'Show less puts them away again');
+  await js(more+'.click()');await until(more+'.textContent==="Show less"');
+  await scrollTo(0);
   const sidebarRows=await active();
-  assert.deepEqual(sidebarRows.slice(0,2),['running','review'],'latest activity first: a task you just started is on top');
-  assert.equal(sidebarRows.at(-1),'waiting','an old task that needs you stays where its last activity puts it');
+  assert.deepEqual(sidebarRows.slice(0,2),['running','review'],'the newest first: a task you just started is on top');
+  assert.equal(sidebarRows.at(-1),'waiting','an old task that needs you is last, where its age puts it');
   assert.equal(sidebarRows.includes('done'),false,'finished work leaves the list');
   assert.equal(sidebarRows.includes('seen'),true,'a result you have read stays until you close it');
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-active-family=parent] [data-session-id]")].map(e=>e.dataset.sessionId)'),['parent','child-b','child-a'],
-   'a finished parent stays with all its sub-tasks, in the order they started');
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-active-family=parent] [data-session-id]")].map(e=>e.dataset.sessionId)'),['parent','child-a','child-b'],
+   'a finished parent stays with all its sub-tasks, the newest first');
   assert.equal(await js('document.querySelectorAll("[data-active-family=parent] [class*=rounded-bl]").length'),1,'the last sub-task hooks the tree line');
-  assert.equal(sidebarRows.indexOf('parent'),sidebarRows.indexOf('review')+1,'a family stands where its latest member does');
+  assert.equal(sidebarRows.indexOf('parent'),sidebarRows.indexOf('review')+1,'a family stands where its newest member does');
   // Active rows show a 2-line preview snippet with uniform height and no project/path suffix.
   assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=review] [data-active-task-preview]").textContent'),'Moved the Search row right under New Task, kept the keyboard shortcut tooltip, and verified both light and dark themes pass.');
   assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-active-task-project]")'),false,'project folder names stay in the hover card, not on Active rows');
@@ -161,11 +186,11 @@ app.whenReady().then(async()=>{
   assert.equal(await js(nav('Search')+'.title.startsWith("Search")'),true,'Search keeps its tooltip');
   await js(nav('Search')+'.click()');await until('!!document.querySelector("input[placeholder^=\\"Search sessions\\"]")');
   await js('qa.store.getState().setSearchPaletteOpen(false)');await until('!document.querySelector("input[placeholder^=\\"Search sessions\\"]")');
-  // Tasks scroll under the pinned heading.
+  // The lists scroll under the actions.
   assert.equal(await state(),'hidden','no edge at the top of the list');assert.equal(await opacity(),'0');
   assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight'),'list overflows');
   await scrollTo(60);
-  assert.equal(await opacity(),'1','edge shows once rows slide under the header');
+  assert.equal(await opacity(),'1','edge shows once the lists slide under the actions');
   await scrollTo(0);assert.equal(await opacity(),'0','edge goes away back at the top');
   // My Tasks opens the page, most urgent first.
   await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
@@ -378,9 +403,30 @@ app.whenReady().then(async()=>{
   await shot('sidebar-pinned');
   await toggleRunningPin(false);
   assert.equal(await js('!!'+pinIcon),false,'unpin removes the indicator');
+  // A bot's tasks sit in the same scroller: its newest five under it, the newest on top, and a Show more of its own.
+  await js('(()=>{const s=qa.store.getState().sessions,base=s.running,now=Date.now(),next={...s,botChat:{...base,id:"botChat",title:"Ada",status:"completed",pinned:false,updatedAt:now,createdAt:now}};for(let i=1;i<=7;i++)next["bt"+i]={...base,id:"bt"+i,title:"Bot task "+i,status:"running",pinned:false,updatedAt:now-i*60000,createdAt:now-i*60000};qa.store.setState({sessions:next});qa.bots.setState({loaded:true,bots:[{id:"ada",sessionId:"botChat",name:"Ada",role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"orange",folder:"/bots/ada",createdAt:now,updatedAt:now}],tasks:[1,2,3,4,5,6,7].map(i=>({sessionId:"bt"+i,botId:"ada",givenBy:"aegis",createdAt:now-i*60000}))})})();0');
+  const botRows=()=>js('[...document.querySelectorAll("[data-bot-tasks=ada] [data-session-id]")].map(e=>e.dataset.sessionId)');
+  const botMore='document.querySelector("[data-bot-tasks-more=ada]")';
+  await until('!!'+botMore);await scrollTo(0);
+  assert.deepEqual(await botRows(),['bt1','bt2','bt3','bt4','bt5'],'the newest five of the bot\'s tasks');
+  assert.equal(await js(botMore+'.textContent'),'Show more');
+  assert.equal(await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].some(e=>e.dataset.sessionId.startsWith("bt"))'),false,'a bot\'s tasks are not in Active');
+  assert.equal(await js(more+'.getAttribute("aria-expanded")'),'true','Active still shows all of its own');
+  await js(botMore+'.click()');await until(botMore+'.textContent==="Show less"');
+  assert.deepEqual(await botRows(),['bt1','bt2','bt3','bt4','bt5','bt6','bt7'],'Show more brings out the rest under that bot');
+  assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),1,'still one scroller: the bot\'s list does not scroll by itself');
+  assert.equal(await js('(()=>{const l=document.querySelector("[data-bots-list]");return l.scrollHeight<=l.clientHeight+1&&getComputedStyle(l).maxHeight==="none"})()'),true,'the Bots list is as tall as its rows');
+  // With both lists open in this short window, the one scroller goes from the bots at the top to the end of Active.
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),b=document.querySelector("[data-bot-row=ada]").getBoundingClientRect();return b.top>=s.top&&b.bottom<=s.bottom})()'),true,'at the top: the bot');
+  await shot('sidebar-one-scroller');
+  await js(scroller+'.scrollTop='+scroller+'.scrollHeight');await until(edge+'.dataset.sidebarScrollEdge==="visible"');
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),m='+more+'.getBoundingClientRect(),b='+botMore+'.getBoundingClientRect(),h='+heading+'.getBoundingClientRect();return m.top>=s.top&&m.bottom<=s.bottom+1&&b.bottom<=s.top&&h.bottom<=s.top})()'),true,'at the end: the last of Active, with the bot\'s list and the Active heading slid away above');
+  assert.equal(await js('(()=>{const a=document.querySelector(".aegis-sidebar-panel [aria-label=\\"My Tasks\\"]").getBoundingClientRect(),s='+scroller+'.getBoundingClientRect();return a.bottom<=s.top+1&&a.top>0})()'),true,'the actions stay where they were, above the scroller');
+  await shot('sidebar-one-scroller-end');
+  await scrollTo(0);
   // Dark.
   await js('qa.store.getState().setTheme("dark")');await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');await shot('page-dark');
-  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the Active list, Change status, the Project filter, the My Tasks page and its breadcrumb');app.exit(0);
+  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the one scroller, the Active list and its Show more, Change status, the Project filter, the My Tasks page and its breadcrumb');app.exit(0);
  }catch(e){console.error(e,errors);await shot('failure');app.exit(1)}
 });
 `;

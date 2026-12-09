@@ -149,12 +149,40 @@ export interface TaskFamily<T> {
   children: T[];
 }
 
+/** How many tasks a sidebar list shows until its Show more is clicked: a bot's tasks, and Active. */
+export const SIDEBAR_TASKS_SHOWN = 5;
+
+/** When a task was made; one without that time goes by its last change. */
+function taskMadeAt(task: Pick<SessionView, 'createdAt' | 'updatedAt'>): number {
+  return task.createdAt ?? task.updatedAt;
+}
+
+/**
+ * The newest task first, by when it was made. Tasks made at the same moment
+ * go by id, so they keep one order between them however the sessions arrive.
+ */
+export function compareTasksNewestFirst(
+  left: Pick<SessionView, 'id' | 'createdAt' | 'updatedAt'>,
+  right: Pick<SessionView, 'id' | 'createdAt' | 'updatedAt'>
+): number {
+  const newer = taskMadeAt(right) - taskMadeAt(left);
+  if (newer !== 0) return newer;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/** What a sidebar list shows and what its Show more holds back: all show once it was clicked, else the newest few. */
+export function shownSidebarTasks<T>(tasks: readonly T[], allShown: boolean): { shown: readonly T[]; hidden: readonly T[] } {
+  if (allShown || tasks.length <= SIDEBAR_TASKS_SHOWN) return { shown: tasks, hidden: [] };
+  return { shown: tasks.slice(0, SIDEBAR_TASKS_SHOWN), hidden: tasks.slice(SIDEBAR_TASKS_SHOWN) };
+}
+
 /**
  * The sidebar's Active list: every task that is not finished, with its family.
  * Sub-tasks belong to the task that started them, so while any of them is
- * unfinished the whole family shows, finished members too. Latest activity
- * first, like the age on each row, so a task you just started is on top; the
- * row's icon says what it needs.
+ * unfinished the whole family shows, finished members too. The newest first,
+ * by when a task was made, as under a bot: a family stands where its newest
+ * member does, so a sub-task started just now brings its family to the top,
+ * and its sub-tasks are newest first too. The row's icon says what it needs.
  */
 export function listActiveTaskFamilies<T extends Pick<SessionView, 'id' | 'updatedAt' | 'createdAt'>>(
   tasks: readonly T[],
@@ -175,11 +203,11 @@ export function listActiveTaskFamilies<T extends Pick<SessionView, 'id' | 'updat
   const listed = [...families.values()].flatMap((family) => {
     const members = [family.root, ...family.children];
     if (!members.some((task) => ACTIVE_STATES.has(stateOf(task) as SidebarSessionState))) return [];
-    family.children.sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt));
-    return [{ family, latest: Math.max(...members.map((task) => task.updatedAt)) }];
+    family.children.sort(compareTasksNewestFirst);
+    return [{ family, newest: Math.max(...members.map(taskMadeAt)) }];
   });
   return listed
-    .sort((left, right) => right.latest - left.latest)
+    .sort((left, right) => right.newest - left.newest || compareTasksNewestFirst(left.family.root, right.family.root))
     .map((entry) => entry.family);
 }
 

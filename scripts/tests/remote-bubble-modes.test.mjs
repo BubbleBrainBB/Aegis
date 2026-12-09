@@ -328,6 +328,12 @@ try {
   assert.equal(turns[2].mode, 'bypassPermissions', 'a cold start runs in the session\'s mode');
   await idle(started.id);
 
+  // That Mac says when a task was made, and this Mac lists the task with that time: three
+  // turns have moved its last change, not that. The sidebar here orders tasks by it.
+  const madeThere = row(started.id).created_at;
+  await until(() => listed(started.id)?.updatedAt > madeThere, 'this Mac has seen the task change since it was made');
+  assert.equal(listed(started.id).createdAt, madeThere, 'a task on the other Mac is listed with when it was made there');
+
   // A message sent on that Mac itself goes to Default. The main bot's message from here has
   // nothing to say about the mode, and whatever copy of the session's settings is here by
   // then, it is not said back: the turn runs in that Mac's current mode.
