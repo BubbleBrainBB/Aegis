@@ -151,7 +151,7 @@ app.whenReady().then(async()=>{
   // The main bot marked a task for the person: one line that names the task and how it now stands, and opens it. One it could not mark says why.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=marked] [data-main-bot-task-line=status]")].map(e=>[e.textContent,(e.querySelector("[data-main-bot-task-status]")||{dataset:{}}).dataset.mainBotTaskStatus||null,e.firstElementChild.tagName,e.firstElementChild.title])'),[
    ['Marked Check the changelogCompleted','completed','BUTTON',''],
-   ['Could not mark #131',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
+   ['Could not mark Draft the 0.1.0 notes',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
   ]);
   // A task a bot does says in its card who does it and who gave it; any other task says nothing.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-card]")].map(e=>[e.dataset.botTaskCard,e.querySelector("[data-bot-task-done-by]").textContent,e.querySelector("[data-bot-task-given-by]").textContent])'),[
