@@ -3133,3 +3133,76 @@ details.design-section > .design-grid {
   object-fit: cover;
   object-position: top center;
 }
+
+.design-flow-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.design-flow-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.08));
+}
+.design-flow-toggle[aria-pressed="true"] {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
+}
+.design-flow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--error, #dc2626);
+}
+.design-flow-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  color: var(--accent, #2563eb);
+}
+.design-flow-overlay svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.design-flow-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent, #2563eb);
+  background: var(--bg-primary, #fff);
+  color: var(--accent, #2563eb);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+}
+.design-flow-pill.is-edge {
+  transform: translate(0, -50%);
+}
+.design-flow-pill.is-broken {
+  transform: translate(0, -50%);
+  border-style: dashed;
+  border-color: var(--error, #dc2626);
+  color: var(--error, #dc2626);
+  cursor: default;
+}
+.design-drift-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}

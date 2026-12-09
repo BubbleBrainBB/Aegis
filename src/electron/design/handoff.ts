@@ -8,7 +8,7 @@ import { randomUUID } from "crypto";
 import { renderSystemFor } from "./service";
 import { designFrameHtml } from "./html";
 import { isDesignComponent, designLogicOf } from "../../shared/design-component";
-import { designSystemTokens } from "../../shared/design-system-pack";
+import { designSystemTokens, type DesignSystemPack } from "../../shared/design-system-pack";
 
 export type DesignHandoffFormat = "reference" | "clean-html" | "react";
 
@@ -93,8 +93,9 @@ function rewriteAssets(text: string, assetMap: ReadonlyMap<string, string>): str
 
 /**
  * Strip Aegis canvas-internal attributes (`data-aegis-node-id`, `data-aegis-layer-name`,
- * `data-aegis-locked`, etc.), unwrap starter device chrome when present, and rewrite
- * `aegis-asset:<id>` references to relative image paths.
+ * `data-aegis-locked`, etc.), unwrap starter device chrome when present, preserve board
+ * styles/animations/scripts (excluding Aegis frame-owned scripts), ensure Standards Mode
+ * + UTF-8, and rewrite `aegis-asset:<id>` references to relative image paths.
  */
 export function cleanBoardHtml(html: string, assetMap: ReadonlyMap<string, string> = new Map()): string {
   const rewritten = rewriteAssets(html, assetMap);
@@ -108,32 +109,33 @@ export function cleanBoardHtml(html: string, assetMap: ReadonlyMap<string, strin
     }
     return undefined;
   };
+  const isFrameScript = (e: P5Element) => e.tagName === "script" && e.attrs.some((a) => a.name === "data-aegis-frame");
   const body = findEl(doc, (e) => e.tagName === "body");
   if (body) {
     // Unwrap device starter chrome so exported code has the app content, not the bezel,
-    // while preserving the content wrapper's class/style and any nested <style> blocks.
+    // while preserving the content wrapper's class/style and any nested <style> or board <script> blocks.
     const starterContent = findEl(body, (e) => e.attrs.some((a) => a.name === "data-aegis-starter" && a.value === "content"));
     if (starterContent) {
-      const styleNodes: P5Element[] = [];
-      const collectBodyStyles = (parent: DefaultTreeAdapterMap["parentNode"]) => {
+      const preservedNodes: P5Element[] = [];
+      const collectBodyPreserved = (parent: DefaultTreeAdapterMap["parentNode"]) => {
         for (const c of parent.childNodes) {
           if (!isP5Element(c)) continue;
           if (c === starterContent) continue;
-          if (c.tagName === "style") styleNodes.push(c);
-          else collectBodyStyles(c);
+          if (c.tagName === "style" || (c.tagName === "script" && !isFrameScript(c))) preservedNodes.push(c);
+          else collectBodyPreserved(c);
         }
       };
-      collectBodyStyles(body);
+      collectBodyPreserved(body);
       starterContent.attrs = starterContent.attrs.filter((a) => a.name !== "data-aegis-starter");
       const hasWrapperAttrs = starterContent.attrs.some((a) => !STRIP_ATTRS.has(a.name) && !a.name.toLowerCase().startsWith("on"));
-      body.childNodes = hasWrapperAttrs ? [...styleNodes, starterContent] : [...styleNodes, ...starterContent.childNodes];
+      body.childNodes = hasWrapperAttrs ? [...preservedNodes, starterContent] : [...preservedNodes, ...starterContent.childNodes];
       for (const c of body.childNodes) (c as { parentNode: unknown }).parentNode = body;
     }
   }
   const cleanTree = (parent: DefaultTreeAdapterMap["parentNode"]) => {
     parent.childNodes = parent.childNodes.filter((n) => {
       if (!isP5Element(n)) return true;
-      if (n.tagName === "script") return false;
+      if (isFrameScript(n)) return false;
       if (n.attrs.some((a) => a.name === "data-aegis-starter" && a.value === "chrome")) return false;
       n.attrs = n.attrs.filter((a) => !STRIP_ATTRS.has(a.name) && !a.name.toLowerCase().startsWith("on"));
       cleanTree(n);
@@ -141,7 +143,60 @@ export function cleanBoardHtml(html: string, assetMap: ReadonlyMap<string, strin
     });
   };
   cleanTree(doc);
-  return serialize(doc);
+  const head = findEl(doc, (e) => e.tagName === "head");
+  if (head) {
+    const hasCharset = head.childNodes.some(
+      (n) => isP5Element(n) && n.tagName === "meta" && n.attrs.some((a) => a.name.toLowerCase() === "charset"),
+    );
+    if (!hasCharset) {
+      const meta = {
+        nodeName: "meta",
+        tagName: "meta",
+        attrs: [{ name: "charset", value: "utf-8" }],
+        namespaceURI: head.namespaceURI,
+        childNodes: [],
+        parentNode: head,
+      } as unknown as P5Element;
+      head.childNodes.unshift(meta);
+    }
+  }
+  const serialized = serialize(doc);
+  return /^<!doctype\s+html>/i.test(serialized) ? serialized : `<!DOCTYPE html>${serialized}`;
+}
+
+/**
+ * Produces a standalone, browser-playable Clean HTML document for a board.
+ * Interactive component boards (`isDesignComponent`) retain their logic/props and
+ * embed the Aegis play-mode runtime (without canvas-internal layer IDs) so loops,
+ * state transitions and animations play identically to preview; static boards keep
+ * CSS animations, SVG animations, and any board `<canvas>`/`<script>` animations.
+ */
+export function exportCleanBoardHtml(
+  html: string,
+  options: {
+    assetMap?: ReadonlyMap<string, string>;
+    system?: DesignSystemPack | null;
+    systemCssHref?: string;
+  } = {},
+): string {
+  if (isDesignComponent(html)) {
+    const cleaned = cleanBoardHtml(html);
+    return designFrameHtml(cleaned, randomUUID(), false, {
+      mode: "play",
+      system: options.system ?? null,
+      preserveLayers: false,
+    });
+  }
+  let out = cleanBoardHtml(html, options.assetMap ?? new Map());
+  if (options.systemCssHref) {
+    const href = options.systemCssHref.replace(/["<>]/g, "");
+    const headMatch = /<head[^>]*>(?:\s*<meta\b[^>]*charset=[^>]*>)?/i.exec(out);
+    if (headMatch) {
+      const insertAt = headMatch.index + headMatch[0].length;
+      out = out.slice(0, insertAt) + `<link rel="stylesheet" href="${href}">` + out.slice(insertAt);
+    }
+  }
+  return out;
 }
 
 /** Split CSS inline style declarations on `;` only outside parentheses and quotes (preserves `url(data:...;base64,...)`). */
@@ -285,6 +340,7 @@ export function boardToReactComponent(
  */
 export interface DesignHandoff {
   folder: string;
+  absoluteFolder?: string;
   files: string[];
   boards: { name: string; file: string; width: number; height: number }[];
 }
@@ -346,6 +402,7 @@ export function handOffDesign(input: {
     const boards = htmlPages.map((p) => ({ name: p.replace(/\.html?$/i, ""), file: p, width: 1440, height: 900 }));
     return {
       folder: relative(root, targetDir).replace(/\\/g, "/") || ".",
+      absoluteFolder: targetDir,
       files: projectFiles,
       boards,
     };
@@ -393,7 +450,20 @@ export function handOffDesign(input: {
     while (used.has(file)) file = file.replace(/(-\d+)?\.html$/, `-${used.size + 1}.html`);
     used.add(file);
     if (format === "clean-html") {
-      writeFileSync(join(dir, file), cleanBoardHtml(b.html, assetMap), "utf8");
+      writeFileSync(
+        join(dir, file),
+        exportCleanBoardHtml(b.html, {
+          assetMap,
+          system: pack,
+          systemCssHref: pack?.css ? "./design-system.css" : undefined,
+        }),
+        "utf8",
+      );
+      if (isDesignComponent(b.html)) {
+        mkdirSync(join(dir, "source"), { recursive: true });
+        writeFileSync(join(dir, "source", file), cleanBoardHtml(b.html, assetMap), "utf8");
+        extra.push(join("source", file));
+      }
     } else if (pack || isDesignComponent(b.html)) {
       // A page that renders as on the canvas (its system, components and logic), plus its source.
       writeFileSync(join(dir, file), designFrameHtml(b.html, randomUUID(), false, { mode: "play", system: pack }), "utf8");
@@ -421,6 +491,7 @@ export function handOffDesign(input: {
       })
     : [];
   const interactive = chosen.filter((b) => designLogicOf(b.html));
+  const hasSourceDir = extra.some((f) => f.startsWith("source/") || f.startsWith("source\\"));
   const readme = [
     `# ${doc.title}: design handoff`,
     "",
@@ -430,8 +501,10 @@ export function handOffDesign(input: {
     format === "react"
       ? "Clean TypeScript React components (.tsx) with extracted stylesheets (.css) and shared tokens.css."
       : format === "clean-html"
-        ? "Clean HTML pages with canvas-internal attributes stripped, asset paths rewritten to images/, and shared tokens.css."
-        : extra.some((f) => f.startsWith("source/") || f.startsWith("source\\"))
+        ? hasSourceDir
+          ? "Clean HTML pages with canvas-internal attributes stripped, animations and interactivity preserved for direct browser preview, source/ with clean template + logic source, asset paths rewritten to images/, and shared tokens.css."
+          : "Clean HTML pages with canvas-internal attributes stripped, asset paths rewritten to images/, and shared tokens.css."
+        : hasSourceDir
           ? "Each opens in a browser as it looks on the canvas; source/ has its design source (template markup, and any logic and props)."
           : "Each is a static HTML page; open it in a browser to see it.",
     ...boards.map((b) => `- ${b.name} (${b.width} × ${b.height}): ${b.file}`),
@@ -454,7 +527,9 @@ export function handOffDesign(input: {
     ...(interactive.length
       ? [
           "## Interactions",
-          `${interactive.map((b) => b.name).join(", ")} ${interactive.length === 1 ? "has" : "have"} logic: <script type="text/x-aegis-logic"> in source/ (state and handlers), wired with data-aegis-on-* attributes, {{ }} values and data-aegis-if / data-aegis-for. Implement the same behaviour with the project's state and events.`,
+          hasSourceDir
+            ? `${interactive.map((b) => b.name).join(", ")} ${interactive.length === 1 ? "has" : "have"} logic: <script type="text/x-aegis-logic"> in source/ (state and handlers), wired with data-aegis-on-* attributes, {{ }} values and data-aegis-if / data-aegis-for. Implement the same behaviour with the project's state and events.`
+            : `${interactive.map((b) => b.name).join(", ")} ${interactive.length === 1 ? "has" : "have"} interactive logic (state, timers and handlers). Implement the same behaviour with the project's state and events.`,
           "",
         ]
       : []),
@@ -469,5 +544,5 @@ export function handOffDesign(input: {
   ].join("\n");
   writeFileSync(join(dir, "README.md"), readme, "utf8");
   const folder = relative(root, dir);
-  return { folder, files: [join(folder, "README.md"), ...boards.map((b) => join(folder, b.file)), ...extra.map((f) => join(folder, f))], boards };
+  return { folder, absoluteFolder: dir, files: [join(folder, "README.md"), ...boards.map((b) => join(folder, b.file)), ...extra.map((f) => join(folder, f))], boards };
 }
