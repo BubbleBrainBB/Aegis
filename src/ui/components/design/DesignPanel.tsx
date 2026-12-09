@@ -23,6 +23,9 @@ import { DesignProjectView } from "./DesignProjectView";
 import { LayersPopover } from "./LayersPopover";
 import { ElementDesignTab } from "./ElementDesignTab";
 import { BoardDesignTab } from "./BoardDesignTab";
+import { PrototypeFlowOverlay } from "./PrototypeFlowOverlay";
+import { readBoardTokens } from "../../../shared/design-tokens";
+import { detectTokenDrift, extractCanvasFlowLinks, syncBoardTokens } from "../../../shared/design-token-sync";
 import { DesignPages } from "./DesignPages";
 import { designPages, designPageId } from "../../../shared/design-pages";
 import type { DesignMark } from "../../../shared/design-marks";
@@ -289,6 +292,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   const [exporting, setExporting] = useState(false);
   const [exportAllPages, setExportAllPages] = useState(false);
   const [exportScale, setExportScale] = useState<1 | 2>(2);
+  const [showFlows, setShowFlows] = useState(false);
   /** A board's download menu, opened from the download icon on its heading. */
   const [boardDownload, setBoardDownload] = useState<{ boardId: string; trigger: { current: HTMLElement | null } }>();
   const [exportMenu, setExportMenu] = useState<true>();
@@ -1185,6 +1189,55 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
       );
       if (handoff) toast.success(`${chosen.length === 1 ? "Board" : `${chosen.length} boards`} written to ${handoff.folder}`);
     });
+  const exportCode = (format: "react" | "clean-html") =>
+    run(async () => {
+      if (!doc || !sessionId) return;
+      const boardIds = selectedIds.filter((id) => doc.boards.some((b) => b.id === id));
+      const label = format === "react" ? "React components" : "Clean HTML";
+      try {
+        const handoff = await window.electron.design.handoff({
+          sessionId,
+          documentId: doc.id,
+          ...(boardIds.length ? { boardIds } : {}),
+          format,
+        });
+        const revealTarget = handoff.absoluteFolder;
+        toast.success(`${label} written to ${handoff.folder}`, {
+          ...(revealTarget ? { action: { label: "Show", onClick: () => void window.electron.revealPath(revealTarget) } } : {}),
+        });
+      } catch (e) {
+        toast.error(`Couldn't export ${label} (${errorText(e)})`);
+      }
+    });
+  const flowLinks = useMemo(() => extractCanvasFlowLinks(doc?.boards ?? []), [doc?.boards]);
+  const brokenFlowCount = useMemo(() => flowLinks.filter((l) => !l.resolved).length, [flowLinks]);
+  const tokenDrift = useMemo(() => detectTokenDrift({ boards: doc?.boards ?? [] }), [doc?.boards]);
+  const syncTokensFromBoard = (source: DesignBoard) =>
+    run(async () => {
+      if (!doc || !editable || !sessionId) return;
+      const sourceMap = new Map(readBoardTokens(source.html).map((t) => [t.name, t.value] as const));
+      if (!sourceMap.size) return;
+      const ops: DesignOperation[] = [];
+      for (const target of doc.boards) {
+        if (target.id === source.id) continue;
+        const synced = syncBoardTokens(target.html, sourceMap);
+        if (synced.html !== target.html) {
+          ops.push({
+            type: "content",
+            boardId: target.id,
+            expectedRevision: target.contentRevision,
+            html: synced.html,
+          });
+        }
+      }
+      if (!ops.length) {
+        toast("All boards already match these tokens.");
+        return;
+      }
+      await writeDesign(ops, `Synced tokens from ${source.name}`);
+      await reload();
+      toast.success(`Synced tokens from ${source.name} to ${ops.length} board${ops.length === 1 ? "" : "s"}`);
+    });
   /**
    * Export, then say where it went: a save dialog can be cancelled, and a
    * file ready is not a file saved until the user picked where.
@@ -1394,6 +1447,22 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
         {/* Only what needs attention: saving, read-only, or an old version on view. */}
         {status !== "saved" && <span className="design-meta">{status}</span>}
         <span className="design-spacer" />
+        {flowLinks.length > 0 && !previewing && (
+          <button
+            type="button"
+            className="design-flow-toggle"
+            aria-pressed={showFlows}
+            title={
+              brokenFlowCount > 0
+                ? `${flowLinks.length} prototype link${flowLinks.length === 1 ? "" : "s"} (${brokenFlowCount} broken)`
+                : `Show ${flowLinks.length} prototype link${flowLinks.length === 1 ? "" : "s"}`
+            }
+            onClick={() => setShowFlows((v) => !v)}
+          >
+            <span>Flows · {flowLinks.length}</span>
+            {brokenFlowCount > 0 && <span className="design-flow-dot" aria-label={`${brokenFlowCount} broken`} />}
+          </button>
+        )}
         <DesignCommentControls active={commentMode} visible={!commentsHidden || inspectorOpen && tab === "comments"}
           count={openCommentCount}
           disabled={!doc || !!historical || previewing}
@@ -1663,6 +1732,28 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
           overlay={(ctx) => {
             const nodes: React.ReactNode[] = [];
             // Selection controls follow the selected layer type and edit capability.
+            if (showFlows && !previewing && flowLinks.length > 0) {
+              nodes.push(
+                <PrototypeFlowOverlay
+                  key="prototype-flows"
+                  links={flowLinks}
+                  size={ctx.size}
+                  toScreen={ctx.toScreen}
+                  onFocusBoard={(boardId) => {
+                    const target = doc?.boards.find((b) => b.id === boardId);
+                    if (target && doc) {
+                      const targetPage = designPageId(doc, target);
+                      if (targetPage !== activePageId) selectPage(targetPage);
+                    }
+                    setSelectedIds([boardId]);
+                    setSelection(undefined);
+                    setLayerTarget(undefined);
+                    setFocusTarget({ boardId, nonce: Date.now() });
+                    canvas.current?.focus();
+                  }}
+                />,
+              );
+            }
             if (textInsert) {
               const r = ctx.toScreen(textInsert.boardId, textInsert.rect);
               const finish = () => {
@@ -2079,6 +2170,8 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
                   }}
                   onExport={() => void exportBoard(activeBoard.id)}
                   onShowSlide={(index) => canvas.current?.showSlide(activeBoard.id, index)}
+                  tokenDrift={tokenDrift}
+                  onSyncTokens={() => void syncTokensFromBoard(activeBoard)}
                 />
               ) : (
                 <div className="design-inspector-empty"><strong>Nothing selected</strong><span>Click any element in the design to edit it here.</span></div>
@@ -2172,6 +2265,8 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             </button>
             <div className="design-menu-divider" role="separator" />
             <button role="menuitem" disabled={busy || !!session?.readOnly} onClick={() => { setExportMenu(undefined); void implement(); }}>Hand off to project <span>Build with {agentName}</span></button>
+            <button role="menuitem" disabled={busy || !!session?.readOnly} onClick={() => { setExportMenu(undefined); void exportCode("react"); }}>Export React (.tsx) <span>Clean components + tokens.css</span></button>
+            <button role="menuitem" disabled={busy || !!session?.readOnly} onClick={() => { setExportMenu(undefined); void exportCode("clean-html"); }}>Export clean HTML <span>Stripped markup + images/</span></button>
       </DesignActionMenu>}
     {boardDownload && doc && (() => {
       const board = doc.boards.find((b) => b.id === boardDownload.boardId);

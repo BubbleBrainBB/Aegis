@@ -572,6 +572,46 @@ async function prompt(id, params) {
     finish('end_turn', 24);
     return;
   }
+  // agy 1.5.26 and later no longer load a client's MCP tools into the prompt:
+  // the model calls agy's own `call_mcp_tool`. Frames as 1.5.27 sends them.
+  const lazyMcpCall = (serverName, toolName, args, output) =>
+    toolCall(
+      sessionId,
+      {
+        id: `call_lazy_${++callSeq}`,
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        title: `MCP Tool ${toolName}`,
+        args: { Arguments: args, ServerName: serverName, ToolName: toolName },
+      },
+      { output }
+    );
+  if (/\bLAZY_MCP\b/.test(text)) {
+    const board = { type: 'add', name: 'Card', width: 390, height: 600, html: '<main><h1>Lazy Notes</h1></main>' };
+    await lazyMcpCall('aegis-design', 'design_backgrounds', { count: 1, tone: 'dark' }, 'Curated backgrounds (1 shown)');
+    if (turn.cancelled) return;
+    await lazyMcpCall('aegis-design', 'design_update', { documentId: 'des_2', operationId: 'op_2', operations: [board] }, '{"id":"des_2","revision":2}');
+    if (turn.cancelled) return;
+    await lazyMcpCall('aegis-design', 'page_read', { pageId: 'page_1' }, '# Notes');
+    if (turn.cancelled) return;
+    say('Used the canvas through call_mcp_tool.');
+    finish('end_turn', 18);
+    return;
+  }
+  if (/\bLAZY_PAGE_WRITE\b/.test(text)) {
+    const allowed = await lazyMcpCall('aegis-design', 'page_update', { pageId: 'page_1', find: 'a', replace: 'b' }, 'ok');
+    if (turn.cancelled) return;
+    say(allowed ? 'page changed' : 'page left alone');
+    finish('end_turn', 12);
+    return;
+  }
+  if (/\bLAZY_FOREIGN\b/.test(text)) {
+    const allowed = await lazyMcpCall('figma', 'design_update', { id: 'f1' }, 'ok');
+    if (turn.cancelled) return;
+    say(allowed ? 'figma ok' : 'figma denied');
+    finish('end_turn', 12);
+    return;
+  }
   if (/\bFOREIGN_MCP\b/.test(text)) {
     const allowed = await toolCall(
       sessionId,

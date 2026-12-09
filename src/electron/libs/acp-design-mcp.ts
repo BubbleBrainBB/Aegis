@@ -1,6 +1,9 @@
 import { Readable, Writable } from 'stream';
 import { DESIGN_CANVAS_TOOL_NAMES } from '../../shared/design-tools';
 import { PAGE_TOOL_NAMES } from '../../shared/pages';
+import { MAIN_BOT_TOOL_NAMES } from '../../shared/main-bot';
+import { REPORT_STATUS_TOOL } from '../../shared/turn-report';
+import { isMainBotSession } from './main-bot/tools';
 import {
   ensureSessionHttpServer,
   SESSION_CALLER_HEADER,
@@ -214,7 +217,10 @@ export const ACP_STDIO_HTTP_BRIDGE_SCRIPT = [
 
 export async function createAcpDesignStdioMcpServer(sessionId: string): Promise<AcpStdioMcpServer> {
   const info = await ensureSessionHttpServer();
-  const narrowedUrl = `${info.url}?tools=${[...ACP_AEGIS_MCP_TOOLS].join(',')}&compact=1`;
+  const tools = isMainBotSession(sessionId)
+    ? [...ACP_AEGIS_MCP_TOOLS, 'read_session', REPORT_STATUS_TOOL, ...MAIN_BOT_TOOL_NAMES]
+    : [...ACP_AEGIS_MCP_TOOLS];
+  const narrowedUrl = `${info.url}?tools=${tools.join(',')}&compact=1`;
   const isElectron = Boolean(process.versions?.electron);
   const command = isElectron
     ? ((process as unknown as { helperExecPath?: string }).helperExecPath || process.execPath)

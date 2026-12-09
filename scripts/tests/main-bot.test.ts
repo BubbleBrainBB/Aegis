@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MAIN_BOT_BUILTIN_TOOLS, MAIN_BOT_INSTRUCTIONS, MAIN_BOT_LIMITS, isMainBotCreateBotToolName, isMainBotLookupToolName, isMainBotTaskActionToolName, mainBotReportTitles, parseMainBotCreatedBot, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../src/shared/main-bot';
+import { supersededMainBotFailedIds } from '../../src/ui/utils/follow-up-entries';
 import {
   MainBotService,
   NOT_SIGNED_IN,
@@ -27,7 +28,7 @@ import {
   type ToolOutcome,
 } from '../../src/electron/libs/main-bot/service';
 import { MAIN_BOT_MEMORY_LIMITS, MainBotMemory } from '../../src/electron/libs/main-bot/memory';
-import { STARTUP_FAILED, remoteStartSettings, startTaskSession } from '../../src/electron/libs/main-bot/start';
+import { STARTUP_FAILED, localStartSettings, remoteStartSettings, startTaskSession } from '../../src/electron/libs/main-bot/start';
 import { MainBotStore, type MainBotDb } from '../../src/electron/libs/main-bot/store';
 import { mainBotTurnOptions } from '../../src/electron/libs/main-bot/tools';
 
@@ -90,8 +91,12 @@ function setup(prepare?: (db: MainBotDb) => void) {
     conversation: [] as Array<{ asked: string | null; reply: string; at?: number }>,
     /** Its lines as they are, when a test needs more than turns. */
     chat: null as MainBotChatLine[] | null,
-    /** The person's bots; null on a Mac that has none to manage. */
-    bots: [] as MainBotBot[] | null,
+    /** What the Mac a task goes to says when it will not start it; null when it starts. */
+    startRefused: null as string | null,
+    /** The Mac a task goes to never says how it ended. */
+    startUnknown: false,
+    /** The person's bots; null on a Mac that has none to manage (where tasks go to agents, as most cases here do). */
+    bots: null as MainBotBot[] | null,
     botsCreated: [] as Array<{ name: string; role: string; instructions: string; agent: string; brief: string }>,
     botCreateFails: null as string | null,
     /** Which task was listed under which bot. */
@@ -111,6 +116,8 @@ function setup(prepare?: (db: MainBotDb) => void) {
     preferredAgent: () => world.preferred,
     isGitRepo: async (path) => world.gitRepos.has(path),
     start: async (input) => {
+      if (world.startUnknown) return { error: 'Mac mini never confirmed whether it started the task, so it may be running there.', unknown: true };
+      if (world.startRefused) return { error: world.startRefused };
       world.starts.push(input);
       const local = input.device.id === null;
       const id = local ? LOCAL_ID(world.nextLocal++) : `rh-aaaaaaaaaaaa-s${world.starts.length}`;
@@ -122,6 +129,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
         device: input.device.name,
         project: input.project?.name ?? null,
         agent: input.agent,
+        model: input.model ?? null,
         state: 'working',
         updatedAt: clock,
       });
@@ -190,7 +198,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
           bots.push(made);
           return { bot: made };
         },
-        taskContext: (botId: string) => `\n\n<aegis_bot>\nYou do this task as ${bots.find((bot) => bot.id === botId)?.name}.\n</aegis_bot>`,
+        taskContext: (botId: string, elsewhere?: string) => `\n\n<aegis_bot>\nYou do this task as ${bots.find((bot) => bot.id === botId)?.name}${elsewhere ? `, on ${elsewhere}` : ''}.\n</aegis_bot>`,
         assign: (botId: string, taskId: string) => void world.assigned.push([botId, taskId]),
       };
     },
@@ -203,7 +211,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
     },
   };
   const bot = new MainBotService(store, host, memory);
-  return { bot, store, world, memory, notesDir, db, host, tick: (ms: number) => { clock += ms; } };
+  return { bot, store, world, memory, notesDir, db, host, tick: (ms: number) => { clock += ms; }, now: () => clock };
 }
 
 const ok = (outcome: ToolOutcome) => {
@@ -224,8 +232,9 @@ const ADA: MainBotBot = { id: 'bot-ada', name: 'Ada', role: 'Developer', instruc
 async function main() {
   // --- The bots: a task goes to the bot whose role covers it, and runs as that bot ---
   {
-    const { bot, world } = setup();
-    world.bots!.push({ ...ADA }, { id: 'bot-rel', name: 'Release', role: 'Releases', instructions: '', agent: 'claude', agentLabel: 'Claude', model: null, sessionId: 'bot-chat-rel', working: ['Draft the notes'] });
+    const { bot, world, now } = setup();
+    world.bots = [];
+    world.bots.push({ ...ADA }, { id: 'bot-rel', name: 'Release', role: 'Releases', instructions: '', agent: 'claude', agentLabel: 'Claude', model: null, sessionId: 'bot-chat-rel', working: ['Draft the notes'] });
     // It is told who they are with each message, and can look at each in full.
     const note = bot.turnContext('main');
     assert.match(note, /The bots \(start_task with bot gives one a task/);
@@ -251,19 +260,19 @@ async function main() {
     assert.equal(world.starts[0].worktree, true, 'still a task of its own, in its own worktree');
     assert.deepEqual(world.assigned, [['bot-ada', LOCAL_ID(1)]]);
     assert.equal(world.agentModels.at(-1), 'gpt-5.2-codex', 'whether its agent can take work is asked for its model');
-    // A model the person named for this task wins over the bot's.
+    // A model the person named for this task wins over the bot's, and the task stays the bot's.
     ok(await bot.startTask({ title: 'Try another', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-6' }));
     assert.equal(world.starts[1].model, 'gpt-6');
+    assert.deepEqual(world.assigned[1], ['bot-ada', LOCAL_ID(2)]);
     // A bot without a model of its own leaves the model to its agent.
     ok(await bot.startTask({ title: 'Notes', prompt: 'x', bot: 'Release' }));
     assert.equal(world.starts[2].agent, 'claude');
     assert.equal(world.starts[2].model, undefined);
     assert.equal(world.starts[2].project, null, 'a bot takes a task with no project too');
 
-    // A bot is its agent for good, works on this Mac, and has to exist.
+    // A bot is its agent for good, and has to exist.
     assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Ada', agent: 'Claude' })), /Ada runs on Codex, for good/);
     ok(await bot.startTask({ title: 'Same agent named', prompt: 'x', project: '/code/coworker', bot: 'Ada', agent: 'Codex' }));
-    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: 'server', bot: 'Ada' })), /Ada works on this Mac\. A task on Mac mini goes to an agent there/);
     assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Bea' })), /There is no bot "Bea"\. The bots: Ada, Release\./);
     const before = world.starts.length;
     // Its agent cannot take work now: said, and nothing starts on another.
@@ -271,17 +280,188 @@ async function main() {
     assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: '/code/coworker', bot: 'Ada' })), /Codex can't take work on MacBook now: not signed in/);
     assert.equal(world.starts.length, before);
     world.agents.local![1].unavailable = null;
-    // Without a bot a task goes to an agent as before, and is no bot's.
-    const plain = ok(await bot.startTask({ title: 'Plain', prompt: 'x', project: '/code/coworker' }));
-    assert.equal(plain.bot, undefined);
-    assert.equal(world.starts.at(-1)!.effectivePrompt, taskBrief('x'));
-    assert.equal(world.assigned.length, 4);
+    // On another Mac a bot works there, on its own agent, and the task is still its: it is told where it is.
+    const there = ok(await bot.startTask({ title: 'Run the suite', prompt: 'Run the tests', project: 'server', bot: 'Ada' }));
+    assert.equal(there.bot, 'Ada');
+    assert.equal(there.device, 'Mac mini');
+    assert.equal(world.starts.at(-1)!.device.name, 'Mac mini');
+    assert.equal(world.starts.at(-1)!.agent, 'codex');
+    assert.equal(world.starts.at(-1)!.model, 'gpt-5.2-codex');
+    assert.equal(world.starts.at(-1)!.prompt, 'Run the tests', 'that task, too, shows the brief only');
+    assert.equal(world.starts.at(-1)!.effectivePrompt, `${taskBrief('Run the tests')}\n\n<aegis_bot>\nYou do this task as Ada, on Mac mini.\n</aegis_bot>`);
+    assert.deepEqual(world.assigned.at(-1), ['bot-ada', there.sessionId]);
+    // Its agent is not on that Mac: nothing starts on another, and the person is asked.
+    const count = world.starts.length;
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: 'server', bot: 'Release' })), /Release runs on Claude, which cannot do this on Mac mini: There is no agent "claude" on Mac mini\..*start nothing else in its place: tell the person, and ask whether to set Claude up there, give the task to another bot, or do it on another Mac/);
+    world.agents.mini![0].unavailable = 'not signed in';
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: 'server', bot: 'Ada' })), /Ada runs on Codex, which cannot do this on Mac mini: Codex can't take work on Mac mini now: not signed in/);
+    world.agents.mini![0].unavailable = null;
+    // That Mac finds its agent cannot run when the task arrives: still the person's to decide, and nothing is the bot's.
+    world.startRefused = "Codex can't take work on Mac mini now: not signed in.";
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', project: 'server', bot: 'Ada' })), /Ada runs on Codex, which cannot do this on Mac mini: Codex can't take work on Mac mini now: not signed in\. Ada keeps its agent.*ask whether to set Codex up there/);
+    world.startRefused = null;
+    // That Mac never said how it ended: it may be running, so nothing is said to have failed or to need another bot.
+    world.startUnknown = true;
+    const unsure = error(await bot.startTask({ title: 'Maybe', prompt: 'x', project: 'server', bot: 'Ada' }));
+    assert.match(unsure, /may be running there\. Do not start it again, or give it to anyone else, until you know: look for "Maybe" with list_tasks first/);
+    assert.doesNotMatch(unsure, /another bot|cannot do this/);
+    world.startUnknown = false;
+    // Every task is a bot's, here or there: one without a bot starts nowhere, and the bots are named.
+    assert.match(error(await bot.startTask({ title: 'Plain', prompt: 'x', project: '/code/coworker' })), /Every task goes to a bot, on this Mac or another\. Give it to the one whose role covers the work \(bot: Ada \(Developer\), Release \(Releases\)\); when none does, make one with create_bot/);
+    assert.match(error(await bot.startTask({ title: 'Plain', prompt: 'x', project: 'server' })), /Every task goes to a bot/);
+    assert.match(error(await bot.startTask({ title: 'Plain', prompt: 'x', project: '/code/coworker', agent: 'Claude' })), /goes to a bot/, 'naming an agent does not get round it');
+    assert.equal(world.starts.length, count);
+    assert.equal(world.assigned.length, 5);
+
+    // A turn a report began may carry the work on, but only on the agent and model it ran on: another model, or a bot
+    // on another agent, is a change only the person makes (a model that hit its usage limit is theirs to replace).
+    const stopped = world.tasks.find((entry) => entry.id === given.sessionId)!;
+    stopped.state = 'failed';
+    world.replies.set(stopped.id, { asked: 'Fix the failing check', reply: 'gpt-5.2-codex hit its usage limit.' });
+    await bot.onTaskTurnEnded(stopped.id, 'error', 'Usage limit reached.');
+    assert.match(world.told.at(-1)!.text, /Report from "Fix the check"/);
+    // Moved to another model after it reported: what that turn ran on is what counts.
+    stopped.model = 'gpt-6';
+    world.main.turn = { startedAt: now(), typed: false };
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-6' })), /Only the person changes which agent or model does the work, and they did not write this turn: "Fix the check" ran on codex \(gpt-5\.2-codex\), and this would put its work on the model gpt-6, so nothing started\..*ask whether to go on with another model, another bot or another agent/);
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Release' })), /"Fix the check" ran on codex \(gpt-5\.2-codex\), and this would put its work on Release, on Claude/, 'handing it to a bot on another agent is a change too');
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker' })), /goes to a bot.*tell the person which bot you would make for it; a bot is made only in a turn they write/);
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada', follows: 'Try another' })), /"Try another" did not report in this turn.*The tasks that did: .*"Fix the check"/);
+    assert.equal(world.starts.length, count);
+    // The same agent and model is no change: more work may go on there, on the model that turn ran on.
+    ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-5.2-codex' }));
+    ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada', follows: stopped.id }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-5.2-codex');
+    assert.equal(world.assigned.length, 7);
+    // The report holds for the turn it began: once that turn ends, a later turn nobody wrote has nothing to go on from.
+    await bot.onMainTurnEnded('completed');
+    world.main.turn = { startedAt: now() + 5, typed: false };
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada' })), /unless it goes on from a report that began it/);
+    // The person's answer is their yes: in their turn the work goes where they say.
+    world.main.turn = { startedAt: now() + 6, typed: true };
+    assert.equal(ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Release' })).bot, 'Release');
+    assert.equal(ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Ada', model: 'gpt-6' })).bot, 'Ada');
+    // A goal command would reach the agent without who does it: not a brief.
+    assert.match(error(await bot.startTask({ title: 'Goal', prompt: '/goal make it fast', project: '/code/coworker', bot: 'Ada' })), /cannot begin with \/goal/);
+  }
+
+  // --- Two reports in one turn: work goes on from the one it follows, on what that one ran on ---
+  {
+    const { bot, world, now, store } = setup();
+    world.bots = [
+      { id: 'bot-cleo', name: 'Cleo', role: 'Developer', instructions: '', agent: 'codex', agentLabel: 'Codex', model: null, sessionId: 'bot-chat-cleo', working: [] },
+      { id: 'bot-codi', name: 'Codi', role: 'Tester', instructions: '', agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.2-codex', sessionId: 'bot-chat-codi', working: [] },
+      { id: 'bot-rel', name: 'Release', role: 'Releases', instructions: '', agent: 'claude', agentLabel: 'Claude', model: null, sessionId: 'bot-chat-rel', working: [] },
+    ];
+    // The person had Cleo work on a model of their choosing; Release, and a twin title, on Claude's usual one.
+    const docs = ok(await bot.startTask({ title: 'Docs', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })).sessionId as string;
+    const notes = ok(await bot.startTask({ title: 'Notes', prompt: 'x', project: '/code/coworker', bot: 'Release' })).sessionId as string;
+    const twin = ok(await bot.startTask({ title: 'Docs', prompt: 'x', project: '/code/coworker', bot: 'Release' })).sessionId as string;
+    // They report while the bot is busy, and reach it as one message.
+    world.main.busy = true;
+    for (const id of [docs, notes, twin]) {
+      finish(world.tasks.find((task) => task.id === id));
+      world.replies.set(id, { asked: 'x', reply: 'Done.' });
+      await bot.onTaskTurnEnded(id, 'completed');
+    }
+    // What each turn ran on is kept with its report, in the store, so a restart before it is read keeps it too.
+    assert.deepEqual(store.get(docs)?.report?.ran, { agent: 'codex', model: 'gpt-6' });
+    assert.deepEqual(store.get(notes)?.report?.ran, { agent: 'claude', model: null });
+    world.main.busy = false;
+    assert.ok(await bot.deliver());
+    world.main.turn = { startedAt: now(), typed: false };
+    const count = world.starts.length;
+    // Which one it follows is said, so another's report does not let the work move; a title two of them have is no answer.
+    assert.match(error(await bot.startTask({ title: 'Retry docs', prompt: 'x', project: '/code/coworker', bot: 'Release' })), /reports from several tasks .*name the one this work follows in "follows", by its id/);
+    assert.match(error(await bot.startTask({ title: 'Retry docs', prompt: 'x', project: '/code/coworker', bot: 'Release', follows: 'Docs' })), /The tasks that reported this turn/);
+    assert.match(error(await bot.startTask({ title: 'Retry docs', prompt: 'x', project: '/code/coworker', bot: 'Release', follows: docs })), /"Docs" ran on codex \(gpt-6\), and this would put its work on Release, on Claude/);
+    // The model it starts on is the one checked: the bot's own counts, not only one named here.
+    assert.match(error(await bot.startTask({ title: 'Polish', prompt: 'x', project: '/code/coworker', bot: 'Release', follows: notes, model: 'claude-opus-5-5' })), /"Notes" ran on claude, and this would put its work on the model claude-opus-5-5 \(it ran on its agent's usual model/);
+    assert.equal(world.starts.length, count);
+    // On the same agent the work keeps the model it ran on, whichever bot takes it.
+    ok(await bot.startTask({ title: 'More docs', prompt: 'x', project: '/code/coworker', bot: 'Codi', follows: docs }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-6', 'the model the work ran on, not the bot\'s own');
+    ok(await bot.startTask({ title: 'Polish', prompt: 'x', project: '/code/coworker', bot: 'Release', follows: notes }));
+    assert.equal(world.starts.at(-1)!.model, undefined);
+    assert.equal(world.starts.at(-1)!.usualModel, true, "the agent's usual model, never the composer's pick");
+    // A turn's end is heard a moment late: by then this report's turn runs, and its report stays.
+    world.main.busy = true;
+    await bot.onMainTurnEnded('completed');
+    ok(await bot.startTask({ title: 'Later', prompt: 'x', project: '/code/coworker', bot: 'Cleo', follows: docs }));
+    // Its own end lets it go.
+    world.main.busy = false;
+    await bot.onMainTurnEnded('completed');
+    assert.match(error(await bot.startTask({ title: 'After', prompt: 'x', project: '/code/coworker', bot: 'Cleo', follows: docs })), /unless it goes on from a report that began it/);
+  }
+
+  // --- What a turn ran on is known only when it stands as the bot set it; a note is no report to follow ---
+  {
+    const { bot, world, now, store } = setup();
+    world.bots = [{ id: 'bot-cleo', name: 'Cleo', role: 'Developer', instructions: '', agent: 'codex', agentLabel: 'Codex', model: null, sessionId: 'bot-chat-cleo', working: [] }];
+    const moved = ok(await bot.startTask({ title: 'Moved', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })).sessionId as string;
+    const gone = ok(await bot.startTask({ title: 'Gone', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })).sessionId as string;
+    // Someone picks another model while its turn runs: what that turn ran on is not known.
+    world.main.busy = true;
+    const task = world.tasks.find((entry) => entry.id === moved)!;
+    task.model = 'gpt-7';
+    finish(task);
+    world.replies.set(moved, { asked: 'x', reply: 'Done.' });
+    await bot.onTaskTurnEnded(moved, 'completed');
+    assert.equal(store.get(moved)?.report?.ran, undefined);
+    // Nor for a task no longer listed: the agent it was given is no word on its model.
+    world.tasks = world.tasks.filter((entry) => entry.id !== gone);
+    world.replies.set(gone, { asked: 'x', reply: 'Done.' });
+    await bot.onTaskTurnEnded(gone, 'completed');
+    assert.equal(store.get(gone)?.report?.ran, undefined);
+    world.main.busy = false;
+    assert.ok(await bot.deliver());
+    world.main.turn = { startedAt: now(), typed: false };
+    assert.match(error(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Cleo', follows: moved })), /"Moved" reported, and this would put its work on something \(it is not known what it ran on\)/);
+    // Gone from the list since it reported: its id, as the report gave it, still names it.
+    assert.match(error(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Cleo', follows: gone })), /"Gone" reported, and this would put its work on something/);
+    await bot.onMainTurnEnded('completed');
+    world.main.turn = { startedAt: now(), typed: true };
+
+    // A report taken back to the queue (the task written to again, then stopped) keeps what its turn ran on.
+    const kept = ok(await bot.startTask({ title: 'Kept', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })).sessionId as string;
+    store.setReport(kept, { status: 'completed', text: 'First part.', at: now(), ran: { agent: 'codex', model: 'gpt-6' } });
+    store.arm({ taskId: kept, title: 'Kept', device: 'MacBook', at: now() });
+    assert.deepEqual(store.get(kept)?.earlier.at(-1)?.ran, { agent: 'codex', model: 'gpt-6' });
+    store.disarm(kept);
+    assert.deepEqual(store.get(kept)?.report?.ran, { agent: 'codex', model: 'gpt-6' });
+
+    // A note from Aegis about one task beside a real report: one report, so the work follows it unnamed.
+    const noted = ok(await bot.startTask({ title: 'Noted', prompt: 'x', project: '/code/coworker', bot: 'Cleo', model: 'gpt-6' })).sessionId as string;
+    world.main.busy = true;
+    store.setReport(noted, { status: 'note', text: 'Its workflow waits for the person.', at: now() });
+    world.main.busy = false;
+    assert.ok(await bot.deliver());
+    world.main.turn = { startedAt: now() + 1, typed: false };
+    ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Cleo' }));
+    assert.equal(world.starts.at(-1)!.model, 'gpt-6');
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: '/code/coworker', bot: 'Cleo', follows: noted })), /"Noted" did not report in this turn/);
+  }
+
+  // --- A bot on its own model takes no work that ran on an agent's usual one ---
+  {
+    const { bot, world, now } = setup();
+    world.bots = [
+      { id: 'bot-cleo', name: 'Cleo', role: 'Developer', instructions: '', agent: 'codex', agentLabel: 'Codex', model: null, sessionId: 'bot-chat-cleo', working: [] },
+      { id: 'bot-codi', name: 'Codi', role: 'Tester', instructions: '', agent: 'codex', agentLabel: 'Codex', model: 'gpt-5.2-codex', sessionId: 'bot-chat-codi', working: [] },
+    ];
+    const first = ok(await bot.startTask({ title: 'First', prompt: 'x', project: '/code/coworker', bot: 'Cleo' })).sessionId as string;
+    finish(world.tasks.find((task) => task.id === first));
+    world.replies.set(first, { asked: 'x', reply: 'Done.' });
+    await bot.onTaskTurnEnded(first, 'completed');
+    world.main.turn = { startedAt: now(), typed: false };
+    assert.match(error(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Codi' })), /this would put its work on the model gpt-5\.2-codex \(it ran on its agent's usual model/);
+    ok(await bot.startTask({ title: 'Next', prompt: 'x', project: '/code/coworker', bot: 'Cleo' }));
   }
 
   // --- A bot that asked another bot: what it said before the answer came is not its report ---
   {
     const { bot, world } = setup();
-    world.bots!.push({ ...ADA });
+    world.bots = [{ ...ADA }];
     const given = ok(await bot.startTask({ title: 'Fix the check', prompt: 'Fix the failing check', project: '/code/coworker', bot: 'Ada' }));
     const task = world.tasks.find((entry) => entry.id === given.sessionId)!;
     // Its turn ended because it waits to hear from the bot it asked.
@@ -311,6 +491,7 @@ async function main() {
   // --- Making a bot: only when the person wrote, on the agent they named or start tasks with ---
   {
     const { bot, world } = setup();
+    world.bots = [];
     world.preferred = 'codex';
     const made = ok(await bot.createBot({ name: ' Triage ', role: 'Issues', instructions: 'Read new issues each morning.', brief: 'The person wants new issues watched.' }));
     assert.deepEqual([made.name, made.role, made.agent, made.sessionId], ['Triage', 'Issues', 'Codex', 'bot-chat-1']);
@@ -348,14 +529,21 @@ async function main() {
   // --- No bots yet, and a Mac that has none to manage ---
   {
     const { bot, world } = setup();
-    assert.match(bot.turnContext('main'), /The bots: none yet\. create_bot makes one/);
+    world.bots = [];
+    assert.match(bot.turnContext('main'), /The bots: none yet\. Every task goes to a bot: create_bot makes one, in a turn the person wrote/);
     assert.match(ok(bot.listBots()).note, /There are no bots yet/);
-    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', bot: 'Ada' })), /there are no bots yet\. Make one with create_bot, or leave "bot" out/);
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', bot: 'Ada' })), /there are no bots yet\. Make one with create_bot\.$/);
+    assert.match(error(await bot.startTask({ title: 'X', prompt: 'x' })), /Every task goes to a bot, and there are none yet: make one with create_bot/);
     world.bots = null;
     assert.doesNotMatch(bot.turnContext('main'), /The bots/);
     assert.match(error(bot.listBots()), /There are no bots on this Mac/);
     assert.match(error(await bot.createBot({ name: 'Ada', role: 'x', instructions: 'x' })), /Bots cannot be made on this Mac/);
     assert.match(error(await bot.startTask({ title: 'X', prompt: 'x', bot: 'Ada' })), /There are no bots on this Mac\. Leave "bot" out/);
+    // Without bots a task goes to an agent; which one is still the person's to change, never a report's.
+    world.main.turn = { startedAt: 2, typed: false };
+    assert.match(error(await bot.startTask({ title: 'Go on', prompt: 'x', project: 'server', agent: 'Codex' })), /Only the person starts work in a turn they did not write, unless it goes on from a report that began it/);
+    world.main.turn = { startedAt: 3, typed: true };
+    assert.equal(ok(await bot.startTask({ title: 'Go on', prompt: 'x', project: 'server' })).bot, undefined);
     // The instructions tell it how to manage them.
     assert.match(MAIN_BOT_INSTRUCTIONS, /the manager of their bots/);
     assert.match(MAIN_BOT_INSTRUCTIONS, /start_task with bot/);
@@ -363,6 +551,9 @@ async function main() {
     // Bots are jobs, as in a team of people: one developer for every project, never a bot per project.
     assert.match(MAIN_BOT_INSTRUCTIONS, /divided by the kind of work.*never by project/);
     assert.match(MAIN_BOT_INSTRUCTIONS, /never make a bot for one project/);
+    // Task links use the exact full title in a natural sentence, never a shorthand or verb phrase.
+    assert.match(MAIN_BOT_INSTRUCTIONS, /exact full title.*natural sentence/i);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /Never use a shorthand, nickname or verb phrase as a task link label/i);
   }
 
   // --- Where a task runs ---
@@ -513,6 +704,178 @@ async function main() {
     assert.match(error(await bot.messageTask({ task: '#999', message: 'hi' })), /no task #999 on this Mac/);
   }
 
+  // --- Task references: session links, Markdown links, uppercase UUIDs and #number consistency ---
+  {
+    const { bot, world } = setup();
+    const started = ok(await bot.startTask({ title: 'Investigate session link', prompt: 'Look into it', project: 'notes' }));
+    const sid = started.sessionId as string;
+    assert.equal(started.id, '#101', 'start_task returns the short #number alongside sessionId and link');
+    assert.equal(started.link, `aegis://sessions/${sid}`);
+    world.replies.set(sid, { asked: 'Look into it', reply: 'Found the root cause.' });
+    finish(world.tasks.find((task) => task.id === sid));
+    await bot.onTaskTurnEnded(sid, 'completed');
+    assert.match(
+      world.told[0].text,
+      new RegExp(`\\[Report from "Investigate session link"\\] \\(aegis://sessions/${sid}, #101\\)`),
+      'report header carries both the session link and the short #number',
+    );
+    // All task-taking tools accept plain session links, angle-bracket links, Markdown links and uppercase UUIDs.
+    const upper = sid.toUpperCase();
+    for (const ref of [
+      `aegis://sessions/${sid}`,
+      `aegis://sessions/${upper}`,
+      `<aegis://sessions/${sid}>`,
+      `[Investigate session link](aegis://sessions/${sid})`,
+      `[Investigate session link](aegis://sessions/${upper})`,
+      `[[iOS] Investigate session link](aegis://sessions/${sid})`,
+      upper,
+    ]) {
+      const got = ok(await bot.getTask({ task: ref }));
+      assert.equal(got.id, '#101', `get_task resolves ${ref}`);
+      assert.equal(got.link, `aegis://sessions/${sid}`, `get_task link for ${ref}`);
+    }
+    const viaLink = ok(await bot.messageTask({ task: `aegis://sessions/${sid}`, message: 'Follow up 1' }));
+    assert.equal(viaLink.id, '#101');
+    assert.equal(viaLink.sessionId, sid);
+    const viaMd = ok(await bot.messageTask({ task: `[Investigate session link](aegis://sessions/${upper})`, message: 'Follow up 2' }));
+    assert.equal(viaMd.sessionId, sid);
+    assert.equal(ok(await bot.stopTask({ task: `aegis://sessions/${sid}` })).id, '#101');
+    finish(world.tasks.find((task) => task.id === sid));
+    assert.equal(ok(await bot.setTaskStatus({ task: `aegis://sessions/${upper}`, status: 'completed' })).id, '#101');
+    // Malformed session URLs with query strings or extra path segments are still rejected.
+    assert.match(error(await bot.messageTask({ task: `aegis://sessions/${sid}?x=1`, message: 'nope' })), /no task/);
+    assert.match(error(await bot.messageTask({ task: `aegis://sessions/${sid}/extra`, message: 'nope' })), /no task/);
+  }
+
+  // --- UI retry convergence: superseded failed task calls in the same turn are hidden ---
+  {
+    const sid = LOCAL_ID(55);
+    const sid2 = LOCAL_ID(56);
+    const sid3 = LOCAL_ID(57);
+    const hidden = supersededMainBotFailedIds([
+      // 1. Wrong session link format in step 1 -> retried with #55 in step 2: suppressed by sessionId.
+      {
+        toolUseId: 'c1',
+        toolName: 'message_task',
+        stepKey: 's1',
+        input: { task: `aegis://sessions/${sid}`, message: 'Please check' },
+        resultText: `There is no task "aegis://sessions/${sid}". list_tasks shows the tasks and their ids.`,
+        failed: true,
+      },
+      {
+        toolUseId: 'c2',
+        toolName: 'message_task',
+        stepKey: 's2',
+        input: { task: '#55', message: 'Please check (reworded)' },
+        resultText: JSON.stringify({ id: '#55', sessionId: sid, title: 'Fix bug' }),
+        failed: false,
+      },
+      // 2. Wrong title lookup failure in step 3 -> retried with identical message in step 4: suppressed.
+      {
+        toolUseId: 'c3',
+        toolName: 'message_task',
+        stepKey: 's3',
+        input: { task: 'Hano', message: 'Run the tests' },
+        resultText: 'There is no task "Hano". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'c4',
+        toolName: 'message_task',
+        stepKey: 's4',
+        input: { task: '#56', message: 'Run the tests' },
+        resultText: JSON.stringify({ id: '#56', sessionId: sid2, title: 'Other task' }),
+        failed: false,
+      },
+      // 3. #number failure in step 5 -> retried by title in step 6 (matched via result.id): suppressed.
+      {
+        toolUseId: 'c5',
+        toolName: 'set_task_status',
+        stepKey: 's5',
+        input: { task: '#55', status: 'completed' },
+        resultText: '"Fix bug" is still working.',
+        failed: true,
+      },
+      {
+        toolUseId: 'c6',
+        toolName: 'set_task_status',
+        stepKey: 's6',
+        input: { task: 'Fix bug', status: 'completed' },
+        resultText: JSON.stringify({ id: '#55', sessionId: sid, title: 'Fix bug', status: 'completed' }),
+        failed: false,
+      },
+      // 4. Anti-regression: broadcast same message to two distinct tasks where the first fails with a runtime refusal.
+      {
+        toolUseId: 'b1',
+        toolName: 'message_task',
+        stepKey: 'b1',
+        input: { task: sid, message: 'Broadcast ping' },
+        resultText: 'It is running a workflow, which sends it its part of the work.',
+        failed: true,
+      },
+      {
+        toolUseId: 'b2',
+        toolName: 'message_task',
+        stepKey: 'b2',
+        input: { task: sid3, message: 'Broadcast ping' },
+        resultText: JSON.stringify({ id: '#57', sessionId: sid3, title: 'Third task' }),
+        failed: false,
+      },
+      // 5. Anti-regression: parallel calls in the SAME assistant message (same stepKey) never suppress each other.
+      {
+        toolUseId: 'p1',
+        toolName: 'start_task',
+        stepKey: 'parallel-step',
+        input: { title: 'Deploy', prompt: 'Deploy it', device: 'Mac mini' },
+        resultText: 'Mac mini is offline, so nothing can start there now.',
+        failed: true,
+      },
+      {
+        toolUseId: 'p2',
+        toolName: 'start_task',
+        stepKey: 'parallel-step',
+        input: { title: 'Deploy', prompt: 'Deploy it', device: 'MacBook' },
+        resultText: JSON.stringify({ id: '#58', sessionId: LOCAL_ID(58), title: 'Deploy' }),
+        failed: false,
+      },
+      // 6. Anti-regression: many-to-one consumption (2 failed lookups + 1 later success -> only 1 hidden).
+      {
+        toolUseId: 'm1',
+        toolName: 'message_task',
+        stepKey: 'm1',
+        input: { task: 'GhostA', message: 'Same note' },
+        resultText: 'There is no task "GhostA". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'm2',
+        toolName: 'message_task',
+        stepKey: 'm1',
+        input: { task: 'GhostB', message: 'Same note' },
+        resultText: 'There is no task "GhostB". list_tasks shows the tasks and their ids.',
+        failed: true,
+      },
+      {
+        toolUseId: 'm3',
+        toolName: 'message_task',
+        stepKey: 'm2',
+        input: { task: '#57', message: 'Same note' },
+        resultText: JSON.stringify({ id: '#57', sessionId: sid3, title: 'Third task' }),
+        failed: false,
+      },
+      // 7. Unrelated failure targeting a different task stays visible.
+      {
+        toolUseId: 'u1',
+        toolName: 'message_task',
+        stepKey: 'u1',
+        input: { task: 'Nonexistent', message: 'Unrelated message' },
+        resultText: 'There is no task "Nonexistent".',
+        failed: true,
+      },
+    ]);
+    assert.deepEqual([...hidden].sort(), ['c1', 'c3', 'c5', 'm1']);
+  }
+
   // --- stop_task: the bot stopped it, so no report follows ---
   {
     const { bot, store, world } = setup();
@@ -627,6 +990,15 @@ async function main() {
       // This Mac's models are not the other Mac's: never sent unless the bot named one.
       'cowork.preferredBubbleModel': 'local-only-model',
     };
+    // A task on this Mac starts as the composer would start it, unless the work it goes on with ran on the agent's usual model.
+    const here = { ...desktop, 'cowork.preferredCodexModel': 'gpt-composer', 'cowork.preferredCodexReasoningEfforts': JSON.stringify({ 'gpt-composer': 'high' }) };
+    assert.equal(localStartSettings('codex', undefined, false, here).model, 'gpt-composer');
+    assert.equal(localStartSettings('codex', undefined, false, here).codexReasoningEffort, 'high');
+    const usual = localStartSettings('codex', undefined, true, here);
+    assert.equal('model' in usual, false, 'the agent picks its usual model');
+    assert.equal('codexReasoningEffort' in usual, false, "and its effort: the composer's was for its own model");
+    assert.equal(usual.codexPermissionMode, 'fullAccess', 'the permission mode is the composer\'s still');
+    assert.equal(localStartSettings('codex', 'gpt-6', true, here).model, 'gpt-6', 'a model named wins');
     // Full Access in the composer here is Full Access there; without it that Mac asks before every command.
     assert.deepEqual(remoteStartSettings('bubble', undefined, desktop), { permissionMode: 'bypassPermissions' });
     assert.deepEqual(remoteStartSettings('bubble', 'kimi-k2', desktop), { model: 'kimi-k2', permissionMode: 'bypassPermissions' });
@@ -1149,28 +1521,32 @@ async function main() {
 
   // --- On its own the bot writes only to tasks it has taken on ---
   {
-    const { bot, world } = setup();
+    const { bot, world, now } = setup();
     world.tasks.push({ id: LOCAL_ID(8), number: 8, title: 'Mine', deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'idle', updatedAt: 1 });
     world.tasks.push({ id: LOCAL_ID(9), number: 9, title: 'Asked', deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'idle', updatedAt: 1 });
     const started = ok(await bot.startTask({ title: 'Started', prompt: 'go', project: 'notes' })).sessionId as string;
     // The person has the bot write to one of their own tasks.
     ok(await bot.messageTask({ task: '#9', message: 'The person says: ship it' }));
     // A report wakes the bot: no one typed this turn.
-    world.main.turn = { startedAt: 2, typed: false };
+    finish(world.tasks.find((task) => task.id === started));
+    world.replies.set(started, { asked: 'go', reply: 'Done the first part.' });
+    await bot.onTaskTurnEnded(started, 'completed');
+    world.main.turn = { startedAt: now(), typed: false };
     assert.match(error(await bot.messageTask({ task: '#8', message: 'hi' })), /did not ask for a message to "Mine"/);
     finish(world.tasks.find((task) => task.id === started));
     ok(await bot.messageTask({ task: started, message: 'One more step' }));
     finish(world.tasks.find((task) => task.id === LOCAL_ID(9)));
     ok(await bot.messageTask({ task: '#9', message: 'And tag it' }));
+    // It carries the work on, on what it ran on.
     ok(await bot.startTask({ title: 'Next', prompt: 'go on', project: 'notes' }));
     // The person asks: any task again.
-    world.main.turn = { startedAt: 3, typed: true };
+    world.main.turn = { startedAt: now() + 1, typed: true };
     ok(await bot.messageTask({ task: '#8', message: 'hi' }));
     // After a restart a task that is gone is no longer one it has taken on.
     world.tasks.splice(world.tasks.findIndex((task) => task.id === LOCAL_ID(8)), 1);
     await bot.recover();
     world.tasks.push({ id: LOCAL_ID(8), number: 8, title: 'Mine', deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'idle', updatedAt: 1 });
-    world.main.turn = { startedAt: 4, typed: false };
+    world.main.turn = { startedAt: now() + 2, typed: false };
     assert.match(error(await bot.messageTask({ task: '#8', message: 'hi' })), /did not ask/);
   }
 
@@ -1192,18 +1568,27 @@ async function main() {
 
   // --- The bot cannot keep itself busy for ever ---
   {
-    const { bot, world } = setup();
-    for (let index = 0; index < MAIN_BOT_LIMITS.startsPerTurn; index += 1) ok(await bot.startTask({ title: `T${index}`, prompt: 'x', project: 'notes' }));
+    const { bot, world, now } = setup();
+    const first = ok(await bot.startTask({ title: 'T0', prompt: 'x', project: 'notes' })).sessionId as string;
+    for (let index = 1; index < MAIN_BOT_LIMITS.startsPerTurn; index += 1) ok(await bot.startTask({ title: `T${index}`, prompt: 'x', project: 'notes' }));
     assert.match(error(await bot.startTask({ title: 'Too many', prompt: 'x', project: 'notes' })), /At most 8 tasks per turn/);
-    // Turns that reports began may act too, but only so often before the user writes.
+    // Turns that reports began may write to the task that reported, but only so often before the user writes.
     for (let turn = 0; turn < MAIN_BOT_LIMITS.actionsWithoutUser; turn += 1) {
-      world.main.turn = { startedAt: 100 + turn, typed: false };
-      ok(await bot.startTask({ title: `Follow ${turn}`, prompt: 'x', project: 'notes' }));
+      finish(world.tasks.find((task) => task.id === first));
+      world.replies.set(first, { asked: 'x', reply: `Step ${turn} done.` });
+      await bot.onTaskTurnEnded(first, 'completed');
+      world.main.turn = { startedAt: now() + turn, typed: false };
+      finish(world.tasks.find((task) => task.id === first));
+      ok(await bot.messageTask({ task: first, message: `Step ${turn + 1}` }));
+      await bot.onMainTurnEnded('completed');
     }
-    world.main.turn = { startedAt: 500, typed: false };
-    assert.match(error(await bot.startTask({ title: 'Loop', prompt: 'x', project: 'notes' })), /wait for them/);
-    assert.match(error(await bot.messageTask({ task: 'T0', message: 'more' })), /wait for them/);
-    world.main.turn = { startedAt: 600, typed: true };
+    finish(world.tasks.find((task) => task.id === first));
+    world.replies.set(first, { asked: 'x', reply: 'Another step done.' });
+    await bot.onTaskTurnEnded(first, 'completed');
+    world.main.turn = { startedAt: now() + 500, typed: false };
+    finish(world.tasks.find((task) => task.id === first));
+    assert.match(error(await bot.messageTask({ task: first, message: 'more' })), /wait for them/);
+    world.main.turn = { startedAt: now() + 600, typed: true };
     ok(await bot.startTask({ title: 'User asked', prompt: 'x', project: 'notes' }));
   }
 
@@ -1675,7 +2060,7 @@ async function main() {
     assert.equal(isMainBotLookupToolName('read_conversation'), true);
   }
 
-  assert.deepEqual(parseMainBotTaskResult('{"sessionId":"s","title":"T","agent":"Claude"}'), { sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, bot: undefined, note: undefined });
+  assert.deepEqual(parseMainBotTaskResult('{"id":"#12","sessionId":"s","title":"T","agent":"Claude"}'), { id: '#12', sessionId: 's', title: 'T', agent: 'Claude', device: undefined, project: undefined, bot: undefined, note: undefined });
   assert.equal(parseMainBotTaskResult('{"sessionId":"s","bot":"Ada"}').bot, 'Ada');
   assert.deepEqual(parseMainBotTaskResult('not json'), {});
   console.log('main-bot: ok');

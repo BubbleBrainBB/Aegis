@@ -10,6 +10,7 @@ import { RemoteJournal } from "./journal";
 import { describeError } from "./log-error";
 import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
+import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
 import { taskSettingsSchema, type RemoteAgentOptions, type RemoteSession } from "../../shared/remote/protocol";
 import type { SessionRow } from "../types";
@@ -211,7 +212,7 @@ export function setupRemoteIPC(
   window: BrowserWindow,
   actions: Pick<
     RemoteRuntime,
-    "start" | "send" | "stop" | "permission" | "hasPermission"
+    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart"
   > & { hasBackgroundWork(id: string): boolean },
 ) {
   const file = join(app.getPath("userData"), "remote-companion.enc");
@@ -296,7 +297,11 @@ export function setupRemoteIPC(
         const outcome = parseTurnReport(sessions.getSession(id)?.turn_report)?.outcome;
         return outcome === "nothing_to_do" || (outcome === "in_progress" && actions.hasBackgroundWork(id));
       },
-      history: (id) => projectMessages(sessions.getSessionHistory(id)),
+      history: (id) => {
+        const row = sessions.getSession(id);
+        const raw = sessions.getSessionHistory(id);
+        return projectMessages(row?.session_role === MAIN_BOT_ROLE ? stripMainBotHandoffTurns(raw) : raw);
+      },
       confirm: async (name, peerId) => {
         const result = await dialog.showMessageBox(window, {
           type: "question",

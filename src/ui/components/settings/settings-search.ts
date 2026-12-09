@@ -7,7 +7,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
   ...SHORTCUT_COMMANDS.map(c => ({tab: 'shortcuts' as const, label: c.title, id: `shortcut:${c.id}`, keywords: 'keyboard shortcut keymap 快捷键'})),
   ...[
     ['connections', 'Connections', 'iphone mobile pairing devices remote 手机 移动端 配对 连接 远程'],
-    ['general', 'General', 'preferences 通用'], ['profile', 'Profile', 'account avatar name 个人资料 头像'], ['appearance', 'Appearance', 'theme 外观'],
+    ['general', 'General', 'preferences 通用'], ['bots', 'Bots', 'bot manager aegis team 机器人 团队'], ['profile', 'Profile', 'account avatar name 个人资料 头像'], ['appearance', 'Appearance', 'theme 外观'],
     ['computer-use', 'Computer Use', 'desktop control cua-driver accessibility screen recording 电脑操作 桌面控制 驱动 辅助功能 屏幕录制'],
     ['browser', 'Browser', 'cookies browsing 浏览器'], ['providers', 'Providers', 'api key models 模型 密钥'],
     ['mcp', 'MCP Servers', 'tools 工具'], ['usage', 'Usage', 'cost tokens 费用 用量'], ['bridge', 'Bridge', 'channels remote 远程'],
@@ -30,6 +30,8 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
   ...['Light Theme', 'Dark Theme'].map(label => ({ tab: 'appearance' as const, label, keywords: 'accent background foreground contrast content font style weight translucent 主题 颜色 对比度' })),
   ...['Display name', 'Handle'].map(label => ({ tab: 'profile' as const, label, keywords: 'profile name account 资料 用户名' })),
   ...[
+    ['bots', 'Agent', 'aegis bot manager engine provider switch change claude codex bubble 主机器人 引擎 代理 切换'],
+    ['bots', 'Your bots', 'bot role new bot 机器人 新建'],
     ['browser', 'Enable Browser Use', 'agent browsing 浏览器 权限 开关'],
     ['browser', 'Import from Chrome', 'cookies login chrome 导入 登录'],
     ['browser', 'Imported cookies', 'clear cookies 清除 cookie'],

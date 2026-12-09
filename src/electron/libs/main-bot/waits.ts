@@ -546,7 +546,7 @@ const LATE_MS = 2 * MINUTE;
  * from GitHub stand outside the fence; what anyone else wrote is quoted
  * inside it, as information.
  */
-export function waitOverText(waits: MainBotWait[], now: number): string {
+export function waitOverText(waits: MainBotWait[], now: number, taskNumbers?: ReadonlyMap<string, number>): string {
   const parts = [
     `${waits.length === 1 ? 'A wait you set is over' : `${waits.length} waits you set are over`}. This message comes from Aegis, not from the person.`,
   ];
@@ -592,7 +592,13 @@ export function waitOverText(waits: MainBotWait[], now: number): string {
       );
     }
     if (wait.note) lines.push(`Your note to yourself when you set it: "${wait.note}"`);
-    if (wait.taskId) lines.push(`It belongs to the task "${wait.taskTitle || wait.taskId}"${/^[0-9a-f-]{36}$/i.test(wait.taskId) ? ` (aegis://sessions/${wait.taskId})` : ''}.`);
+    if (wait.taskId) {
+      const number = taskNumbers?.get(wait.taskId);
+      const ref = number ? `#${number}` : '';
+      const sessionLink = /^[0-9a-f-]{36}$/i.test(wait.taskId) ? `aegis://sessions/${wait.taskId}` : '';
+      const meta = [sessionLink, ref].filter(Boolean).join(', ');
+      lines.push(`It belongs to the task "${wait.taskTitle || wait.taskId}"${meta ? ` (${meta})` : ''}.`);
+    }
     parts.push(lines.join('\n'));
   }
   if (retold) {

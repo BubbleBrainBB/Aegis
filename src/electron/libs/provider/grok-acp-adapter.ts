@@ -1,6 +1,8 @@
 import { CompactionTracker } from './compaction-tracker';
 import { validUsd } from '../agent-cost';
 import { getSessionReaderHttpConfig, SESSION_MCP_SERVER_NAME } from '../session-http-server';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { EventEmitter } from 'events';
 import { readFileSync, writeFileSync } from 'fs';
@@ -953,6 +955,21 @@ export class GrokAcpAdapter implements ProviderAdapter {
     if (gatewayOption) {
       rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: gatewayOption } });
       return;
+    }
+    if (
+      isMainBotSession(threadId) &&
+      [
+        getString(getRecord(toolCall?.rawInput)?.tool_name),
+        extractGrokToolName(toolCall || {}),
+        getString(toolCall?.name),
+        getString(toolCall?.title),
+      ].some((candidate) => isMainBotToolName(candidate))
+    ) {
+      const allowOnce = options.find((option) => option.kind === 'allow_once')?.optionId;
+      if (allowOnce) {
+        rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOnce } });
+        return;
+      }
     }
     const requestId = `grok-permission:${threadId}:${request.id}`;
     this.pendingPermissions.set(requestId, { threadId, rpc, request, options });

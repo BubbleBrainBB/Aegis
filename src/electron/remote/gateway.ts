@@ -44,6 +44,10 @@ export interface RemoteTaskExtras {
   settings?: RemoteTaskSettings;
   worktree?: boolean;
   attachments?: Attachment[];
+  /** A new task: what its agent reads in place of the prompt, which is what it shows. */
+  brief?: string;
+  /** A new task's title, when the other Mac named it. */
+  title?: string;
 }
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const UPLOAD_TTL = 10 * 60 * 1000;
@@ -90,6 +94,8 @@ export interface RemoteRuntime {
     extras?: RemoteTaskExtras,
   ): Promise<string | null>;
   send(id: string, prompt: string, extras?: RemoteTaskExtras): Promise<boolean>;
+  /** Why this Mac's agent cannot take a new task now, on the model it names; null when it can. Asked before anything is made. */
+  refuseStart?(provider: RemoteProvider, settings?: RemoteTaskSettings): Promise<string | null>;
   /** Agent catalog for the phone's pickers; must not include secrets. */
   options?(): Promise<RemoteAgentOptions>;
   /** Slash commands and skills for a provider in a project (and session, if any). */
@@ -1056,14 +1062,18 @@ export class RemoteGateway {
             .projects()
             .find((p) => p.id === request.projectId);
           if (!project) throw new Error("SCOPE_DENIED");
-          const id = await this.runtime.start(
-            project,
-            request.provider,
-            request.prompt,
-            { settings: request.settings, worktree: request.worktree, attachments },
-          );
-          if (!id) throw new Error("START_FAILED");
-          result.sessionId = id;
+          // An agent that cannot run here is said before a session or a worktree is made for it.
+          rejected = (await this.runtime.refuseStart?.(request.provider, request.settings)) ?? undefined;
+          if (!rejected) {
+            const id = await this.runtime.start(
+              project,
+              request.provider,
+              request.prompt,
+              { settings: request.settings, worktree: request.worktree, attachments, ...(request.brief ? { brief: request.brief } : {}), ...(request.title ? { title: request.title } : {}) },
+            );
+            if (!id) throw new Error("START_FAILED");
+            result.sessionId = id;
+          }
         } else if (request.method === "send") {
           if (
             !(await this.runtime.send(request.sessionId, request.prompt, {

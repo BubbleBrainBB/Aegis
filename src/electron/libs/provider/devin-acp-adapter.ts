@@ -1,6 +1,8 @@
 import { splitJoinedAnswer } from '../../../shared/question-answers';
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
 import { getSessionReaderHttpConfig, SESSION_MCP_SERVER_NAME } from '../session-http-server';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { createGrokAcpHttpMcpServer } from './grok-acp-mcp';
 import { createComputerUseAcpEntry, gatewayApprovalOption } from '../computer-use/provider-mcp';
 import type { ComputerUseMcpDescriptor } from '../computer-use/mcp-bridge';
@@ -1364,6 +1366,21 @@ export class DevinAcpAdapter implements ProviderAdapter {
     if (gatewayOption) {
       rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: gatewayOption } });
       return;
+    }
+    if (
+      isMainBotSession(session.threadId) &&
+      [
+        getString(getRecord(toolCall._meta)?.['cognition.ai/permissionRule']),
+        known?.name,
+        getString(toolCall.name),
+        getString(toolCall.title),
+      ].some((candidate) => isMainBotToolName(candidate))
+    ) {
+      const allowOnce = options.find((option) => option.kind === 'allow_once')?.optionId;
+      if (allowOnce) {
+        rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOnce } });
+        return;
+      }
     }
     // Devin's request names only the tool call id; the title and arguments
     // come from the tool_call that preceded it.

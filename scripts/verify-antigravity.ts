@@ -23,7 +23,59 @@ import { fileURLToPath } from 'node:url';
  *       typed, asking you on the terminal for every approval, then closes
  *       the session. For a person at the keyboard; never run by CI.
  *       Optional: --model <id> --level <id> --mode <id> --cwd <dir>
+ *   npx tsx scripts/verify-antigravity.ts --live --tools
+ *       Also runs one real turn that asks agy which tools of Aegis's entry it
+ *       was given and checks that each one is named. Calls no tool; never run
+ *       by CI.
  */
+
+/**
+ * What Aegis's entry offers Antigravity, by name. A tool added to the canvas
+ * or to the pages is added here too, and has to fit the budget in checkRules.
+ */
+const EXPECTED_CANVAS_TOOLS = [
+  'design_create', 'design_read', 'design_update', 'design_preview', 'design_comments', 'design_reply',
+  'design_guide', 'design_resources', 'design_starter', 'design_system_check', 'design_verify',
+  'design_icons', 'design_add_image', 'design_logos', 'design_backgrounds', 'design_photos',
+  'design_generate_image', 'design_extract_style',
+] as const;
+const EXPECTED_PAGE_TOOLS = ['page_list', 'page_read', 'page_create', 'page_update', 'page_comments', 'page_reply'] as const;
+const EXPECTED_TOOLS: readonly string[] = [...EXPECTED_CANVAS_TOOLS, ...EXPECTED_PAGE_TOOLS];
+
+/**
+ * agy's own limit, its `customization-token-budget` setting: 20,000 tokens for
+ * skills, workflows, subagents and MCP tools together (rules have a budget of
+ * their own). What is over is left out of the prompt. Until 1.5.25 every
+ * declaration of a client's MCP server was loaded into the prompt and counted;
+ * since 1.5.26 `agy acp` loads them on demand through `call_mcp_tool` unless
+ * the client asks otherwise, and only a short list of them counts.
+ *
+ * Measured on agy 1.5.27 with gemini-4-neon on 2026-12-08, the same prompt
+ * with and without the entry, one after the other: the 22 declarations the
+ * entry had then, as they were sent (13,967 bytes), cost 5,439 prompt tokens
+ * loaded outright, 2.57 bytes a token, and 471 tokens listed for loading on
+ * demand. All 22 were offered to the model both ways. design_generate_image
+ * and design_extract_style came after that and have not been seen by a real
+ * agy: `--live --tools` asks it.
+ *
+ * The budget below is held for the first case, at 2.5 bytes a token: the
+ * entry takes at most 30% of agy's budget (6,000 tokens, 15,000 bytes) and
+ * the person's own skills and servers keep the rest.
+ */
+const AGY_CUSTOMIZATION_TOKEN_BUDGET = 20_000;
+const AEGIS_SHARE_OF_BUDGET = 0.3;
+const DECLARATION_BYTES_PER_TOKEN = 2.5;
+const declarationTokens = (bytes: number) => Math.ceil(bytes / DECLARATION_BYTES_PER_TOKEN);
+/** No single declaration is large enough to be the first one left out (960 tokens). */
+const MAX_DECLARATION_BYTES = 2400;
+/**
+ * How the entry's allowance is split between its two families. agy counts the
+ * entry as one; these only keep one family from taking the other's room.
+ * Together 15,200 as before: 700 bytes the page tools stopped needing went to
+ * the canvas tools with their 17th and 18th tool.
+ */
+const MAX_CANVAS_DECLARATION_BYTES = 11_700;
+const MAX_PAGE_DECLARATION_BYTES = 3500;
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8');
@@ -90,6 +142,7 @@ async function checkRules(): Promise<void> {
     const { disposeSessionHttpServer } = await import('../src/electron/libs/session-http-server');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
     assert.equal(ACP_DESIGN_MCP_SERVER_NAME, 'aegis-design');
     assert.deepEqual([...ACP_DESIGN_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES].sort(), 'only native design canvas tools run without a card for being canvas tools');
     assert.deepEqual([...ACP_AEGIS_MCP_TOOLS].sort(), [...DESIGN_CANVAS_TOOL_NAMES, ...PAGE_TOOL_NAMES].sort(), 'the entry offers the canvas tools and the page tools');
@@ -97,8 +150,17 @@ async function checkRules(): Promise<void> {
       connect(transport: unknown): Promise<void>;
       _registeredTools: Record<string, { annotations?: { readOnlyHint?: boolean } }>;
     };
+    // Each of the 24 tools by its name: registered, listed over MCP, and listed
+    // by the entry as agy starts it. Not a count: a tool that goes missing or
+    // one that appears is named.
+    assert.equal(EXPECTED_TOOLS.length, 24, '18 design canvas tools and 6 page tools');
+    assert.deepEqual([...DESIGN_CANVAS_TOOL_NAMES], [...EXPECTED_CANVAS_TOOLS], 'the canvas tools are the 18 this check knows by name');
+    assert.deepEqual([...PAGE_TOOL_NAMES], [...EXPECTED_PAGE_TOOLS], 'the page tools are the 6 this check knows by name');
     const registered = Object.keys(server._registeredTools).sort();
-    assert.deepEqual(registered, [...DESIGN_CANVAS_TOOL_NAMES, ...PAGE_TOOL_NAMES].sort(), 'the narrowed MCP server registers the design canvas tools, the page tools and nothing else');
+    for (const toolName of EXPECTED_TOOLS) {
+      assert.ok(server._registeredTools[toolName], `${toolName} is registered on the narrowed MCP server`);
+    }
+    assert.deepEqual(registered, [...EXPECTED_TOOLS].sort(), 'the narrowed MCP server registers the design canvas tools, the page tools and nothing else');
     for (const toolName of DESIGN_CANVAS_TOOL_NAMES) {
       assert.equal(server._registeredTools[toolName]?.annotations?.readOnlyHint, true, `${toolName} touches only Aegis's in-app canvas store`);
     }
@@ -108,7 +170,13 @@ async function checkRules(): Promise<void> {
     }
     assert.deepEqual(PAGE_TOOL_NAMES.filter((toolName) => !isPageReadTool(toolName)), ['page_create', 'page_update', 'page_reply']);
     assert.match(adapter, /const readsPages = isPageReadTool\(toolName\) \|\| isPageReadTool\(toolCall\.name\) \|\| isPageReadTool\(toolCall\.title\);/, 'only page tools that read skip the permission card');
-    assert.match(adapter, /if \(\(canvasTool && ACP_DESIGN_MCP_TOOLS\.has\(canvasTool\)\) \|\| readsPages\) \{/, 'the canvas tools and page reads, nothing else, are answered without a card');
+    // Aegis's own tools (start_task…) are answered too, and only in Aegis's conversation.
+    assert.match(adapter, /const isMainBotTool = isMainBotSession\(session\.threadId\) && \(isMainBotToolName\(toolName\) \|\| isMainBotToolName\(toolCall\.name\) \|\| isMainBotToolName\(toolCall\.title\)\);/, "Aegis's tools skip the card only in its own conversation");
+    assert.match(adapter, /if \(\(canvasTool && ACP_DESIGN_MCP_TOOLS\.has\(canvasTool\)\) \|\| readsPages \|\| isMainBotTool\) \{/, "the canvas tools, page reads and Aegis's own tools, nothing else, are answered without a card");
+    // agy 1.5.26+ wraps a call to the entry in its own call_mcp_tool: both the
+    // card and the transcript read it as the tool it names.
+    assert.match(adapter, /const toolCall = unwrapAegisMcpCall\(getRecord\(params\?\.toolCall\) \|\| \{\}\);/, 'a permission request is read as the tool it names');
+    assert.match(adapter, /const update = unwrapAegisMcpCall\(received\);/, 'so is every tool call update');
     for (const forbidden of ['start_workflow', 'start_session', 'propose_follow_up', 'withdraw_follow_up', 'read_session', 'report_status', 'show_widget', 'design_project_create', 'design_skill', 'design_starter_copy']) {
       assert.equal(registered.includes(forbidden), false, `${forbidden} is never offered to Antigravity`);
     }
@@ -116,26 +184,99 @@ async function checkRules(): Promise<void> {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
     const { tools: listedTools } = await mcpClient.listTools();
-    let totalToolJsonBytes = 0;
-    let pageToolJsonBytes = 0;
-    for (const tool of listedTools) {
-      const serialized = JSON.stringify(tool);
-      totalToolJsonBytes += serialized.length;
-      if ((PAGE_TOOL_NAMES as readonly string[]).includes(tool.name)) pageToolJsonBytes += serialized.length;
-      assert.ok(serialized.length <= 2400, `${tool.name} stays compact (${serialized.length}B) so agy never evicts it first under its 20k customization cap`);
-    }
-    assert.equal(listedTools.length, 19, '13 design canvas tools and 6 page tools');
-    assert.ok(totalToolJsonBytes - pageToolJsonBytes <= 11000, `all 13 aegis-design tools stay compact (${totalToolJsonBytes - pageToolJsonBytes}B total)`);
-    assert.ok(pageToolJsonBytes <= 4200, `the 6 page tools stay compact (${pageToolJsonBytes}B total)`);
-    assert.ok(totalToolJsonBytes <= 15000, `everything the entry offers stays well under agy's 20k cap (${totalToolJsonBytes}B total)`);
-    assert.ok(
-      (listedTools.find((t) => t.name === 'design_create')?.description?.length ?? 9999) <= 900,
-      'design_create description stays compact while retaining canvas-first and question-first guidance',
-    );
     await mcpClient.close();
+    for (const toolName of EXPECTED_TOOLS) {
+      assert.ok(listedTools.some((tool) => tool.name === toolName), `${toolName} is listed over MCP`);
+    }
+    assert.deepEqual(listedTools.map((tool) => tool.name).sort(), [...EXPECTED_TOOLS].sort(), 'and nothing else is listed');
+
+    // The entry itself, started the way agy starts it (the stdio bridge, with
+    // its environment): what it lists is what agy loads.
     const entry = await createAcpDesignStdioMcpServer('verify-antigravity');
     assert.equal(entry.name, 'aegis-design');
     assert.match(entry.env.find((v) => v.name === 'AEGIS_DESIGN_MCP_URL')?.value ?? '', /[?&]compact=1\b/, 'ACP design MCP URL enables compact tool schemas');
+    const entryClient = new Client({ name: 'verify-antigravity-entry', version: '1.0.0' });
+    await entryClient.connect(new StdioClientTransport({
+      command: entry.command,
+      args: entry.args,
+      env: Object.fromEntries(entry.env.map((envVar) => [envVar.name, envVar.value])),
+    }));
+    const { tools: offeredTools } = await entryClient.listTools();
+    await entryClient.close();
+    for (const toolName of EXPECTED_TOOLS) {
+      assert.ok(offeredTools.some((tool) => tool.name === toolName), `${toolName} is offered by the entry agy starts`);
+    }
+    assert.deepEqual(offeredTools.map((tool) => tool.name), listedTools.map((tool) => tool.name), 'the entry offers those 24 tools and nothing else');
+    assert.equal(JSON.stringify(offeredTools), JSON.stringify(listedTools), 'with the same declarations');
+
+    // The budget, on what the entry sends (see AGY_CUSTOMIZATION_TOKEN_BUDGET).
+    const declarationBytes = (toolNames: readonly string[]) =>
+      offeredTools.filter((tool) => toolNames.includes(tool.name)).reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
+    for (const tool of offeredTools) {
+      const bytes = JSON.stringify(tool).length;
+      assert.ok(bytes <= MAX_DECLARATION_BYTES, `${tool.name} stays compact (${bytes}B, about ${declarationTokens(bytes)} tokens) so it is not the first that agy leaves out`);
+      // What the SDK writes without saying anything is left out of a compact declaration.
+      assert.equal('execution' in tool, false, `${tool.name} carries no execution note`);
+      assert.equal('$schema' in tool.inputSchema, false, `${tool.name} carries no schema dialect marker`);
+    }
+    const { compactToolDeclaration } = await import('../src/electron/libs/session-mcp');
+    assert.deepEqual(
+      compactToolDeclaration({
+        name: 't',
+        inputSchema: {
+          $schema: 'http://json-schema.org/draft-07/schema#',
+          type: 'object',
+          properties: {
+            any: { type: 'array', items: { type: 'object', properties: {}, additionalProperties: {} } },
+            strict: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false },
+            map: { type: 'object', additionalProperties: { type: 'string' } },
+          },
+        },
+        execution: { taskSupport: 'forbidden' },
+      }),
+      {
+        name: 't',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            any: { type: 'array', items: { type: 'object' } },
+            strict: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false },
+            map: { type: 'object', additionalProperties: { type: 'string' } },
+          },
+        },
+      },
+      'a compact declaration leaves out what says nothing and keeps everything that constrains',
+    );
+    const kept = { name: 't', inputSchema: { type: 'object', properties: {} }, execution: { taskSupport: 'optional' } };
+    assert.deepEqual(compactToolDeclaration(kept), kept, "a tool's own empty properties and an execution note that says something stay");
+    const canvasBytes = declarationBytes(EXPECTED_CANVAS_TOOLS);
+    const pageBytes = declarationBytes(EXPECTED_PAGE_TOOLS);
+    assert.ok(canvasBytes <= MAX_CANVAS_DECLARATION_BYTES, `the 18 design canvas tools stay compact (${canvasBytes}B total)`);
+    assert.ok(pageBytes <= MAX_PAGE_DECLARATION_BYTES, `the 6 page tools stay compact (${pageBytes}B total)`);
+    const entryTokens = declarationTokens(canvasBytes + pageBytes);
+    const entryTokenBudget = AGY_CUSTOMIZATION_TOKEN_BUDGET * AEGIS_SHARE_OF_BUDGET;
+    assert.ok(
+      entryTokens <= entryTokenBudget,
+      `everything the entry offers (${canvasBytes + pageBytes}B, about ${entryTokens} tokens) stays within ${entryTokenBudget} of agy's ${AGY_CUSTOMIZATION_TOKEN_BUDGET} customization tokens`,
+    );
+    assert.ok(
+      (offeredTools.find((t) => t.name === 'design_create')?.description?.length ?? 9999) <= 900,
+      'design_create description stays compact while retaining canvas-first and question-first guidance',
+    );
+    // Compact leaves out no part of design_update: every operation and field is still declared.
+    const update = offeredTools.find((tool) => tool.name === 'design_update')!;
+    const operationSchema = (update.inputSchema.properties as any).operations.items;
+    assert.deepEqual(
+      operationSchema.properties.type.enum,
+      ['add', 'content', 'patch', 'logic', 'logic_patch', 'props', 'placement', 'duplicate', 'remove', 'title', 'system', 'canvas', 'sync_tokens'],
+    );
+    for (const field of ['boardId', 'sourceBoardId', 'targetBoardIds', 'tokens', 'pageId', 'pages', 'marks', 'expectedRevision', 'name', 'title', 'system', 'html', 'js', 'props', 'find', 'replace', 'x', 'y', 'width', 'height', 'fitToContent']) {
+      assert.ok(operationSchema.properties[field], `design_update still declares ${field}`);
+    }
+    assert.deepEqual(operationSchema.properties.fitToContent.enum, ['height', 'width', 'both']);
+    for (const operationName of operationSchema.properties.type.enum) {
+      assert.ok(new RegExp(`\\b${operationName}[/{]`).test(update.description ?? ''), `design_update still describes ${operationName}`);
+    }
     for (const envVar of entry.env) {
       if (envVar.name === 'AEGIS_DESIGN_MCP_TOKEN' || envVar.name === 'AEGIS_DESIGN_MCP_CALLER') {
         assert.equal(entry.args.join(' ').includes(envVar.value), false, `${envVar.name} never appears in process argv`);
@@ -220,11 +361,30 @@ async function checkLive(): Promise<void> {
 
   const prompt = option('--prompt');
   if (prompt) await runTurn(prompt);
+  if (flag('--tools')) await checkLiveTools();
   cli.invalidateAntigravityCaches();
 }
 
-/** One real turn with the message a person typed on the command line. */
-async function runTurn(prompt: string): Promise<void> {
+/**
+ * Asks the agy on this machine which tools of Aegis's entry it was given.
+ * Whether it loaded them into the prompt or lists them for `call_mcp_tool`,
+ * its model has to be able to name each one.
+ */
+async function checkLiveTools(): Promise<void> {
+  const answer = await runTurn(
+    'Connectivity check of the MCP server named aegis-design. Do not call any tool, read any file or run any command. '
+    + 'Reply with the exact name of every tool that server offers you, one per line, sorted alphabetically, then a last line COUNT=<number of tools>.'
+  );
+  const named = new Set(answer.match(/\b(?:design|page)_[a-z_]+\b/g) ?? []);
+  for (const toolName of EXPECTED_TOOLS) {
+    assert.ok(named.has(toolName), `agy offers its model ${toolName}`);
+  }
+  assert.deepEqual([...named].filter((toolName) => !EXPECTED_TOOLS.includes(toolName)), [], 'and no design or page tool Aegis does not offer');
+  console.log(`verify-antigravity: agy offers its model all ${EXPECTED_TOOLS.length} tools of the aegis-design entry`);
+}
+
+/** One real turn with the message a person typed on the command line (or the tool check's). What agy answered. */
+async function runTurn(prompt: string): Promise<string> {
   const { AntigravityAcpAdapter } = await import('../src/electron/libs/provider/antigravity-acp-adapter');
   const adapter = new AntigravityAcpAdapter();
   const cwd = path.resolve(option('--cwd') || process.cwd());
@@ -287,12 +447,13 @@ async function runTurn(prompt: string): Promise<void> {
     }
   }
   console.log('verify-antigravity: live turn ok');
+  return text;
 }
 
 async function main(): Promise<void> {
   await checkRules();
   if (flag('--live')) await checkLive();
-  else if (option('--prompt')) throw new Error('--prompt needs --live: it talks to the real agy.');
+  else if (option('--prompt') || flag('--tools')) throw new Error('--prompt and --tools need --live: they talk to the real agy.');
 }
 
 main()

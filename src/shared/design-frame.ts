@@ -26,6 +26,8 @@ export interface DesignFrameOptions {
   system?: { css: string; components: Record<string, DesignComponentSource>; assets: Record<string, string> } | null;
   /** A deck's slide to show (0-based); the canvas switches it later by message. */
   slide?: number;
+  /** Whether to inject/preserve data-aegis-node-id attributes on board elements. Default true. */
+  preserveLayers?: boolean;
 }
 
 // Only nonce-bound scripts run, in an opaque-origin, network-less iframe with
@@ -120,11 +122,15 @@ export function designFrameHtml(
   // bare, so it starts with exactly [<!DOCTYPE html>]<html><head>. The frame's
   // policy goes right there, before everything the board wrote; anything else
   // means the policy could land in the wrong place, so nothing is rendered.
-  const doc = resolveFrameAssets(sanitizeDesignHtml(html), options.system?.assets);
+  const doc = resolveFrameAssets(
+    sanitizeDesignHtml(html, { normalizeLayers: options.preserveLayers !== false }),
+    options.system?.assets,
+  );
   const start = /^(?:<!DOCTYPE html>)?<html><head>/.exec(doc);
   if (!start) throw new Error("Board HTML did not sanitize to a plain document head.");
-  return doc.slice(0, start[0].length) + framePrelude() + doc.slice(start[0].length);
+  const doctype = start[0].startsWith("<!DOCTYPE html>") ? "" : "<!DOCTYPE html>";
+  return doctype + doc.slice(0, start[0].length) + framePrelude() + doc.slice(start[0].length);
   function framePrelude() {
-    return `<meta data-aegis-frame http-equiv="Content-Security-Policy" content="${policy}"><meta data-aegis-frame name="referrer" content="no-referrer">${system}<style data-aegis-frame>html{color-scheme:light}body{margin:0}*{box-sizing:border-box}[data-aegis-hidden="true"]{display:none!important}[data-aegis-masked]{-webkit-text-fill-color:transparent!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important;text-decoration-color:transparent!important}</style>${deck}${inspector}${board}`;
+    return `<meta data-aegis-frame http-equiv="Content-Security-Policy" content="${policy}"><meta data-aegis-frame charset="utf-8"><meta data-aegis-frame name="referrer" content="no-referrer">${system}<style data-aegis-frame>html{color-scheme:light}body{margin:0}*{box-sizing:border-box}[data-aegis-hidden="true"]{display:none!important}[data-aegis-masked]{-webkit-text-fill-color:transparent!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important;text-decoration-color:transparent!important}</style>${deck}${inspector}${board}`;
   }
 }

@@ -74,6 +74,7 @@ import { WorkflowBoard } from './workflow/WorkflowBoard';
 import { isStartSessionToolName } from '../../shared/follow-up';
 import { SubSessionCard } from './follow-up/SubSessionCard';
 import { isMainBotTaskActionToolName } from '../../shared/main-bot';
+import { supersededMainBotFailedIds } from '../utils/follow-up-entries';
 import { MainBotTaskLine } from './main-bot/MainBotTaskLine';
 import { isShowWidgetToolName, widgetFromToolInput } from '../../shared/widget';
 import { InlineWidget } from './widget/InlineWidget';
@@ -141,6 +142,8 @@ export function AssistantWorkstream({
     return lastMedia >= 0 ? lastMedia : lastCompact >= 0 ? lastCompact : groups.length - 1;
   }, [generatedMedia, groups]);
 
+  const supersededMainBotIds = useMemo(() => supersededMainBotIdsInEntries(model.entries), [model.entries]);
+
   if (model.entries.length === 0 && !model.todoProgress && drafts.length === 0) {
     return null;
   }
@@ -170,6 +173,7 @@ export function AssistantWorkstream({
           <CompactGroup
             key={groupKey}
             entries={group.entries}
+            supersededIds={supersededMainBotIds}
             isLatestRunning={idx === groups.length - 1 && model.state === 'running' && !model.retrying}
             statusOutside={statusOutside}
           />
@@ -307,20 +311,30 @@ function TextSegment({
 
 function CompactGroup({
   entries,
+  supersededIds,
   isLatestRunning,
   statusOutside,
 }: {
   entries: WorkstreamEntry[];
+  supersededIds: ReadonlySet<string>;
   isLatestRunning: boolean;
   statusOutside: boolean;
 }) {
   const { changeRecordsByToolUseId, onOpenDiff } = useTurnDiffContext();
+  const visibleEntries = useMemo(
+    () =>
+      supersededIds.size > 0
+        ? entries.filter((entry) => !(entry.type === 'task' && supersededIds.has(entry.block.id)))
+        : entries,
+    [entries, supersededIds]
+  );
   const stages = useMemo(
-    () => summarizeWorkstreamEntries(entries, { changeRecordsByToolUseId }),
-    [changeRecordsByToolUseId, entries]
+    () => summarizeWorkstreamEntries(visibleEntries, { changeRecordsByToolUseId }),
+    [changeRecordsByToolUseId, visibleEntries]
   );
   const activeStage = [...stages].reverse().find((stage) => stage.status === 'pending' || stage.status === 'waiting' || stage.entries.some(entry => 'status' in entry && entry.status === 'pending'));
   const [expanded, setExpanded] = useWorkstreamDisclosure(`group:${entries[0]?.id}`, stages.some((stage) => stage.defaultExpanded));
+  if (visibleEntries.length === 0) return null;
   const showGroup = stages.length > 1;
   const thinking = isLatestRunning && !activeStage;
   const headerStage = activeStage || stages[0];
@@ -345,7 +359,7 @@ function CompactGroup({
         title={<WorkstreamActivityLabel active={headerActive} activityKey={thinking ? 'thinking' : activeStage?.id}>
           {thinking ? 'Thinking' : activeStage?.title || formatWorkstreamStageSummary(stages)}
         </WorkstreamActivityLabel>}
-        meta={<FailureCount entries={entries} />}
+        meta={<FailureCount entries={visibleEntries} />}
         trail={<TraceChevron expanded={expanded} />}
       />}
       <WorkstreamCollapse open={!showGroup || expanded}>
@@ -816,11 +830,29 @@ export const PinnedNoteIdsProvider = PinnedNoteIds.Provider;
 const TaskCardsAfterAnswer = createContext(false);
 export const TaskCardsAfterAnswerProvider = TaskCardsAfterAnswer.Provider;
 
+function supersededMainBotIdsInEntries(entries: readonly WorkstreamEntry[]): Set<string> {
+  const calls = entries
+    .filter((entry): entry is TaskEntry => entry.type === 'task' && isMainBotTaskActionToolName(entry.toolName))
+    .map((entry) => ({
+      toolUseId: entry.block.id,
+      toolName: entry.toolName,
+      stepKey: entry.sourceMessageUuid,
+      input: entry.block.input,
+      resultText: entry.result ? getToolResultOutputContent(entry.result) : null,
+      failed: entry.status === 'error' || entry.result?.is_error === true,
+    }));
+  return supersededMainBotFailedIds(calls);
+}
+
 export function TurnWorkflowBoards({ entries }: { entries: WorkstreamEntry[] }) {
   const cardsAfterAnswer = useContext(TaskCardsAfterAnswer);
+  const superseded = useMemo(() => supersededMainBotIdsInEntries(entries), [entries]);
   const pinned = useMemo(
-    () => pinnedTurnEntries(entries).filter((entry) => !(cardsAfterAnswer && isTaskCardEntry(entry))),
-    [entries, cardsAfterAnswer],
+    () =>
+      pinnedTurnEntries(entries).filter(
+        (entry) => !(cardsAfterAnswer && isTaskCardEntry(entry)) && !(entry.type === 'task' && superseded.has(entry.block.id))
+      ),
+    [entries, cardsAfterAnswer, superseded],
   );
   if (pinned.length === 0) return null;
   return (
@@ -911,9 +943,11 @@ function SubagentStage({ stage }: { stage: WorkstreamStage }) {
       <>
         {outside
           ? null
-          : workflows.filter((entry) => !(cardsAfterAnswer && isTaskCardEntry(entry))).map((entry) => (
-              <WorkflowEntryBoard key={entry.id} entry={entry} />
-            ))}
+          : workflows
+              .filter((entry) => !(cardsAfterAnswer && isTaskCardEntry(entry)))
+              .map((entry) => (
+                <WorkflowEntryBoard key={entry.id} entry={entry} />
+              ))}
         {rest.length > 0 ? <SubagentStage stage={{ ...stage, entries: rest }} /> : null}
       </>
     );

@@ -21,6 +21,7 @@ import { REPORT_STATUS_TOOL } from '../../shared/turn-report';
 import { PAGE_TOOL_SPECS, pageMcpContent, pageToolAnnotations, runPageTool } from './pages/tools';
 import { pageToolNameOf } from '../../shared/pages';
 import { reportClaudeStatus, reportStatus, reportStatusDescription, reportStatusSchema, type ReportStatusArgs } from './turn-report-tool';
+import { isMainBotSession, MAIN_BOT_TOOL_SPECS, mainBotMcpContent, mainBotToolAnnotations, runMainBotTool } from './main-bot/tools';
 
 export const SESSION_MCP_SERVER_NAME = 'aegis-sessions';
 const schema = {
@@ -56,9 +57,76 @@ async function designCaller(
 }
 
 /**
+ * A compact declaration also leaves out what the SDK writes into every tool
+ * without saying anything: the JSON Schema dialect marker (these schemas use
+ * only keywords every dialect reads alike), the "no tasks" execution note
+ * (MCP's default when absent), and inside the schema an empty `properties`
+ * and `additionalProperties: {}`, which is what `type: object` means by
+ * itself. About 92 bytes a tool, for an agent that counts every declaration
+ * against a budget (agy: 20,000 tokens for skills, workflows, subagents and
+ * MCP tools together). Descriptions and what a schema accepts are untouched.
+ */
+export function compactToolDeclaration<T extends Record<string, unknown>>(tool: T): T {
+  const { execution, ...rest } = tool;
+  const forbidsTasks = isRecord(execution) && Object.keys(execution).length === 1 && execution.taskSupport === 'forbidden';
+  const declaration: Record<string, unknown> = forbidsTasks || execution === undefined ? rest : { ...rest, execution };
+  if (isRecord(declaration.inputSchema)) {
+    const { $schema: _dialect, ...inputSchema } = declaration.inputSchema;
+    declaration.inputSchema = withoutNoOpKeywords(inputSchema, true);
+  }
+  return declaration as T;
+}
+
+/** One schema without the keywords that constrain nothing. The tool's own `properties` stays, empty or not. */
+function withoutNoOpKeywords(schema: Record<string, unknown>, root = false): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  const inner = (value: unknown) => (isRecord(value) ? withoutNoOpKeywords(value) : value);
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (keyword === 'properties' && isRecord(value)) {
+      if (!root && Object.keys(value).length === 0) continue;
+      result.properties = Object.fromEntries(Object.entries(value).map(([name, property]) => [name, inner(property)]));
+    } else if (keyword === 'additionalProperties' && isRecord(value)) {
+      if (Object.keys(value).length > 0) result.additionalProperties = withoutNoOpKeywords(value);
+    } else if (keyword === 'items') {
+      result.items = Array.isArray(value) ? value.map(inner) : inner(value);
+    } else if ((keyword === 'anyOf' || keyword === 'oneOf' || keyword === 'allOf') && Array.isArray(value)) {
+      result[keyword] = value.map(inner);
+    } else {
+      result[keyword] = value;
+    }
+  }
+  return result;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+type McpMessage = { result?: { tools?: unknown } & Record<string, unknown> } & Record<string, unknown>;
+type McpTransport = { send(message: McpMessage, options?: unknown): Promise<void> };
+
+/** Every tool list a compact server sends, on whichever transport it is connected to. */
+function sendCompactToolLists(server: { connect(transport: McpTransport): Promise<void> }): void {
+  const connect = server.connect.bind(server);
+  server.connect = (transport) => {
+    const send = transport.send.bind(transport);
+    transport.send = (message, sendOptions) => {
+      const tools = message.result?.tools;
+      return send(
+        Array.isArray(tools) ? { ...message, result: { ...message.result, tools: tools.map((tool) => (isRecord(tool) ? compactToolDeclaration(tool) : tool)) } } : message,
+        sendOptions,
+      );
+    };
+    return connect(transport);
+  };
+}
+
+/**
  * `only` limits the server to some tools: Kimi's process-global entry asks
  * for the widget and design tools alone. `callerSessionId` (a signed header)
  * or `resolveFromMeta` say which session calls; design tools need one.
+ * `compact` serves the short descriptions and schemas, for an agent with a
+ * tight budget for what it is told about tools.
  */
 export function buildSessionMcpServer(options: {
   only?: ReadonlySet<string>;
@@ -149,7 +217,7 @@ export function buildSessionMcpServer(options: {
     server.registerTool(spec.name, {
       description: options.compact ? (spec.compactDescription ?? spec.description) : spec.description,
       inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
-      annotations: designToolAnnotations(spec.readOnly, canvasTools.has(spec.name)),
+      annotations: designToolAnnotations(spec.readOnly, canvasTools.has(spec.name), spec.openWorld),
     }, async (args: Record<string, unknown>, context?: { signal?: AbortSignal; _meta?: Record<string, unknown>; requestId?: string | number }) => {
       const sessionId = await designCaller(spec.name, args, context, options);
       if (!sessionId) {
@@ -164,6 +232,18 @@ export function buildSessionMcpServer(options: {
       }));
     });
   }
+  // Main bot tools: offered strictly to Aegis's own conversation (verified via signed callerSessionId).
+  if (options.callerSessionId && isMainBotSession(options.callerSessionId)) {
+    for (const spec of MAIN_BOT_TOOL_SPECS) {
+      if (!offers(spec.name)) continue;
+      server.registerTool(spec.name, {
+        description: options.compact ? spec.compactDescription : spec.description,
+        inputSchema: options.compact ? (spec.compactShape ?? spec.shape) : spec.shape,
+        annotations: mainBotToolAnnotations,
+      }, async (args: Record<string, unknown>) => mainBotMcpContent(await runMainBotTool(spec.name, args)));
+    }
+  }
+  if (options.compact) sendCompactToolLists(server);
   return server;
 }
 
@@ -229,7 +309,13 @@ export async function createSessionSdkMcpServer(
           // The SDK types handlers per literal schema; these share one shape type.
           (async (args: Record<string, unknown>, extra: { signal?: AbortSignal } | undefined) =>
             designMcpContent(await runDesignTool(spec.name, options.callerSessionId!, args, { signal: extra?.signal }))) as never,
-          { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name)), alwaysLoad: true }))
+          { annotations: designToolAnnotations(spec.readOnly, (DESIGN_CANVAS_TOOL_NAMES as readonly string[]).includes(spec.name), spec.openWorld), alwaysLoad: true }))
+        : []),
+      // Main bot tools: strictly for Aegis's own conversation, always loaded without tool search.
+      ...(options.callerSessionId && isMainBotSession(options.callerSessionId)
+        ? MAIN_BOT_TOOL_SPECS.map((spec) => sdk.tool(spec.name, spec.description, spec.shape,
+          (async (args: Record<string, unknown>) => mainBotMcpContent(await runMainBotTool(spec.name, args))) as never,
+          { annotations: mainBotToolAnnotations, alwaysLoad: true }))
         : []),
     ],
   });

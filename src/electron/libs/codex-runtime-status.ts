@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { CodexRuntimeStatus } from '../../shared/types';
@@ -51,4 +51,40 @@ export async function getCodexRuntimeStatus(): Promise<CodexRuntimeStatus> {
     hasModelConfig,
     checkedAt: Date.now(),
   };
+}
+
+/**
+ * Codex says it is not signed in: `codex login status` answers "Not logged
+ * in", which reads the credentials wherever Codex keeps them (auth.json or
+ * the keychain). The directory's check only asks whether the CLI runs and is
+ * configured, so a signed-out Codex reads as ready there. A model provider
+ * of its own, or a profile, in the config Codex uses brings its own key, and
+ * an OPENAI_API_KEY signs it in: those, and every answer that cannot be
+ * read, count as signed in.
+ */
+export async function codexSignedOut(): Promise<boolean> {
+  if (process.env.OPENAI_API_KEY?.trim() || codexBringsOwnKey()) return false;
+  const answer = await new Promise<{ code: number | null; output: string }>((resolve) => {
+    execFile('codex', ['login', 'status'], { timeout: 8000 }, (error, stdout, stderr) => {
+      const code = !error ? 0 : typeof error.code === 'number' ? error.code : null;
+      resolve({ code, output: `${stdout}\n${stderr}` });
+    });
+  });
+  return answer.code === 1 && /\bnot logged in\b/i.test(answer.output);
+}
+
+/** The config Codex starts with names a model provider of its own, or a profile (which may): its key is not Codex's sign-in. */
+function codexBringsOwnKey(): boolean {
+  const home = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
+  let config: string;
+  try {
+    config = readFileSync(join(home, 'config.toml'), 'utf8');
+  } catch {
+    return false;
+  }
+  // Only the top level is in force; a table further down (a profile not chosen, a provider's own settings) is not.
+  const top = config.split(/^\s*\[/m)[0];
+  if (/^\s*profile\s*=/m.test(top)) return true;
+  const provider = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(top)?.[1];
+  return Boolean(provider && provider.toLowerCase() !== 'openai');
 }

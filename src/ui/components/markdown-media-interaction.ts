@@ -1,4 +1,4 @@
-import { EditorSelection, Transaction, type EditorState } from '@codemirror/state';
+import { EditorSelection, Transaction, type ChangeDesc, type EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
 // Array.prototype.findLast needs lib es2023, which this project does not target.
@@ -7,13 +7,34 @@ function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
   return undefined;
 }
 
-// Media stays mounted when its source is revealed. Focus moving to a player or
-// toolbar must not hide that source, and a drag selection must not expand it.
-export function mediaSourceIsActive(state: EditorState, from: number, to: number) {
-  return state.selection.ranges.some(range => range.empty && range.from >= from && range.from <= to);
+export type MediaSourceRange = { from: number; to: number };
+
+export function mapMediaSourceRanges(ranges: MediaSourceRange[], changes: ChangeDesc): MediaSourceRange[] {
+  return ranges.map((range) => ({
+    from: changes.mapPos(range.from, -1),
+    to: changes.mapPos(range.to, 1),
+  }));
 }
 
-export type MediaSourceRange = { from: number; to: number };
+export function wasMediaSourceRevealed(ranges: MediaSourceRange[], from: number, to: number): boolean {
+  return ranges.some((range) => range.from < to && range.to > from);
+}
+
+// Media stays mounted when its source is revealed. Focus moving to a player or
+// toolbar must not hide that source, and a drag selection must not expand a
+// collapsed preview — while selecting inside or across an already-revealed
+// source keeps it visible so the user can copy, cut, or replace the link.
+export function mediaSourceIsActive(
+  state: EditorState,
+  from: number,
+  to: number,
+  previouslyRevealed = false,
+) {
+  return state.selection.ranges.some((range) => {
+    if (range.empty) return range.from >= from && range.from <= to;
+    return previouslyRevealed && range.from <= to && range.to >= from;
+  });
+}
 
 export function moveThroughMedia(view: EditorView, forward: boolean, media: MediaSourceRange[]) {
   const { state } = view;

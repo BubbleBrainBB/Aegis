@@ -12,6 +12,8 @@ import { isPageReadTool, isPageWriteTool, pageWriteScope } from '../../shared/pa
 import { getPageStore } from './pages';
 import { pageWriteTarget } from './pages/tools';
 import { isGrantedCommentWrite } from './pages/focus';
+import { isMainBotToolName, MAIN_BOT_INSTRUCTIONS } from '../../shared/main-bot';
+import { isMainBotSession } from './main-bot/tools';
 import { WidgetDraftTracker, trackMessagesStreamEvent } from './widget-draft';
 import { toClaudeContentBlocks } from './claude-message-content';
 import type {
@@ -966,11 +968,14 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
         delete (mcpServers as Record<string, unknown>)[AEGIS_COMPUTER_USE_SERVER_NAME];
       }
 
+      const mainBotSystemAppend = isMainBotSession(session.id)
+        ? [MAIN_BOT_INSTRUCTIONS, memoryAppend].filter(Boolean).join('\n\n')
+        : memoryAppend;
       const result = sdk.query({
         prompt: inputQueue,
         options: {
-          systemPrompt: memoryAppend
-            ? { type: 'preset', preset: 'claude_code', append: memoryAppend }
+          systemPrompt: mainBotSystemAppend
+            ? { type: 'preset', preset: 'claude_code', append: mainBotSystemAppend }
             : { type: 'preset', preset: 'claude_code' },
           cwd: sessionCwd,
           additionalDirectories: getSessionProjectSources(session.id, sessionCwd).slice(1),
@@ -1178,6 +1183,10 @@ export function runClaude(options: RunnerOptions): RunnerHandle {
             // Looking at the person's pages changes nothing. Changing one is a
             // write like any other and follows the permission mode.
             if (isPageReadTool(toolName)) {
+              return { behavior: 'allow' as const, updatedInput: input };
+            }
+            // Main bot tools act only on Aegis's own state; every task keeps its own permission mode.
+            if (isMainBotSession(session.id) && isMainBotToolName(toolName)) {
               return { behavior: 'allow' as const, updatedInput: input };
             }
 

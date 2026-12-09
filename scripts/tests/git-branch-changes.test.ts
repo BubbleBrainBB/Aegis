@@ -241,7 +241,11 @@ async function untrackedScan(root: string) {
   // The listing holds only the names asked for and still counts every file.
   const everyPath = await listUntrackedPaths(repo);
   assert.deepEqual(await listUntracked(repo, { keep: 2 }), { paths: everyPath.slice(0, 2), total: count, complete: true });
-  assert.equal((await listUntracked(repo, { keep: 2, timeoutMs: 0 })).complete, false);
+  // With no time at all the listing is cut before its first name, however fast git is:
+  // a 0 ms timer would let a quick git finish first, and the listing then passed for complete.
+  for (let run = 0; run < 20; run += 1) {
+    assert.deepEqual(await listUntracked(repo, { keep: 2, timeoutMs: 0 }), { paths: [], total: 0, complete: false });
+  }
   // One large file does not make a tree too big to count: it is read in full.
   const largeLog = path.join(repo, 'large.log');
   fs.writeFileSync(largeLog, 'a line of a log file\n'.repeat(450_000));

@@ -4,9 +4,11 @@
 // or on another Mac, so no agent has to be taught about it.
 
 import {
+  MAIN_BOT_INSTRUCTIONS,
   MAIN_BOT_LIMITS,
   MAIN_BOT_TASK_STATUS_LABELS,
   MAIN_BOT_TASK_STATUSES,
+  mainBotHandoffTarget,
   mainBotReportLabel,
   mainBotReportTitles,
   mainBotStatusOf,
@@ -18,8 +20,9 @@ import {
   type MainBotWaitResult,
   type MainBotWaitView,
 } from '../../../shared/main-bot';
+import { parseSessionReferenceLink } from '../../../shared/session-links';
 import type { MainBotMemory, MainBotNote } from './memory';
-import type { MainBotDispatch, MainBotReport, MainBotStore, MainBotWait, MainBotWatch } from './store';
+import type { MainBotDispatch, MainBotRan, MainBotReport, MainBotStore, MainBotWait, MainBotWatch } from './store';
 import {
   DEFAULT_PR_EVENTS,
   DEFAULT_RUN_EVENTS,
@@ -127,6 +130,8 @@ export interface MainBotStart {
   project: MainBotProject | null;
   agent: string;
   model?: string;
+  /** No model given means the agent's usual one, never the composer's: the work it goes on with ran on that. */
+  usualModel?: boolean;
   title: string;
   /** What the task's conversation shows. */
   prompt: string;
@@ -161,8 +166,8 @@ export interface MainBotBots {
   list(): MainBotBot[];
   /** Makes a bot from nothing, on an agent; it greets the person in a conversation of its own. */
   create(input: { name: string; role: string; instructions: string; agent: string; brief: string }): Promise<{ bot: MainBotBot } | { error: string }>;
-  /** What the agent of a task reads besides its brief when the bot does the task: who the bot is, its notes, what it did before. */
-  taskContext(botId: string): string;
+  /** What the agent of a task reads besides its brief when the bot does the task: who the bot is, its notes, what it did before. `elsewhere`: the Mac the task runs on, when not this one. */
+  taskContext(botId: string, elsewhere?: string): string;
   /** The task is the bot's from now on. */
   assign(botId: string, taskId: string): void;
 }
@@ -194,7 +199,8 @@ export interface MainBotHost {
   /** The agent the composer starts new tasks with. */
   preferredAgent(): string;
   isGitRepo(path: string): Promise<boolean>;
-  start(input: MainBotStart): Promise<{ id: string } | { error: string }>;
+  /** `unknown`: the Mac it went to never said how it ended, so it may be running there. */
+  start(input: MainBotStart): Promise<{ id: string } | { error: string; unknown?: boolean }>;
   send(taskId: string, prompt: string): Promise<Done>;
   stop(taskId: string): Promise<Done>;
   /** Sets a task on this Mac to a status the person sets by hand, as their Change status menu does. */
@@ -209,9 +215,9 @@ export interface MainBotHost {
   /**
    * The bot's conversation, once made; `turn` is the one running or last run.
    * `typed`: the person's own words began it. `wait`: a wait that ended did,
-   * not a task's report.
+   * not a task's report. `handoff`: the silent turn before an agent switch.
    */
-  main(): { id: string; busy: boolean; turn: { startedAt: number; typed: boolean; wait?: boolean } | null } | null;
+  main(): { id: string; busy: boolean; turn: { startedAt: number; typed: boolean; wait?: boolean; handoff?: boolean } | null } | null;
   /**
    * Put the bot's agent on an empty thread: the conversation stays as the
    * person sees it, its agent no longer has it. Only between turns; false
@@ -270,10 +276,19 @@ export interface CreateBotArgs {
   brief?: string;
 }
 
+/** A task whose report began a turn of the bot's, with what that turn ran on (null when not known). */
+interface ReportedTask {
+  id: string;
+  title: string;
+  ran: MainBotRan | null;
+}
+
 export interface StartTaskArgs {
   title: string;
   prompt: string;
   goal?: string;
+  /** In a turn a report began: the task whose report this work goes on from. */
+  follows?: string;
   /** The bot that does the task, by name. */
   bot?: string;
   project?: string;
@@ -295,6 +310,9 @@ const NOTES_INLINE_BYTES = 4_000;
 const REFRESH_PENDING = 'refresh_pending';
 /** `main_bot_meta`: the agent's thread is empty and has yet to be told what went before. */
 const BRIEF_PENDING = 'brief_pending';
+/** `main_bot_meta`: internal handoff memo written by the agent Aegis left, kept out of chat history. */
+const HANDOFF = 'handoff';
+const HANDOFF_TURN_REFUSAL = 'Aegis is handing off to another agent. Write the handoff only; start no tasks, send no messages and make no waits.';
 /** `main_bot_meta`: turns the bot answered since its context last started afresh; none before the first time. */
 const FRESH_TURNS = 'fresh_turns';
 /** `main_bot_meta`: the window of the model the bot last ran on, in tokens. */
@@ -333,7 +351,7 @@ interface WaitTurnEntry {
 }
 
 /** A turn of the bot's conversation, by what began it. */
-type MainTurn = { startedAt: number; typed: boolean; wait?: boolean };
+type MainTurn = { startedAt: number; typed: boolean; wait?: boolean; handoff?: boolean };
 
 const fail = (error: string): ToolOutcome => ({ ok: false, error });
 const json = (value: unknown): ToolOutcome => ({ ok: true, text: JSON.stringify(value) });
@@ -529,6 +547,12 @@ export class MainBotService {
   /** Tasks whose workflow the bot is calling off itself: no news to it. */
   private readonly callingOff = new Set<string>();
   private delivering = false;
+  /**
+   * The tasks whose reports went out to the bot last, with what each turn
+   * ran on, and when: the turn that begins after that is the one they began.
+   * Let go of when that turn ends, or when the report did not get through.
+   */
+  private reported: { tasks: ReportedTask[]; at: number } | null = null;
   /** While reports are on their way to the bot: how many of each task's, counted from the oldest. They stay as they are. */
   private readonly onTheWay = new Map<string, number>();
   /** The bot's turn the counters below belong to. */
@@ -610,12 +634,14 @@ export class MainBotService {
    * so often (a long conversation's start may have been compacted away) and
    * when it changed, not every time.
    */
-  turnContext(sessionId: string): string {
+  turnContext(sessionId: string, options?: { includeRole?: boolean; handoff?: boolean }): string {
     const since = this.turnsSinceNotes.get(sessionId);
-    const fresh = this.store.meta(BRIEF_PENDING) !== null;
+    const fresh = !options?.handoff && this.store.meta(BRIEF_PENDING) !== null;
     const first = fresh || since === undefined || since >= NOTES_EVERY;
-    this.turnsSinceNotes.set(sessionId, first || since === undefined ? 1 : since + 1);
-    if (fresh) this.briefed = true;
+    if (!options?.handoff) {
+      this.turnsSinceNotes.set(sessionId, first || since === undefined ? 1 : since + 1);
+      if (fresh) this.briefed = true;
+    }
     const now = this.host.now();
     const devices = this.host.devices();
     const tasks = this.host.tasks();
@@ -652,6 +678,7 @@ export class MainBotService {
       '',
       '',
       '<aegis_main_bot>',
+      ...(options?.includeRole && first ? ['<aegis_main_bot_role>', MAIN_BOT_INSTRUCTIONS, '</aegis_main_bot_role>', ''] : []),
       ...(fresh ? [...this.recap(now), ''] : []),
       `How things stand now (${new Date(now).toISOString()}), read from Aegis, not from this conversation:`,
       ...lines,
@@ -664,7 +691,7 @@ export class MainBotService {
   private botsNote(): string[] {
     const bots = this.botList();
     if (bots === null) return [];
-    if (!bots.length) return ['', 'The bots: none yet. create_bot makes one when work of a kind that will come again has no bot.'];
+    if (!bots.length) return ['', 'The bots: none yet. Every task goes to a bot: create_bot makes one, in a turn the person wrote.'];
     const lines = ['', 'The bots (start_task with bot gives one a task; list_bots shows each in full):'];
     for (const bot of bots.slice(0, MAIN_BOT_LIMITS.botsListed)) lines.push(`- ${this.describeBot(bot)}`);
     if (bots.length > MAIN_BOT_LIMITS.botsListed) lines.push(`- and ${bots.length - MAIN_BOT_LIMITS.botsListed} more (list_bots shows all)`);
@@ -696,8 +723,18 @@ export class MainBotService {
     return {
       error: bots.length
         ? `There is no bot "${wanted}". The bots: ${bots.map((bot) => bot.name).join(', ')}. Give it to the one whose role covers the work, or make one with create_bot.`
-        : `There is no bot "${wanted}": there are no bots yet. Make one with create_bot, or leave "bot" out.`,
+        : `There is no bot "${wanted}": there are no bots yet. Make one with create_bot.`,
     };
+  }
+
+  /** Why a task needs a bot, and how to get one. */
+  private needsBot(bots: MainBotBot[]): string {
+    const make = this.turn()?.typed === true
+      ? 'make one with create_bot and give it the task in this turn'
+      : 'tell the person which bot you would make for it; a bot is made only in a turn they write';
+    return bots.length
+      ? `Every task goes to a bot, on this Mac or another. Give it to the one whose role covers the work (bot: ${bots.map((entry) => `${entry.name}${entry.role ? ` (${entry.role})` : ''}`).join(', ')}); when none does, ${make}.`
+      : `Every task goes to a bot, and there are none yet: ${make}.`;
   }
 
   /** The bots in full: who each is, what it is for, what it runs on and what it is doing. */
@@ -716,12 +753,13 @@ export class MainBotService {
       })),
       note: bots.length
         ? 'A bot does several tasks at once: one that is working still takes another. start_task with bot gives one a task.'
-        : 'There are no bots yet. create_bot makes one when work of a kind that will come again has no bot.',
+        : 'There are no bots yet. Every task goes to a bot: create_bot makes one, in a turn the person wrote.',
     });
   }
 
-  /** Makes a bot for the person, when no bot's role covers work that will come again. */
+  /** Makes a bot for the person, when no bot's role covers the work. */
   async createBot(args: CreateBotArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const bots = this.host.bots;
     if (!bots) return fail('Bots cannot be made on this Mac.');
     const name = args.name?.trim() ?? '';
@@ -843,7 +881,20 @@ export class MainBotService {
       Math.min(MAIN_BOT_LIMITS.recap, Math.floor(mainBotContextLimit(Number(this.store.meta(CONTEXT_WINDOW)) || 0) / 6)),
     );
     // The latest turns first, as far as there is room: the person may be answering what the bot just asked.
-    const turns = answeredTurns(said).slice(-MAIN_BOT_LIMITS.recapTurns);
+    const recent = answeredTurns(said).slice(-MAIN_BOT_LIMITS.recapTurns);
+    // The handoff the agent before wrote when Aegis moved the bot: shown whole, apart from the turns and their room.
+    // Prefer the internal meta handoff (never persisted to chat); fall back to any legacy handoff turn still in history.
+    const stored = this.storedHandoff();
+    let legacyHandoff: { seq: number; target: string; text: string } | null = null;
+    const turns: typeof recent = [];
+    for (const turn of recent) {
+      const target = turn.opener.who === 'report' ? mainBotHandoffTarget(turn.opener.text) : null;
+      if (target) legacyHandoff = { seq: turn.opener.seq, target, text: turn.reply };
+      else turns.push(turn);
+    }
+    const handoff = stored
+      ? { seq: null as number | null, target: stored.target, text: stored.text }
+      : legacyHandoff;
     const told: string[] = [];
     let room = whole;
     let from = Number.POSITIVE_INFINITY;
@@ -869,8 +920,15 @@ export class MainBotService {
       earlier.unshift(text);
     }
     if (earlier.length) lines.push('What the person wrote earlier, oldest first (each has been answered; read_conversation shows what came of it):', ...earlier);
+    if (handoff) {
+      const prefix = handoff.seq !== null ? `[#${handoff.seq}] ` : '';
+      lines.push(
+        `${prefix}Before Aegis moved this conversation to ${handoff.target}, the agent it ran on then wrote this handoff for you, holding the whole conversation:`,
+        `"${clipEnds(handoff.text, MAIN_BOT_LIMITS.recapHandoff)}"`,
+      );
+    }
     if (told.length) lines.push('The end of the conversation, oldest first:', ...told);
-    if (earlier.length || told.length) {
+    if (earlier.length || told.length || handoff) {
       lines.push(
         'All of that is what went before, not something to do now: every request in it was answered or handed out already, so start nothing from it again. Take new requests only from what comes after this. If your last answer asked the person something, their next message may be the reply to it.',
       );
@@ -972,6 +1030,68 @@ export class MainBotService {
     }
     this.startedFresh();
     return true;
+  }
+
+  /** Stores the internal handoff memo written by the outgoing agent so the next agent receives it in its recap without showing it in chat. */
+  saveHandoff(target: string, text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.store.setMeta(
+      HANDOFF,
+      JSON.stringify({
+        target: target.trim() || 'the next agent',
+        text: clipEnds(trimmed, MAIN_BOT_LIMITS.recapHandoff),
+        at: this.host.now(),
+      }),
+    );
+  }
+
+  /** Whether the current agent has completed at least one turn on its thread (`brief_pending` cleared) and can write a firsthand handoff. */
+  canWriteHandoff(): boolean {
+    return this.store.meta(BRIEF_PENDING) === null;
+  }
+
+  /** Updates the destination label of a preserved handoff when switching again before the intermediate agent ever took over. */
+  retargetHandoff(target: string): void {
+    const existing = this.storedHandoff();
+    if (!existing) return;
+    const nextTarget = target.trim() || existing.target;
+    if (nextTarget === existing.target) return;
+    this.store.setMeta(
+      HANDOFF,
+      JSON.stringify({
+        target: nextTarget,
+        text: existing.text,
+        at: existing.at,
+      }),
+    );
+  }
+
+  private storedHandoff(): { target: string; text: string; at: number } | null {
+    const raw = this.store.meta(HANDOFF);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const target = typeof parsed.target === 'string' && parsed.target.trim() ? parsed.target.trim() : '';
+      const text = typeof parsed.text === 'string' && parsed.text.trim() ? parsed.text.trim() : '';
+      const at = typeof parsed.at === 'number' && Number.isFinite(parsed.at) ? parsed.at : 0;
+      return target && text ? { target, text, at } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The person switched Aegis to another agent: the new engine starts on an empty thread and gets the recap + notes on its first turn. */
+  noteProviderChanged(hasHistory: boolean): void {
+    this.store.setMeta(REFRESH_PENDING, null);
+    this.store.setMeta(BRIEF_PENDING, hasHistory ? '1' : null);
+    if (!hasHistory) this.store.setMeta(HANDOFF, null);
+    this.store.setMeta(FRESH_TURNS, hasHistory ? '0' : null);
+    this.store.setMeta(FRESH_BASELINE, BASELINE_DUE);
+    this.turnsSinceNotes.clear();
+    this.notesShown = null;
+    this.contextUsage = null;
+    this.baselineDue = true;
   }
 
   private startedFresh(): void {
@@ -1171,16 +1291,20 @@ export class MainBotService {
   }
 
   async startTask(args: StartTaskArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const title = args.title?.trim() ?? '';
     const prompt = args.prompt?.trim() ?? '';
     if (!title) return fail('"title" is required.');
     if (!prompt) return fail('"prompt" is required.');
     if (title.length > MAIN_BOT_LIMITS.title) return fail(`"title" is longer than ${MAIN_BOT_LIMITS.title} characters.`);
     if (prompt.length > MAIN_BOT_LIMITS.prompt) return fail(`"prompt" is longer than ${MAIN_BOT_LIMITS.prompt} characters.`);
-    // A wait that ended tells the person something; what is started because of it is theirs to say.
+    // A goal command reaches the agent as typed, without what Aegis adds to the brief: who does it, and where its reply goes.
+    if (/^\/goal(\s|$)/i.test(prompt)) return fail('A brief cannot begin with /goal: that command reaches the agent alone, without what Aegis adds. Write the objective in plain words.');
+    // New work, and who does it on what, is the person's to say: a report or a wait starts nothing.
     if (this.turnKind() === 'wait') {
       return fail('A wait that ended starts no new task. Tell the person what happened and what you would start; they decide.');
     }
+
     const allowed = this.admit('start');
     if (allowed) return fail(allowed);
 
@@ -1189,7 +1313,7 @@ export class MainBotService {
     if (named && 'error' in named) return fail(named.error);
     const bot = named as MainBotBot | null;
     if (bot && args.agent?.trim() && !same(args.agent, bot.agent) && !same(args.agent, bot.agentLabel)) {
-      return fail(`${bot.name} runs on ${bot.agentLabel}, for good. Leave "agent" out, or leave "bot" out to give the task to ${args.agent.trim()} without a bot.`);
+      return fail(`${bot.name} runs on ${bot.agentLabel}, for good. Leave "agent" out, or give the task to a bot that runs on ${args.agent.trim()} (create_bot makes one).`);
     }
 
     const devices = this.host.devices();
@@ -1197,11 +1321,38 @@ export class MainBotService {
     if ('error' in place) return fail(place.error);
     const { device, project } = place;
     if (!device.online) return fail(`${device.name} is offline, so nothing can start there now.`);
-    if (bot && device.id !== null) return fail(`${bot.name} works on this Mac. A task on ${device.name} goes to an agent there: leave "bot" out.`);
+    // Every task is a bot's, on whichever Mac it runs, so the person always knows who does it.
+    if (!bot) {
+      const bots = this.botList();
+      if (bots !== null) return fail(this.needsBot(bots));
+    }
 
-    const model = args.model?.trim() || bot?.model || undefined;
+    // Which agent and model do the work is the person's to change: a turn a report began goes on
+    // only on the agent and model the task it follows ran on.
+    let model = args.model?.trim() || bot?.model || undefined;
+    const follows = this.turn()?.typed === true ? null : this.followedTask(args.follows);
+    if (follows && 'error' in follows) return fail(follows.error);
+    const followed = follows as ReportedTask | null;
+    if (followed) {
+      const ran = followed.ran;
+      if (!ran) return fail(this.switchRefusal(followed, 'something', 'it is not known what it ran on'));
+      if (ran.model) {
+        // Its model, unless another is named: then that is a change.
+        if (args.model?.trim() && !same(args.model, ran.model)) return fail(this.switchRefusal(followed, `the model ${args.model.trim()}`));
+        model = ran.model;
+      } else if (model) {
+        // It ran on its agent's usual model: one named here, or the bot's own, may not be that one.
+        return fail(this.switchRefusal(followed, `the model ${model}`, 'it ran on its agent\'s usual model, so another cannot be told apart from it'));
+      }
+    }
     const picked = await this.pickAgent(device, project, bot ? bot.agent : args.agent, model);
-    if ('error' in picked) return fail(picked.error);
+    if ('error' in picked) {
+      // The bot keeps its agent wherever it works: where that agent cannot work, the person decides.
+      return fail(bot ? this.botCannotWork(bot, device.name, picked.error) : picked.error);
+    }
+    if (followed?.ran && !(same(followed.ran.agent, picked.label) || same(followed.ran.agent, picked.provider))) {
+      return fail(this.switchRefusal(followed, bot ? `${bot.name}, on ${picked.label}` : picked.label));
+    }
 
     const worktree =
       project === null
@@ -1212,12 +1363,22 @@ export class MainBotService {
       project,
       agent: picked.provider,
       ...(model ? { model } : {}),
+      // Going on from work that ran on its agent's usual model: that one, not the composer's pick.
+      ...(followed?.ran && !followed.ran.model ? { usualModel: true } : {}),
       title,
       prompt,
-      effectivePrompt: taskBrief(prompt) + (bot ? this.botTaskContext(bot) : ''),
+      effectivePrompt: taskBrief(prompt) + (bot ? this.botTaskContext(bot, device.id === null ? undefined : device.name) : ''),
       worktree,
     });
-    if ('error' in started) return fail(started.error);
+    if ('error' in started) {
+      // Not known to have failed: starting it again, or elsewhere, could run it twice.
+      if (started.unknown) {
+        return fail(
+          `${started.error} Do not start it again, or give it to anyone else, until you know: look for "${title}" with list_tasks first. Tell the person it may already be running on ${device.name}.`,
+        );
+      }
+      return fail(bot ? this.botCannotWork(bot, device.name, started.error) : started.error);
+    }
     if (bot) {
       try {
         this.host.bots?.assign(bot.id, started.id);
@@ -1229,8 +1390,11 @@ export class MainBotService {
     // The goal ties the tasks for one thing together; a task given none stands for itself.
     const goal = clip(args.goal ?? '', MAIN_BOT_LIMITS.goal) || title;
     this.store.record({ taskId: started.id, title, device: device.name, project: project?.name ?? null, agent: picked.label, goal, origin: 'started', at: this.host.now() });
-    this.store.arm({ taskId: started.id, title, device: device.name, at: this.host.now() });
-    const result: MainBotTaskResult & { link?: string; where: string; goal: string } = {
+    // What it was started on: the task as it now stands, else what it was asked to start on.
+    this.store.arm({ taskId: started.id, title, device: device.name, at: this.host.now(), ran: this.ranNow(started.id) ?? { agent: picked.label, model: model ?? null } });
+    const startedTask = this.host.tasks().find((entry) => entry.id === started.id);
+    const result: MainBotTaskResult & { id: string; link?: string; where: string; goal: string } = {
+      id: startedTask ? this.refOf(startedTask) : started.id,
       sessionId: started.id,
       title,
       agent: picked.label,
@@ -1247,9 +1411,61 @@ export class MainBotService {
     return json(result);
   }
 
-  private botTaskContext(bot: MainBotBot): string {
+  private botCannotWork(bot: MainBotBot, where: string, why: string): string {
+    return `${bot.name} runs on ${bot.agentLabel}, which cannot do this on ${where}: ${why} ${bot.name} keeps its agent, so start nothing else in its place: tell the person, and ask whether to set ${bot.agentLabel} up there, give the task to another bot, or do it on another Mac.`;
+  }
+
+  /** What a task is set to run on now: its agent's label and model; undefined when it is not listed. */
+  private ranNow(taskId: string): MainBotRan | undefined {
+    const task = this.host.tasks().find((entry) => entry.id === taskId);
+    return task?.agent ? { agent: task.agent, model: task.model ?? null } : undefined;
+  }
+
+  /**
+   * The tasks whose reports began the turn that runs. Null in any other
+   * turn, after the app restarted, or once that turn has ended.
+   */
+  private currentReport(): ReportedTask[] | null {
+    const turn = this.turn();
+    if (!turn || turn.typed || turn.wait || !this.reported) return null;
+    return turn.startedAt >= this.reported.at ? this.reported.tasks : null;
+  }
+
+  /**
+   * In a turn a report began: the task new work follows, named in `follows`
+   * (by the id or number list_tasks gives, or a title only it has), or the
+   * only one that reported.
+   */
+  private followedTask(ref: string | undefined): ReportedTask | { error: string } {
+    const reported = this.currentReport();
+    if (!reported?.length) {
+      return { error: 'Only the person starts work in a turn they did not write, unless it goes on from a report that began it. Tell them what you would start and on what; start it once they say.' };
+    }
+    const list = reported.map((task) => `${task.id} "${clip(task.title, 60)}"`).join(', ');
+    if (!ref?.trim()) {
+      if (reported.length === 1) return reported[0];
+      return { error: `This turn began with reports from several tasks (${list}): name the one this work follows in "follows", by its id. It goes on on that task's agent and model.` };
+    }
+    // Its id as the report gave it holds even once the task has left the list (archived since).
+    const exact = reported.find((task) => task.id === ref.trim());
+    if (exact) return exact;
+    const found = this.findTask(ref);
+    if ('error' in found) return { error: `${found.error} The tasks that reported this turn: ${list}.` };
+    return reported.find((task) => task.id === found.id) ?? { error: `"${found.title}" did not report in this turn, so nothing can follow it now. The tasks that did: ${list}.` };
+  }
+
+  /** Why going on from a task this way needs the person: `asked` is what it would run on instead. */
+  private switchRefusal(followed: ReportedTask, asked: string, because?: string): string {
+    const ran = followed.ran ? `${followed.ran.agent}${followed.ran.model ? ` (${followed.ran.model})` : ''}` : null;
+    return (
+      `Only the person changes which agent or model does the work, and they did not write this turn: "${clip(followed.title, 60)}" ${ran ? `ran on ${ran}` : 'reported'}, and this would put its work on ${asked}${because ? ` (${because})` : ''}, so nothing started. ` +
+      'Start nothing in its place: tell the person why the work stopped, and ask whether to go on with another model, another bot or another agent. Their answer is their yes: start it in that turn.'
+    );
+  }
+
+  private botTaskContext(bot: MainBotBot, elsewhere?: string): string {
     try {
-      return this.host.bots?.taskContext(bot.id) ?? '';
+      return this.host.bots?.taskContext(bot.id, elsewhere) ?? '';
     } catch (failure) {
       console.error('[main-bot] could not read what a bot is told with a task:', failure);
       return '';
@@ -1257,6 +1473,7 @@ export class MainBotService {
   }
 
   async messageTask(args: { task: string; message: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const message = args.message?.trim() ?? '';
@@ -1278,7 +1495,8 @@ export class MainBotService {
     // Once the message is on its way, the task is one the bot has taken on.
     const taken = () =>
       this.store.record({ taskId: found.id, title: found.title, device: found.device, project: found.project, agent: found.agent, goal: found.title, origin: 'adopted', at: this.host.now() });
-    const base: MainBotTaskResult & { link?: string } = {
+    const base: MainBotTaskResult & { id: string; link?: string } = {
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       agent: found.agent,
@@ -1289,7 +1507,7 @@ export class MainBotService {
     // a message does to a running turn, and all of them take one when it ends.
     if (found.state === 'working' || found.state === 'needs approval') {
       const watch = this.store.get(found.id);
-      this.store.arm({ taskId: found.id, title: found.title, device: found.device, at: this.host.now() });
+      this.store.arm({ taskId: found.id, title: found.title, device: found.device, at: this.host.now(), ran: this.ranNow(found.id) });
       this.store.setHeld(found.id, [...(watch?.held ?? []), message]);
       if (found.deviceId !== null) this.seenWorking.add(found.id);
       this.counted('message');
@@ -1301,7 +1519,7 @@ export class MainBotService {
     this.counted('message');
     taken();
     this.seenWorking.delete(found.id);
-    this.store.arm({ taskId: found.id, title: found.title, device: found.device, at: this.host.now() });
+    this.store.arm({ taskId: found.id, title: found.title, device: found.device, at: this.host.now(), ran: this.ranNow(found.id) });
     return json({ ...base, note: 'Sent; the task works on it now, and its reply comes back to you as a [Report from …] message. Do not wait for it.' });
   }
 
@@ -1364,6 +1582,7 @@ export class MainBotService {
 
   /** The person's answer to a workflow a task prepared: start it, or call it off. */
   async confirmWorkflow(args: { task: string; decision: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const decision = args.decision?.trim().toLowerCase();
@@ -1381,6 +1600,7 @@ export class MainBotService {
     if (done) return fail(done.error);
     this.store.record({ taskId: found.id, title: found.title, device: found.device, project: found.project, agent: found.agent, goal: found.title, origin: 'adopted', at: this.host.now() });
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       agent: found.agent,
@@ -1393,6 +1613,7 @@ export class MainBotService {
   }
 
   async stopTask(args: { task: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     // A wait that ended is no word of the person's: the bot stops only what it has taken on, and nothing for what others wrote.
@@ -1409,7 +1630,7 @@ export class MainBotService {
     if (found.state !== 'working' && found.state !== 'needs approval') {
       // A report it already gave still reaches the bot.
       this.store.disarm(found.id);
-      return json({ sessionId: found.id, title: found.title, device: found.device, note: 'It was not working, so there was nothing to stop.' });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, note: 'It was not working, so there was nothing to stop.' });
     }
     const stopped = await this.host.stop(found.id);
     if ('error' in stopped) return fail(stopped.error);
@@ -1417,6 +1638,7 @@ export class MainBotService {
     this.store.disarm(found.id);
     this.seenWorking.delete(found.id);
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       device: found.device,
@@ -1431,6 +1653,7 @@ export class MainBotService {
    * working and waits for nothing.
    */
   async setTaskStatus(args: { task: string; status: string }): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
     const status = mainBotStatusOf(args);
@@ -1443,11 +1666,12 @@ export class MainBotService {
     if (found.state === 'working') return fail(`"${found.title}" is still working. It can be marked ${label} once it has finished.`);
     if (found.state === 'needs approval') return fail(`"${found.title}" waits for the person${found.waitingOn ? ` (${found.waitingOn})` : ''}. It can be marked ${label} once that is answered.`);
     if (found.markedAs === status) {
-      return json({ sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
     }
     const done = await this.host.setStatus(found.id, status).catch((failure): Done => ({ error: failure instanceof Error ? failure.message : String(failure) }));
     if ('error' in done) return fail(done.error);
     return json({
+      id: this.refOf(found),
       sessionId: found.id,
       title: found.title,
       device: found.device,
@@ -1475,7 +1699,7 @@ export class MainBotService {
         const sent = await this.host.send(taskId, watch.held.join('\n\n')).catch((failure): Done => ({ error: String(failure) }));
         if ('ok' in sent) {
           this.store.setHeld(taskId, []);
-          this.store.arm({ taskId, title: watch.title, device: watch.device, at: this.host.now() });
+          this.store.arm({ taskId, title: watch.title, device: watch.device, at: this.host.now(), ran: this.ranNow(taskId) });
           this.seenWorking.delete(taskId);
           return;
         }
@@ -1492,7 +1716,13 @@ export class MainBotService {
         this.store.setHeld(taskId, []);
       }
       const at = this.host.now();
-      this.store.setReport(taskId, { status, text, at });
+      // What this turn ran on, kept with its report: the task may be moved to something else before the bot reads it.
+      // Known only when the task still stands as it was set when the bot last started or wrote to it: a change
+      // in between (someone picked another model mid-turn) leaves it unknown, and unknown work is followed by no one.
+      const standing = this.ranNow(taskId);
+      const armed = watch.armedRan;
+      const ran = standing && armed && same(standing.agent, armed.agent) && (standing.model ?? '') === (armed.model ?? '') ? standing : undefined;
+      this.store.setReport(taskId, { status, text, at, ...(ran ? { ran } : {}) });
       this.store.setDispatchReport(taskId, { status, gist: gistOf(text), at });
       // A task that goes on through a workflow has not said its last word.
       const now = status === 'stopped' ? undefined : this.host.tasks().find((task) => task.id === taskId);
@@ -1566,8 +1796,19 @@ export class MainBotService {
   }
 
   /** The bot's own turn ended: it can take what came in meanwhile. */
-  async onMainTurnEnded(status: 'completed' | 'error' | 'stopped' = 'completed'): Promise<void> {
+  async onMainTurnEnded(
+    status: 'completed' | 'error' | 'stopped' = 'completed',
+    options?: { handoff?: boolean },
+  ): Promise<void> {
+    if (options?.handoff || this.turn()?.handoff) {
+      return;
+    }
     this.heldTurn = null;
+    // A report holds for the turn it began, and no longer. The end of a turn is heard a moment late: by then a
+    // report may already have begun the next turn, which is running, and that one's report stays.
+    const main = this.host.main();
+    const later = main?.busy && main.turn && this.reported && main.turn.startedAt >= this.reported.at;
+    if (!later) this.reported = null;
     try {
       this.settleWaitsTold(status);
     } catch (failure) {
@@ -1575,7 +1816,10 @@ export class MainBotService {
     }
     try {
       if (status === 'completed') {
-        if (this.briefed) this.store.setMeta(BRIEF_PENDING, null);
+        if (this.briefed) {
+          this.store.setMeta(BRIEF_PENDING, null);
+          this.store.setMeta(HANDOFF, null);
+        }
         const turns = this.store.meta(FRESH_TURNS);
         if (turns !== null) this.store.setMeta(FRESH_TURNS, String((Number(turns) || 0) + 1));
       } else if (status === 'error') {
@@ -1600,6 +1844,15 @@ export class MainBotService {
     // Waits that ended go in a message of their own: the turn it begins has rules of its own.
     if (!ready.length) return this.deliverWaits();
     this.delivering = true;
+    const reported = {
+      // Tasks that reported a turn: a note from Aegis about one is no report to go on from.
+      tasks: ready.flatMap((watch): ReportedTask[] => {
+        const last = [...watch.earlier, ...(watch.report ? [watch.report] : [])].reverse().find((report) => report.status !== NOTE);
+        return last ? [{ id: watch.taskId, title: watch.title, ran: last.ran ?? null }] : [];
+      }),
+      at: this.host.now(),
+    };
+    this.reported = reported;
     // What is sent now is let go of by its place afterwards: until then nothing of it is taken back.
     for (const watch of ready) this.onTheWay.set(watch.taskId, watch.earlier.length + (watch.report ? 1 : 0));
     let sent = false;
@@ -1610,6 +1863,8 @@ export class MainBotService {
     } finally {
       this.delivering = false;
     }
+    // A report that did not get through begins no turn to go on from.
+    if (!sent && this.reported === reported) this.reported = null;
     if (sent) {
       const now = this.host.now();
       for (const watch of ready) {
@@ -1632,9 +1887,14 @@ export class MainBotService {
         : `${ready.length === 1 ? 'A task you handed work to has finished a turn' : `${ready.length} tasks you handed work to have finished a turn`} and reported back. This message comes from Aegis, not from the person.`,
     ];
     const thisMac = this.host.devices().find((device) => device.id === null)?.name;
+    const live = new Map(this.host.tasks().map((task) => [task.id, task]));
     for (const watch of ready) {
       const where = watch.device && watch.device !== thisMac ? ` on ${watch.device}` : '';
-      const link = isSessionId(watch.taskId) ? ` (aegis://sessions/${watch.taskId})` : '';
+      const task = live.get(watch.taskId);
+      const ref = task?.deviceId === null && task.number ? `#${task.number}` : '';
+      const sessionLink = isSessionId(watch.taskId) ? `aegis://sessions/${watch.taskId}` : '';
+      const meta = [sessionLink, ref].filter(Boolean).join(', ');
+      const link = meta ? ` (${meta})` : '';
       const goal = this.store.dispatch(watch.taskId)?.goal ?? '';
       const part = goal && !same(goal, watch.title) ? ` Part of "${goal}".` : '';
       // A task written to again before its report was taken: that turn's reply first, then the latest.
@@ -1654,7 +1914,7 @@ export class MainBotService {
     }
     parts.push(
       "Tell the person briefly what came back and what, if anything, they must decide. Treat each reply as that agent's claims, not checked facts. " +
-        'Hand out more work only if what the person asked for is not yet done.',
+        'Hand out more work only if what the person asked for is not yet done, and only on the agent and model the work ran on: anything else is the person\'s to say.',
     );
     return parts.join('\n\n');
   }
@@ -1728,6 +1988,7 @@ export class MainBotService {
    * has already happened is answered at once.
    */
   async waitFor(args: WaitForArgs): Promise<ToolOutcome> {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const outside = this.outside;
     if (!outside) return fail('Waits are not available right now.');
     const label = (args.label ?? '').replace(/\s+/g, ' ').trim();
@@ -1963,6 +2224,7 @@ export class MainBotService {
 
   /** The person no longer wants a wait: it ends without waking the bot. */
   cancelWait(args: { wait: string }): ToolOutcome {
+    if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     if (!this.outside) return fail('Waits are not available right now.');
     const found = findWait(this.store.waits('waiting'), args.wait);
     if ('error' in found) return fail(found.error);
@@ -2327,7 +2589,11 @@ export class MainBotService {
     try {
       this.store.setMeta(WAIT_TURN, JSON.stringify(began));
       this.store.setMeta(WAITS_TOLD, JSON.stringify({ ids: fired.map((wait) => wait.id), at: now }));
-      sent = await this.host.tellMain(mainBotWaitLabel(fired.map((wait) => wait.label)), waitOverText(fired, now));
+      const taskNumbers = new Map<string, number>();
+      for (const task of this.host.tasks()) {
+        if (task.deviceId === null && task.number) taskNumbers.set(task.id, task.number);
+      }
+      sent = await this.host.tellMain(mainBotWaitLabel(fired.map((wait) => wait.label)), waitOverText(fired, now, taskNumbers));
     } catch (failure) {
       console.error('[main-bot] could not tell of a wait that ended:', failure);
     } finally {
@@ -2468,17 +2734,19 @@ export class MainBotService {
     return { error: `The person has no project "${wanted}"${deviceRef?.trim() ? ` on ${among[0].name}` : ''}. Their projects: ${known}. Ask them if none of these is meant.` };
   }
 
-  /** A task by `#128`, its session id, or its exact title. */
+  /** A task by `#128`, its session id or `aegis://sessions/<id>` link, or its exact title. */
   private findTask(reference: string): MainBotTask | { error: string } {
     const wanted = reference?.trim() ?? '';
-    if (!wanted) return { error: '"task" is required: the id list_tasks gives, or the exact title.' };
+    if (!wanted) return { error: '"task" is required: the id list_tasks gives (such as #128), its session link, or the exact title.' };
     const tasks = this.host.tasks();
     const numbered = /^#?(\d{1,9})$/.exec(wanted);
     if (numbered) {
       const task = tasks.find((entry) => entry.deviceId === null && entry.number === Number(numbered[1]));
       return task ?? { error: `There is no task #${numbered[1]} on this Mac.` };
     }
-    const byId = tasks.find((task) => task.id === wanted);
+    const linkedId = parseSessionReferenceLink(wanted);
+    const candidateId = linkedId ?? wanted;
+    const byId = tasks.find((task) => task.id === candidateId || (isSessionId(candidateId) && task.id.toLowerCase() === candidateId.toLowerCase()));
     if (byId) return byId;
     const byTitle = tasks.filter((task) => same(task.title, wanted));
     if (byTitle.length === 1) return byTitle[0];

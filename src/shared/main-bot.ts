@@ -5,6 +5,8 @@
 // already offers (start, send, stop, read), so the agents that do the work
 // need to know nothing about it.
 
+import type { StreamMessage } from './types';
+
 /** The main bot's name, as the user and the sidebar know it. */
 export const MAIN_BOT_NAME = 'Aegis';
 /** `sessions.session_role` of the one conversation that is the main bot. */
@@ -29,6 +31,28 @@ export const LIST_WAITS_TOOL = 'list_waits';
 export const CANCEL_WAIT_TOOL = 'cancel_wait';
 export const LIST_BOTS_TOOL = 'list_bots';
 export const CREATE_BOT_TOOL = 'create_bot';
+
+/** Every tool Aegis gives the main bot across providers. */
+export const MAIN_BOT_TOOL_NAMES = [
+  LIST_HANDED_OUT_TOOL,
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
+  LIST_PROJECTS_TOOL,
+  LIST_BOTS_TOOL,
+  CREATE_BOT_TOOL,
+  START_TASK_TOOL,
+  MESSAGE_TASK_TOOL,
+  STOP_TASK_TOOL,
+  SET_TASK_STATUS_TOOL,
+  CONFIRM_WORKFLOW_TOOL,
+  WAIT_FOR_TOOL,
+  LIST_WAITS_TOOL,
+  CANCEL_WAIT_TOOL,
+  READ_CONVERSATION_TOOL,
+  READ_MEMORY_TOOL,
+  WRITE_MEMORY_TOOL,
+] as const;
+export type MainBotToolName = (typeof MAIN_BOT_TOOL_NAMES)[number];
 
 /** The calls that act on one task, or on one wait: the chat draws each as a line of its own. */
 const TASK_ACTION_TOOLS = [START_TASK_TOOL, MESSAGE_TASK_TOOL, STOP_TASK_TOOL, SET_TASK_STATUS_TOOL, CONFIRM_WORKFLOW_TOOL, WAIT_FOR_TOOL, CANCEL_WAIT_TOOL];
@@ -60,8 +84,32 @@ export function parseMainBotCreatedBot(text: string | null | undefined): MainBot
   }
 }
 
-/** Tool names arrive bare from Bubble, or prefixed by an MCP server elsewhere. */
+/**
+ * Tool names arrive bare from Bubble/Pi, or prefixed by an MCP server elsewhere
+ * (`mcp__aegis-sessions__start_task`, `aegis-sessions_start_task`,
+ * `aegis-main-bot_start_task`, `aegis-design/start_task`, etc.).
+ */
+export function mainBotToolNameOf(name: unknown): MainBotToolName | null {
+  if (typeof name !== 'string') return null;
+  const normalized = name.trim().toLowerCase();
+  for (const tool of MAIN_BOT_TOOL_NAMES) {
+    if (normalized === tool) return tool;
+    if (!normalized.endsWith(tool)) continue;
+    const prefix = normalized.slice(0, -tool.length);
+    if (/^(?:mcp\s*:\s*)?(?:mcp_+)?aegis[-_][a-z]+(?:[-_][a-z]+)*(?:\s*(?:__|[-_./:])\s*)$/.test(prefix)) {
+      return tool;
+    }
+  }
+  return null;
+}
+
+export function isMainBotToolName(name: unknown): boolean {
+  return mainBotToolNameOf(name) !== null;
+}
+
 function bareToolName(name: unknown): string {
+  const matched = mainBotToolNameOf(name);
+  if (matched) return matched;
   return typeof name === 'string' ? name.replace(/^mcp__.+?__/, '') : '';
 }
 
@@ -177,6 +225,11 @@ export const MAIN_BOT_LIMITS = {
   recapReply: 2_000,
   /** The bot's last answer, which the person may be replying to. */
   recapLatest: 4_000,
+  /** The handoff the agent the bot left wrote for the next one: asked for in words, shown in characters, on top of the turns. */
+  handoffWords: 600,
+  recapHandoff: 6_000,
+  /** How long Aegis waits for that handoff before it moves the bot without it. */
+  handoffMs: 180_000,
   /** What the person wrote before those turns: a share of that room on top, the messages listed, and the characters of one. */
   recapEarlierShare: 0.25,
   recapEarlier: 40,
@@ -212,6 +265,8 @@ export type MainBotTaskState = 'working' | 'needs approval' | 'asks' | 'failed' 
 
 /** What a task action's result carries for the chat line. */
 export interface MainBotTaskResult {
+  /** The short task reference (`#128`) on this Mac, or the session id. */
+  id?: string;
   /** The session id here; `rh-…` for a session on another Mac. */
   sessionId?: string;
   title?: string;
@@ -228,7 +283,7 @@ export function parseMainBotTaskResult(text: string | null | undefined): MainBot
   try {
     const value = JSON.parse(text) as Record<string, unknown>;
     const field = (name: string) => (typeof value[name] === 'string' ? (value[name] as string) : undefined);
-    return { sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), bot: field('bot'), note: field('note') };
+    return { id: field('id'), sessionId: field('sessionId'), title: field('title'), agent: field('agent'), device: field('device'), project: field('project'), bot: field('bot'), note: field('note') };
   } catch {
     return {};
   }
@@ -314,6 +369,72 @@ export function mainBotReportTitles(text: string): string[] | null {
   return match ? match[1].split(' · ').filter(Boolean) : null;
 }
 
+/** The turn Aegis sends the bot's agent just before it moves the bot to another agent. */
+export function mainBotHandoffLabel(nextAgent: string): string {
+  return `Handoff to ${nextAgent}`;
+}
+
+const HANDOFF_LABEL = /^Handoff to (.+)$/;
+
+/** The agent a handoff turn was written for; null for any other prompt. */
+export function mainBotHandoffTarget(text: string): string | null {
+  const match = HANDOFF_LABEL.exec(text.trim());
+  return match ? match[1] : null;
+}
+
+/** Whether a stored transcript message opened an internal main-bot agent handoff turn. */
+export function isMainBotHandoffPromptMessage(message: StreamMessage | undefined): boolean {
+  return (
+    message?.type === 'user_prompt' &&
+    message.workflowPrompt === 'follow-up' &&
+    mainBotHandoffTarget(message.prompt) !== null
+  );
+}
+
+/**
+ * Strips internal main-bot agent handoff turns (the synthetic "Handoff to …"
+ * prompt and every reply/tool/result row belonging to that turn) from a
+ * transcript slice shown to the user or replayed as chat history.
+ */
+export function stripMainBotHandoffTurns(
+  messages: readonly StreamMessage[],
+  startsInHandoff = false,
+): StreamMessage[] {
+  let skipping = startsInHandoff;
+  let changed = false;
+  const visible: StreamMessage[] = [];
+  for (const message of messages) {
+    if (isMainBotHandoffPromptMessage(message)) {
+      skipping = true;
+      changed = true;
+      continue;
+    }
+    if (skipping) {
+      if (
+        message.type === 'user_prompt' ||
+        (message.type === 'system' && message.subtype === 'context_refreshed')
+      ) {
+        skipping = false;
+        visible.push(message);
+      } else {
+        changed = true;
+      }
+      continue;
+    }
+    visible.push(message);
+  }
+  return changed ? visible : [...messages];
+}
+
+/** What the agent the bot leaves reads in that turn: it alone holds the whole conversation, so it writes what the next one needs. */
+export function mainBotHandoffPrompt(nextAgent: string): string {
+  return [
+    `Aegis is about to move you to ${nextAgent}. That agent starts with none of this conversation: it gets your notes, how things stand, the last few turns, and what you write now.`,
+    'Write the handoff it needs, as your whole answer: what the person is after and asked of you that is still open, what you promised them or are waiting on, how they like things done that is not in your notes yet, and anything you were in the middle of.',
+    `Plain text, at most about ${MAIN_BOT_LIMITS.handoffWords} words. Start no tasks, send no messages and make no waits in this turn. Save a note with write_memory only for something the person will want kept for good.`,
+  ].join('\n\n');
+}
+
 /**
  * The built-in tools of the coding agent the bot keeps, by name: the ones that
  * look, and the ones the person answers. It hands work out with its own tools
@@ -351,15 +472,17 @@ export const MAIN_BOT_INSTRUCTIONS = [
   'The bots:',
   '- A bot is a role the person keeps (a developer, a release manager): a name, a role, standing instructions and notes of its own, on one agent, which is its for good. The note from Aegis that comes with each message lists the bots; list_bots shows each in full.',
   '- The unit of work is the task. A task you give to a bot is an ordinary task that the bot does: its agent works in the project the task is in, knowing who it is, how the person wants its kind of work done, and what it did before. A bot does several tasks at once, so a bot that is working still takes another.',
-  '- Give a task to the bot whose role covers it (start_task with bot). Leave bot out only for work no bot\'s role covers and that is not the kind that comes again: that goes to an agent as before.',
-  '- When no bot\'s role covers the work and it is the kind that will come again, make a bot with create_bot (a name the person would use, a role of a word or two, its standing instructions), then give it the task in the same turn. Keep the team small: a developer covers whatever changes a repository, its documentation included; do not make a second bot for what one already covers. Say in your answer that you made it and which agent it runs on.',
+  '- Every task goes to a bot: give it to the one whose role covers it (start_task with bot). A bot lives on this Mac and works on any of them: a task on another Mac runs there, on the bot\'s agent, and is still the bot\'s. When its agent cannot work on that Mac, ask the person; never start the task on something else.',
+  '- When no bot\'s role covers the work, make a bot with create_bot (a name the person would use, a role of a word or two, its standing instructions), then give it the task in the same turn. Keep the team small: a developer covers whatever changes a repository, its documentation included; do not make a second bot for what one already covers. Say in your answer that you made it and which agent it runs on.',
   '- Bots are divided by the kind of work, as people in a team are by their job (developing, testing, writing documentation, releasing), never by project. The same developer takes development in every project; which project a task is in comes with the task. So never make a bot for one project, never name a project in a bot\'s name, role or instructions, and never turn work down or make a second bot because the fitting bot has so far worked elsewhere.',
   '- A bot is made only in a turn the person wrote, never because of a report or a wait.',
   '',
   'Handing work out:',
   '- New work: start_task, one call per independent piece, with the project it belongs in. Start it right away when the person named the project; do not read other tasks first unless the same work may already be under way.',
   '- Give each task the goal it serves: a few words for what the person wants, such as "Faster export". Tasks for the same thing carry the same goal, word for word: when the work belongs to a goal you were shown, reuse it.',
-  '- Leave agent out unless the person named one or one of your notes says which they want: Aegis gives the task to the agent they use in that project, and tells you which. A task a bot does runs on the bot\'s agent: never name another for it.',
+  '- A task a bot does runs on the bot\'s agent and model. Leave agent out. When the person wants another agent, give the task to a bot that runs on it, or make one. When they name a model, pass it with the bot: the task stays the bot\'s.',
+  '- Never change the model or agent of the work on your own: giving it to a bot on another agent or model is such a change too. When a task stops because its model hit a usage limit or cannot run, start nothing in its place: tell the person, and ask whether to go on with another model (the same bot keeps the work) or with another bot. Their answer is their yes: start it in the turn they give it.',
+  '- In a turn a report began, you may carry the work on: a new task (start_task with follows, the task whose report it goes on from), or a message to a task you have taken on. Either way only on the agent and model that work ran on: never hand one task\'s work to a task or bot on another agent or model without asking. A wait that ended starts no new task.',
   '- More for a task that exists: message_task. A task that is working gets it when its current turn ends.',
   '- A task sees only your message, not this conversation: put in the goal, where to look and what done means.',
   '- stop_task only when the person asks for a task to stop.',
@@ -371,7 +494,7 @@ export const MAIN_BOT_INSTRUCTIONS = [
   '- Report honestly: a draft is a draft, a failure is a failure. A report is that agent\'s claims, not checked facts.',
   '- A task may wait for the person to approve a command. You cannot approve for them: say which task waits, and they answer in the task.',
   '- A task may prepare a workflow that does not start until the person says so. Tell them which task, and in a sentence who would do what; ask whether to start it. Aegis puts a card with Start and Cancel under your reply, so do not send them to the task for it. When they answer in words in this conversation instead, call confirm_workflow with their decision. Until then nothing runs: do not say the work is under way, whatever the task\'s own reply says. Never start one they did not say yes to.',
-  '- Name a task by its title. For a task on this Mac, write the title as the link its result gives you, so the person can open it.',
+  '- Name a task by its exact full title, phrased as a noun in a natural sentence. Never use a shorthand, nickname or verb phrase as a task link label (such as "[continue evaluating](…)" or "[that task](…)"). For a task on this Mac, write that exact full title as the link its result gives you (`[exact title](aegis://sessions/<id>)`), so the person can open it.',
   '',
   'Waiting for something outside Aegis:',
   '- "Tell me when X" or "remind me at Y" is a wait: wait_for. Aegis keeps it and looks for you while you do not run, and wakes you once, when it happens or when its deadline comes; then it is over. Never say you are watching something unless wait_for gave you a wait for it.',

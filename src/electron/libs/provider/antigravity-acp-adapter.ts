@@ -12,7 +12,9 @@ import {
 } from '../antigravity-cli';
 import { addAgentCost, costFields, emptyCostDetails } from '../agent-cost';
 import { AcpJsonRpcClient, AcpJsonRpcError, afterOutputEnds, type AcpJsonRpcIncomingRequest } from './acp-json-rpc-client';
-import { ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
+import { ACP_DESIGN_MCP_SERVER_NAME, ACP_DESIGN_MCP_TOOLS, createAcpDesignStdioMcpServer } from '../acp-design-mcp';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
 import { isPageReadTool } from '../../../shared/pages';
 import { WidgetDraftTracker } from '../widget-draft';
 import { splitJoinedAnswer } from '../../../shared/question-answers';
@@ -65,6 +67,11 @@ import type {
  *   updates (see openSelfTurn). Every model step ends with a `usage_update`;
  *   a step that calls tools sends the first call within 60 ms of it.
  * - agy exits by itself when its input closes.
+ * - Since agy 1.5.26 a client's MCP server is no longer loaded into the
+ *   prompt tool by tool: the model reaches it through agy's own
+ *   `call_mcp_tool` with { ServerName, ToolName, Arguments } (seen on
+ *   1.5.27). A call to Aegis's entry is read as the tool it names (see
+ *   unwrapAegisMcpCall); earlier versions name the tool directly.
  *
  * Usage boundary (Antigravity Additional Terms §6, updated Dec 1, 2026):
  * Google permits running the unmodified Antigravity harness through supported
@@ -445,6 +452,33 @@ function extractToolOutput(update: Record<string, unknown>): string {
     })
     .filter(Boolean)
     .join('\n');
+}
+
+/** agy's own tool for a call to an MCP server whose tools it did not load into the prompt. */
+const AGY_MCP_CALL_TOOL = 'call_mcp_tool';
+
+/**
+ * A `call_mcp_tool` aimed at Aegis's own entry, read as the tool it names
+ * with that tool's arguments, so it is named, answered and drafted like a
+ * direct call. agy marks every such call `execute`; the kind is dropped, or a
+ * page tool would be shown as a command. A call to another server, and
+ * anything that is not such a call, comes back as it is.
+ */
+export function unwrapAegisMcpCall<T extends Record<string, unknown>>(update: T): T {
+  if (getString(update.name) !== AGY_MCP_CALL_TOOL) return update;
+  const call = getRecord(update.rawInput) ?? getRecord(update.args);
+  if (!call || getString(call.ServerName) !== ACP_DESIGN_MCP_SERVER_NAME) return update;
+  const name = getString(call.ToolName).trim();
+  if (!name) return update;
+  let args = getRecord(call.Arguments);
+  if (!args && typeof call.Arguments === 'string') {
+    try {
+      args = getRecord(JSON.parse(call.Arguments));
+    } catch {
+      args = null;
+    }
+  }
+  return { ...update, name, kind: 'other', rawInput: args ?? {}, args: args ?? {} };
 }
 
 export function antigravityToolName(update: Record<string, unknown>): string {
@@ -1728,7 +1762,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     request: AcpJsonRpcIncomingRequest
   ): void {
     const params = getRecord(request.params);
-    const toolCall = getRecord(params?.toolCall) || {};
+    const toolCall = unwrapAegisMcpCall(getRecord(params?.toolCall) || {});
     const options = getArray(params?.options)
       .map((option): AcpPermissionOption | null => {
         const record = getRecord(option);
@@ -1751,7 +1785,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     const canvasTool = designToolNameOf(toolName) || designToolNameOf(toolCall.name) || designToolNameOf(toolCall.title);
     // Looking at the person's pages changes nothing either. Changing one asks.
     const readsPages = isPageReadTool(toolName) || isPageReadTool(toolCall.name) || isPageReadTool(toolCall.title);
-    if ((canvasTool && ACP_DESIGN_MCP_TOOLS.has(canvasTool)) || readsPages) {
+    const isMainBotTool = isMainBotSession(session.threadId) && (isMainBotToolName(toolName) || isMainBotToolName(toolCall.name) || isMainBotToolName(toolCall.title));
+    if ((canvasTool && ACP_DESIGN_MCP_TOOLS.has(canvasTool)) || readsPages || isMainBotTool) {
       const allowOptionId = this.resolveOptionId({ behavior: 'allow', updatedInput: {} }, options);
       if (allowOptionId) {
         rpc.respond(request.id, { outcome: { outcome: 'selected', optionId: allowOptionId } });
@@ -1852,7 +1887,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
 
   // ── Session updates ──────────────────────────────────────────────────────
 
-  private handleSessionUpdate(session: ActiveAntigravitySession, update: AntigravitySessionUpdate): void {
+  private handleSessionUpdate(session: ActiveAntigravitySession, received: AntigravitySessionUpdate): void {
+    const update = unwrapAegisMcpCall(received);
     const kind = update.sessionUpdate;
     // Read before the update is applied: whether this is a call not seen before.
     const callId = getString(update.toolCallId);

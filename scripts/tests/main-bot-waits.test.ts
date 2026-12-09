@@ -392,8 +392,8 @@ async function main() {
     assert.equal(world.told.length, 0);
     assert.match(bot.turnContext('main'), /"Checks on #12" \(w1, acme\/app#12: until its checks pass or a check fails, ends unheard .*, looked at just now\)/);
 
-    // A second wait on the same pull request shares the look.
-    ok(await bot.waitFor({ label: 'Review on #12', pr: 'acme/app#12', on: ['review'] }));
+    // A second wait on the same pull request shares the look, and wait_for accepts a session link for "task".
+    ok(await bot.waitFor({ label: 'Review on #12', pr: 'acme/app#12', on: ['review'], task: `aegis://sessions/${TASK_ID.toUpperCase()}` }));
     const before = world.asked.length;
     await bot.checkWaits({ all: true });
     assert.equal(world.asked.length, before, 'read a moment ago for the new wait: not again within the minute, whatever asks');
@@ -409,7 +409,7 @@ async function main() {
     const text = world.told[0].text;
     assert.match(text, /What you waited for happened: checks failed \(1 of 5: build\)\./);
     assert.match(text, /What Aegis read from GitHub at .*:\n- Pull request acme\/app#12 \(https:\/\/github\.com\/acme\/app\/pull\/12\): open, at commit aaaaaaa\.\n- Checks: 1 of 5 checks failing \(build\)\./);
-    assert.match(text, /It belongs to the task "Fix the export" \(aegis:\/\/sessions\/00000000-0000-4000-8000-000000000001\)\./);
+    assert.match(text, /It belongs to the task "Fix the export" \(aegis:\/\/sessions\/00000000-0000-4000-8000-000000000001, #101\)\./);
     assert.match(text, /you may send it that with message_task/);
     assert.deepEqual(world.announced.map((entry) => [entry.id, entry.kind, entry.reason, entry.notice]), [['w1', 'pr', 'event', 'Checks failed · 1 of 5 (build)']]);
     assert.equal(store.wait(2)?.status, 'waiting', 'the other wait on it goes on');

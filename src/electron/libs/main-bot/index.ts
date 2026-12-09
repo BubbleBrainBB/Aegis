@@ -4,10 +4,10 @@
 import { isHumanDrivenOnlyProvider } from '../../../shared/human-driven-providers';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { MAIN_BOT_NAME, MAIN_BOT_ROLE, mainBotWaitTitles, type MainBotTaskState, type MainBotWaitView } from '../../../shared/main-bot';
+import { MAIN_BOT_LIMITS, MAIN_BOT_NAME, MAIN_BOT_ROLE, mainBotHandoffLabel, mainBotHandoffPrompt, mainBotWaitTitles, stripMainBotHandoffTurns, type MainBotTaskState, type MainBotWaitView } from '../../../shared/main-bot';
 import { opensTurn } from '../../../shared/turn-boundary';
 import { parseTurnReport, turnReportTitle } from '../../../shared/turn-report';
-import type { AgentProvider, SessionContinuePayload, SessionStartPayload } from '../../../shared/types';
+import type { AgentProvider, SessionContinuePayload, SessionStartPayload, StreamMessage } from '../../../shared/types';
 import type { SessionRow } from '../../types';
 import { PROVIDER_LABELS, PROVIDERS, readDesktopPreferences, resolveAgent } from '../../feishu/agent-settings';
 import {
@@ -27,7 +27,7 @@ import { assistantText } from '../workflow/session-hooks';
 import { MainBotMemory } from './memory';
 import { MainBotService, NOT_SIGNED_IN, claudeForModel, localTaskState, type MainBotAgent, type MainBotBots, type MainBotChatLine, type MainBotDevice, type MainBotHost, type MainBotStart, type MainBotTask } from './service';
 import { MainBotStore, type MainBotDb } from './store';
-import { remoteStartSettings } from './start';
+import { localStartSettings, remoteStartSettings } from './start';
 import { setMainBotTools } from './tools';
 import { ghWaitProbes } from './wait-probes';
 
@@ -40,8 +40,10 @@ export interface MainBotDeps {
    * error (`startTaskSession`).
    */
   start(payload: SessionStartPayload): Promise<string | null>;
-  continue(payload: SessionContinuePayload): Promise<boolean>;
-  stop(sessionId: string): void;
+  continue(payload: SessionContinuePayload, options?: { silentHandoff?: boolean }): Promise<boolean>;
+  stop(sessionId: string, options?: { silentHandoff?: boolean }): void;
+  /** Whether the session currently owns an initialized agent thread or live runner. */
+  hasAgentThread?(sessionId: string): boolean;
   /** Sets a task's status as the person's Change status menu does, and tells the windows. */
   setTaskStatus(sessionId: string, status: 'review' | 'completed'): void;
   /** Whether a session waits for the user to approve something. */
@@ -95,33 +97,45 @@ export function mainBotSession(): SessionRow | undefined {
   }
 }
 
-/** The bot's conversation, made on first use. It runs on Bubble in a folder of its own, outside every project. */
-export function ensureMainBotSession(): SessionRow {
+/** The bot's conversation, made on first use. Runs on the configured agent (default Bubble) in a folder of its own, outside every project. */
+export function ensureMainBotSession(initialProvider: AgentProvider = 'bubble'): SessionRow {
   const existing = mainBotSession();
   if (existing) return existing;
   if (!deps) throw new Error('The main bot is not available yet.');
   const cwd = join(deps.userDataDir, 'main-bot');
   mkdirSync(cwd, { recursive: true });
+  const provider: AgentProvider = PROVIDERS.includes(initialProvider) && !isHumanDrivenOnlyProvider(initialProvider)
+    ? initialProvider
+    : 'bubble';
   // A conversation with no project: its folder is never offered as one.
-  const created = sessions.createSession({ title: MAIN_BOT_NAME, cwd, projectCwd: cwd, provider: 'bubble', isChat: true });
+  const created = sessions.createSession({ title: MAIN_BOT_NAME, cwd, projectCwd: cwd, provider, isChat: true });
   sessions.setSessionRole(created.id, MAIN_BOT_ROLE);
   return sessions.getSession(created.id) ?? created;
 }
 
 /** What the bot's agent reads besides the message, for a turn of its conversation; empty for any other. */
-export function mainBotTurnContext(sessionId: string): string {
+export function mainBotTurnContext(sessionId: string, options?: { includeRole?: boolean }): string {
   if (!service || mainBotSession()?.id !== sessionId) return '';
   try {
-    return service.turnContext(sessionId);
+    return service.turnContext(sessionId, { ...options, handoff: handingOff });
   } catch (error) {
     console.error('[main-bot] could not describe how things stand:', error);
     return '';
   }
 }
 
+/** The person switched the main bot's agent engine: reset per-thread tracking so the next turn briefs the new agent. */
+export function noteMainBotProviderChanged(hasHistory: boolean): void {
+  try {
+    service?.noteProviderChanged(hasHistory);
+  } catch (error) {
+    console.error('[main-bot] could not reset context for provider change:', error);
+  }
+}
+
 /** A turn of a conversation is about to be sent: the bot's own may have to start on a fresh context first. */
 export function prepareMainBotTurn(sessionId: string, typed = false): void {
-  if (!service || mainBotSession()?.id !== sessionId) return;
+  if (!service || mainBotSession()?.id !== sessionId || handingOff) return;
   try {
     service.beforeMainTurn(typed);
   } catch (error) {
@@ -146,16 +160,141 @@ export function refreshMainBotContext(): 'done' | 'pending' | 'unavailable' {
   }
 }
 
+/** While the bot is handed over to another agent: reports and ended waits are held for the new one. */
+let handingOff = false;
+let handoffStartedAt = 0;
+/** Assistant text segments emitted by the outgoing agent during the silent handoff turn, keyed by uuid so snapshots upsert while multi-step segments join in order. */
+const handoffReplies = new Map<string, string>();
+let handoffAnonSeq = 0;
+/** Told how the handoff turn ended, once the bot has settled it. */
+let handoffEnded: ((completed: boolean) => void) | null = null;
+
+/** Whether `sessionId` is currently running the silent main-bot agent handoff turn. */
+export function isMainBotHandingOff(sessionId: string): boolean {
+  return handingOff && mainBotSession()?.id === sessionId;
+}
+
+/** Captures the outgoing agent's handoff memo without persisting or broadcasting it to chat. */
+export function noteMainBotHandoffMessage(sessionId: string, message: StreamMessage): void {
+  if (!isMainBotHandingOff(sessionId) || message.parentToolUseId) return;
+  const text = assistantText(message).trim();
+  if (!text) return;
+  const rawUuid = (message as { uuid?: unknown }).uuid;
+  const key = typeof rawUuid === 'string' && rawUuid.trim() ? rawUuid.trim() : `anon-${++handoffAnonSeq}`;
+  handoffReplies.set(key, text);
+}
+
+function joinedHandoffReply(): string {
+  return [...handoffReplies.values()].join('\n\n').trim();
+}
+
+/**
+ * Before the bot moves to another agent: one silent turn on the agent it leaves,
+ * which alone still holds the whole conversation, in which it writes the next
+ * one a handoff (saved in main-bot meta and shown to the new agent in its recap,
+ * never shown in the chat). True when that turn completed; false when there was
+ * nothing to hand over, it could not run (the agent may be out of quota), or it
+ * took too long. Whatever the outcome, call mainBotHandoffDone once the move is
+ * made or given up.
+ */
+export async function handOffMainBot(nextAgentLabel: string): Promise<boolean> {
+  const row = mainBotSession();
+  const needs = deps;
+  if (!needs || !row || handingOff) return false;
+  if (!stripMainBotHandoffTurns(sessions.getSessionHistory(row.id)).some((message) => message.type === 'user_prompt')) return false;
+  // An intermediate agent that has not completed a briefed turn yet (or holds no
+  // thread at all) never owned the conversation: cold-spawning it would only
+  // overwrite the firsthand handoff already preserved in meta.
+  if ((service && !service.canWriteHandoff()) || (needs.hasAgentThread && !needs.hasAgentThread(row.id))) {
+    service?.retargetHandoff(nextAgentLabel);
+    return false;
+  }
+  handingOff = true;
+  handoffStartedAt = Date.now();
+  handoffReplies.clear();
+  handoffAnonSeq = 0;
+  let finish: (completed: boolean) => void = () => {};
+  const ended = new Promise<boolean>((resolve) => {
+    finish = (completed) => {
+      handoffEnded = null;
+      resolve(completed);
+    };
+  });
+  handoffEnded = finish;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const sent = await needs.continue(
+      {
+        sessionId: row.id,
+        prompt: mainBotHandoffLabel(nextAgentLabel),
+        effectivePrompt: mainBotHandoffPrompt(nextAgentLabel),
+        workflowPrompt: 'follow-up',
+      } as SessionContinuePayload,
+      { silentHandoff: true },
+    );
+    if (!sent) return false;
+    timer = setTimeout(() => {
+      console.warn('[main-bot] the handoff took too long; moving without it.');
+      needs.stop(row.id, { silentHandoff: true });
+      finish(false);
+    }, MAIN_BOT_LIMITS.handoffMs);
+    timer.unref?.();
+    const completed = await ended;
+    const memo = joinedHandoffReply();
+    if (completed && memo) {
+      service?.saveHandoff(nextAgentLabel, memo);
+    }
+    return completed;
+  } catch (error) {
+    console.error('[main-bot] could not write a handoff:', error);
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+    handoffEnded = null;
+  }
+}
+
+/** Flush reports or waits held while Aegis was switching agents. */
+export function deliverMainBotPending(): void {
+  void service?.deliver().catch((failure) => console.error('[main-bot] could not deliver after a handoff:', failure));
+}
+
+/** The move the handoff was for was made, or given up: what was held goes to the bot now. */
+export function mainBotHandoffDone(options?: { deferDeliver?: boolean }): void {
+  if (!handingOff) return;
+  handingOff = false;
+  handoffStartedAt = 0;
+  handoffReplies.clear();
+  handoffAnonSeq = 0;
+  if (!options?.deferDeliver) {
+    deliverMainBotPending();
+  }
+}
+
 /** A turn ended on this Mac: the bot's own, or a task's it may be waiting on. */
-export function noteMainBotTurnEnded(sessionId: string, status: 'completed' | 'error' | 'stopped', error?: string): void {
+export function noteMainBotTurnEnded(
+  sessionId: string,
+  status: 'completed' | 'error' | 'stopped',
+  error?: string,
+  options?: { handoff?: boolean },
+): void {
   const bot = service;
   if (!bot) return;
   const main = mainBotSession()?.id === sessionId;
+  // Capture synchronously: a timed-out handoff clears `handingOff` before the
+  // next macrotask runs, and its delayed stop must still settle as a handoff.
+  const handoff = Boolean(main && (options?.handoff || handingOff));
+  const notifyHandoffEnded = handoff ? handoffEnded : null;
   // After the rest of the turn's teardown, so the conversation reads as idle once it is.
   setTimeout(() => {
-    (main ? bot.onMainTurnEnded(status) : bot.onTaskTurnEnded(sessionId, status, error)).catch((failure) => {
-      console.error('[main-bot] could not handle a turn end:', failure);
-    });
+    (main ? bot.onMainTurnEnded(status, { handoff }) : bot.onTaskTurnEnded(sessionId, status, error))
+      .catch((failure) => {
+        console.error('[main-bot] could not handle a turn end:', failure);
+      })
+      .finally(() => {
+        // A handoff is over once its turn is settled, so the move finds the bot idle.
+        if (handoff) notifyHandoffEnded?.(status === 'completed');
+      });
   }, 0);
 }
 
@@ -404,14 +543,16 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
     return createRemoteTask(input.device.id, {
       projectId: input.project.remoteId,
       provider,
-      prompt: input.effectivePrompt,
+      prompt: input.prompt,
+      brief: input.effectivePrompt,
+      title: input.title,
       worktree: input.worktree,
       ...(settings ? { settings } : {}),
     });
   }
   // The same model, permission mode and effort the composer would start this agent with.
   const desktop = readDesktopPreferences(join(needs.userDataDir, 'renderer-state.json'));
-  const agent = resolveAgent({ provider, ...(input.model ? { model: input.model } : {}) }, desktop);
+  const settings = localStartSettings(provider, input.model, input.usualModel === true, desktop);
   const cwd = input.project?.path;
   const payload: SessionStartPayload = {
     title: input.title,
@@ -424,7 +565,7 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
     teamMode: 'solo',
     teamId: null,
     ...(cwd ? { cwd, projectCwd: cwd, createIsolatedWorkspace: input.worktree || undefined } : { chat: true }),
-    ...withoutPlanMode(agent.payload),
+    ...withoutPlanMode(settings),
     ...(cwd ? await needs.startExtras(provider, input.prompt, cwd).catch(() => ({})) : {}),
   } as SessionStartPayload;
   try {
@@ -463,6 +604,13 @@ async function lastTurn(taskId: string): Promise<{ asked: string | null; reply: 
 function mainState(): ReturnType<MainBotHost['main']> {
   const row = mainBotSession();
   if (!row) return null;
+  if (handingOff) {
+    return {
+      id: row.id,
+      busy: row.status === 'running',
+      turn: { startedAt: handoffStartedAt, typed: false, wait: false, handoff: true },
+    };
+  }
   // Asked on every tool call, of a conversation that only grows: its last prompts, not its history.
   const opener = sessions.getLatestUserPrompts(row.id, 20).find((message) => opensTurn(message));
   return {
@@ -544,7 +692,8 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
     ...(needs.bots ? { bots: needs.bots } : {}),
     tellMain: (label, text) => {
       const row = mainBotSession();
-      if (!row) return Promise.resolve(false);
+      // Held while the bot is handed over: it goes to the new agent (mainBotHandoffDone).
+      if (!row || handingOff) return Promise.resolve(false);
       return needs.continue({ sessionId: row.id, prompt: label, effectivePrompt: text, workflowPrompt: 'follow-up' } as SessionContinuePayload);
     },
   };

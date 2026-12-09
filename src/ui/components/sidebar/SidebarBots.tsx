@@ -5,16 +5,16 @@ import { useAppStore } from '../../store/useAppStore';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
 import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/useFollowUpStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
-import { useMinuteClock } from '../../hooks/useMinuteClock';
-import { formatAge, isActiveTaskState, NEEDS_YOU_LABEL, type SidebarSessionState } from '../../utils/sidebar-view';
+import { isActiveTaskState, NEEDS_YOU_LABEL, type SidebarSessionState } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf } from '../../utils/task-state';
 import type { SessionView } from '../../types';
 import { BotAvatar } from '../bots/BotAvatar';
 import { openCreateBotDialog } from '../bots/BotDialog';
-import { Plus } from '../icons';
+import { ChevronRight, Plus } from '../icons';
 import { ActiveTaskRow, useTaskStateSources } from './SidebarActiveTasks';
 
 const TREE_LINE = 'border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)]';
+const BOTS_LIST_ID = 'sidebar-bots-list';
 
 /**
  * The sidebar's Bots: the main bot first, which manages the others, then
@@ -27,11 +27,15 @@ export function SidebarBots() {
   useEffect(() => ensureBotsLoaded(), []);
   const bots = useBotStore((state) => state.bots);
   const botTasks = useBotStore((state) => state.tasks);
+  const collapsedBotIds = useBotStore((state) => state.collapsedBotIds);
+  const sectionCollapsed = useBotStore((state) => state.sidebarSectionCollapsed);
+  const toggleSectionCollapsed = useBotStore((state) => state.toggleSidebarSectionCollapsed);
   const sessions = useAppStore((state) => state.sessions);
   const proposals = useFollowUpStore((state) => state.proposals);
   const parents = useMemo(() => subSessionParents(proposals), [proposals]);
   const sources = useTaskStateSources();
   const { prsBySession } = sources;
+  const collapsedSet = useMemo(() => new Set(collapsedBotIds), [collapsedBotIds]);
 
   const rows = useMemo(() => {
     const byBotSession = new Map<string, SessionView[]>();
@@ -58,17 +62,37 @@ export function SidebarBots() {
       const session = sessions[bot.sessionId];
       if (!session) return [];
       const started = byBotSession.get(bot.sessionId) ?? [];
-      const work = [...started, ...(given.get(bot.id) ?? []).filter((task) => !started.includes(task))].sort(
-        (left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt),
-      );
-      return [{ bot, session, work }];
+      const work = [...started, ...(given.get(bot.id) ?? []).filter((task) => !started.includes(task))]
+        .sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt))
+        .map((child) => ({ session: child, state: taskStateOf(child, sources) }));
+      return [{ bot, session, state: taskStateOf(session, sources), work }];
     });
   }, [bots, botTasks, sessions, parents, sources]);
 
   return (
-    <div data-sidebar-bots>
-      <div className="group/bots flex items-center pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-bots-heading>
-        <span className="min-w-0 flex-1">Bots</span>
+    <div data-sidebar-bots className="flex min-h-0 flex-col">
+      <div className="group/bots flex flex-shrink-0 items-center gap-1 pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-bots-heading>
+        <button
+          type="button"
+          data-bots-toggle
+          aria-expanded={!sectionCollapsed}
+          aria-controls={!sectionCollapsed ? BOTS_LIST_ID : undefined}
+          aria-label={sectionCollapsed ? 'Expand Bots' : 'Collapse Bots'}
+          title={sectionCollapsed ? 'Expand Bots' : 'Collapse Bots'}
+          onClick={toggleSectionCollapsed}
+          className="no-drag -my-0.5 -ml-1 flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left font-medium text-[var(--text-secondary)] outline-none transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] focus-visible:bg-[var(--sidebar-item-hover)] focus-visible:text-[var(--text-primary)]"
+        >
+          Bots
+          <ChevronRight
+            aria-hidden="true"
+            className={`h-3 w-3 flex-shrink-0 text-[var(--text-muted)] transition-[transform,opacity] duration-150 ${
+              sectionCollapsed
+                ? 'opacity-100'
+                : 'rotate-90 opacity-60 group-hover/bots:opacity-100 group-focus-within/bots:opacity-100'
+            }`}
+            strokeWidth={1.8}
+          />
+        </button>
         <button
           type="button"
           aria-label="New bot"
@@ -80,31 +104,52 @@ export function SidebarBots() {
           <Plus className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="space-y-0.5 px-2">
-        <MainBotRow />
-        {rows.map(({ bot, session, work }) => (
-          <div key={bot.id} data-bot-family={bot.id}>
-            <BotRow bot={bot} session={session} state={taskStateOf(session, sources)} />
-            {work.map((child, index) => (
-              <div key={child.id} className="relative">
-                <ActiveTaskRow
-                  session={child}
-                  state={taskStateOf(child, sources)}
-                  naturalState={naturalTaskStateOf(child, sources)}
-                  pullRequests={prsBySession[child.id] ?? undefined}
-                  nested
+      {!sectionCollapsed ? (
+        <div
+          id={BOTS_LIST_ID}
+          data-bots-list
+          className="sidebar-scrollbar max-h-[48vh] space-y-0.5 overflow-y-auto overflow-x-hidden px-2"
+        >
+          <MainBotRow />
+          {rows.map(({ bot, session, state, work }) => {
+            const collapsed = collapsedSet.has(bot.id);
+            const tasksListId = `sidebar-bot-tasks-${bot.id}`;
+            return (
+              <div key={bot.id} data-bot-family={bot.id}>
+                <BotRow
+                  bot={bot}
+                  session={session}
+                  state={state}
+                  hasWork={work.length > 0}
+                  collapsed={collapsed}
+                  tasksListId={tasksListId}
                 />
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
-                    index === work.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
-                  }`}
-                />
+                {work.length > 0 && !collapsed ? (
+                  <div id={tasksListId} data-bot-tasks={bot.id}>
+                    {work.map(({ session: child, state: childState }, index) => (
+                      <div key={child.id} className="relative">
+                        <ActiveTaskRow
+                          session={child}
+                          state={childState}
+                          naturalState={naturalTaskStateOf(child, sources)}
+                          pullRequests={prsBySession[child.id] ?? undefined}
+                          nested
+                        />
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
+                            index === work.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
+                          }`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
-            ))}
-          </div>
-        ))}
-      </div>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -139,16 +184,32 @@ const MainBotRow = memo(function MainBotRow() {
   );
 });
 
-const BotRow = memo(function BotRow({ bot, session, state }: { bot: BotInfo; session: SessionView; state: SidebarSessionState | null }) {
+const BotRow = memo(function BotRow({
+  bot,
+  session,
+  state,
+  hasWork,
+  collapsed,
+  tasksListId,
+}: {
+  bot: BotInfo;
+  session: SessionView;
+  state: SidebarSessionState | null;
+  hasWork: boolean;
+  collapsed: boolean;
+  tasksListId: string;
+}) {
   const selected = useAppStore((s) => s.activeSessionId === session.id && s.activeWorkspace === 'chat' && !s.showSettings && !s.showNewSession);
   const { openMenu } = useSessionActionsMenu(session);
-  const now = useMinuteClock();
+  const expanded = !collapsed;
+
   return (
     <div
       role="button"
       tabIndex={0}
       data-session-id={session.id}
       data-bot-row={bot.id}
+      data-bot-tasks-collapsed={hasWork ? String(collapsed) : undefined}
       data-task-state={state ?? undefined}
       aria-current={selected ? 'page' : undefined}
       title={bot.instructions || undefined}
@@ -156,7 +217,13 @@ const BotRow = memo(function BotRow({ bot, session, state }: { bot: BotInfo; ses
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter') openTask(session.id);
-        else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        else if (hasWork && event.key === 'ArrowLeft' && !collapsed) {
+          event.preventDefault();
+          useBotStore.getState().setBotCollapsed(bot.id, true);
+        } else if (hasWork && event.key === 'ArrowRight' && collapsed) {
+          event.preventDefault();
+          useBotStore.getState().setBotCollapsed(bot.id, false);
+        } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           void openMenu({ x: rect.left + 12, y: rect.bottom });
@@ -179,11 +246,32 @@ const BotRow = memo(function BotRow({ bot, session, state }: { bot: BotInfo; ses
         <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>{NEEDS_YOU_LABEL}</span>
       ) : state === 'running' ? (
         <span className="flex-shrink-0 text-[12px] text-[var(--text-muted)]" data-bot-working>Working</span>
-      ) : (
-        <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
-          {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
-        </span>
-      )}
+      ) : null}
+      {hasWork ? (
+        <button
+          type="button"
+          data-bot-tasks-toggle={bot.id}
+          aria-expanded={expanded}
+          aria-controls={expanded ? tasksListId : undefined}
+          aria-label={collapsed ? `Show ${bot.name} tasks` : `Hide ${bot.name} tasks`}
+          title={collapsed ? 'Show tasks' : 'Hide tasks'}
+          onClick={(event) => {
+            event.stopPropagation();
+            useBotStore.getState().toggleBotCollapsed(bot.id);
+          }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+          }}
+          className="no-drag -mr-1 inline-flex h-[22px] w-[22px] flex-shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] outline-none transition-colors duration-150 hover:bg-[var(--sidebar-item-active)] hover:text-[var(--text-primary)] focus-visible:bg-[var(--sidebar-item-active)] focus-visible:text-[var(--text-primary)]"
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={`h-3.5 w-3.5 flex-shrink-0 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+            strokeWidth={1.8}
+          />
+        </button>
+      ) : null}
     </div>
   );
 });

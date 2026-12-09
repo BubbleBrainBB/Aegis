@@ -5,7 +5,7 @@ import { DesignCommentPromptRow } from './design/DesignCommentPromptRow';
 import { SubSessionBriefCard } from './follow-up/SubSessionPromptRows';
 import { isDeliveredResultLabel } from '../../shared/follow-up';
 import { BOT_CREATED_LABEL } from '../../shared/bots';
-import { mainBotWaitTitles } from '../../shared/main-bot';
+import { mainBotHandoffTarget, mainBotWaitTitles } from '../../shared/main-bot';
 import { WaitOverRow } from './main-bot/MainBotWaits';
 import { DesignSelectionTag } from './design/DesignSelectionChip';
 import { useDesignStore } from '../store/useDesignStore';
@@ -99,7 +99,8 @@ export function MessageCard({
       if (message.workflowPrompt === 'follow-up') {
         // A result coming back adds no row: the card that sent the work out
         // already shows how it stands, and the answer says what came back.
-        if (isDeliveredResultLabel(message.prompt)) return null;
+        // Internal main-bot agent handoffs never render in chat either.
+        if (isDeliveredResultLabel(message.prompt) || mainBotHandoffTarget(message.prompt) !== null) return null;
         // A wait of the main bot that ended: Aegis woke it, and says for what.
         const waited = mainBotWaitTitles(message.prompt);
         if (waited) return <WaitOverRow titles={waited} />;

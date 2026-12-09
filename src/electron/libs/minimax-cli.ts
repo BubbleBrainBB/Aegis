@@ -158,8 +158,9 @@ async function probeMinimaxAuth(): Promise<MinimaxRuntimeStatus['authState']> {
 }
 
 /** Shared and briefly cached: the picker, settings and every turn gate ask at once. */
-export async function getMinimaxRuntimeStatus(): Promise<MinimaxRuntimeStatus> {
-  if (statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
+/** `force`: look now, past the brief cache, as when someone may just have signed in. */
+export async function getMinimaxRuntimeStatus(force = false): Promise<MinimaxRuntimeStatus> {
+  if (!force && statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
     return statusCache.status;
   }
   if (statusInflight) {

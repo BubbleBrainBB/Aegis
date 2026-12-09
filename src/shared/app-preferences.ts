@@ -1,4 +1,21 @@
 import { normalizeShortcutOverrides, type ShortcutOverrides } from './keyboard-shortcuts';
+import type { AgentProvider } from './types';
+
+const VALID_MAIN_BOT_PROVIDERS: readonly AgentProvider[] = [
+  'claude',
+  'codex',
+  'opencode',
+  'kimi',
+  'grok',
+  'pi',
+  'qoder',
+  'bubble',
+  'deepseek',
+  'devin',
+  'mimo',
+  'minimax',
+  'antigravity',
+];
 
 export type EnterBehavior = 'enter' | 'multiline' | 'modifier';
 export interface AppPreferences {
@@ -22,6 +39,10 @@ export interface AppPreferences {
   antigravityCliPath: string;
   /** Copy gitignored local files (.env, node_modules, builds) into new worktrees. */
   copyWorktreeEnvironment: boolean;
+  /** The agent engine that drives Aegis (the main bot). */
+  mainBotProvider: AgentProvider;
+  /** The person picked that agent on Aegis's first-run screen (or changed it since): the screen is not shown again. */
+  mainBotAgentChosen: boolean;
 }
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -34,6 +55,8 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   chatsFolder: '',
   antigravityCliPath: '',
   copyWorktreeEnvironment: true,
+  mainBotProvider: 'bubble',
+  mainBotAgentChosen: false,
 };
 
 export function normalizeAppPreferences(value: unknown): AppPreferences {
@@ -57,6 +80,10 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
   if (input.diffMarkers === 'signs') result.diffMarkers = 'signs';
   if (typeof input.chatsFolder === 'string' && input.chatsFolder.length <= 4096 && (input.chatsFolder === '' || /^(\/|[A-Za-z]:[\\/])/.test(input.chatsFolder))) result.chatsFolder = input.chatsFolder;
   if (typeof input.antigravityCliPath === 'string' && input.antigravityCliPath.length <= 4096 && (input.antigravityCliPath === '' || /^(\/|[A-Za-z]:[\\/])/.test(input.antigravityCliPath))) result.antigravityCliPath = input.antigravityCliPath;
+  if (typeof input.mainBotProvider === 'string' && (VALID_MAIN_BOT_PROVIDERS as readonly string[]).includes(input.mainBotProvider)) {
+    result.mainBotProvider = input.mainBotProvider as AgentProvider;
+  }
+  if (input.mainBotAgentChosen === true) result.mainBotAgentChosen = true;
   return result;
 }
 

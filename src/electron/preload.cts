@@ -289,6 +289,7 @@ contextBridge.exposeInMainWorld('electron', {
   },
 
   openMainBot: () => ipcRenderer.invoke('main-bot-open'),
+  setMainBotProvider: (provider: string, model?: string | null) => ipcRenderer.invoke('main-bot-set-provider', provider, model),
   getMainBotSessionId: () => ipcRenderer.invoke('main-bot-session-id'),
   refreshMainBotContext: () => ipcRenderer.invoke('main-bot-refresh-context'),
   mainBotWorkflowCards: () => ipcRenderer.invoke('main-bot-workflow-cards'),

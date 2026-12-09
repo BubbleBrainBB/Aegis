@@ -1,6 +1,9 @@
 import { CompactionTracker } from './compaction-tracker';
 import { WidgetDraftTracker } from '../widget-draft';
 import { kimiQuestionAnswers, kimiQuestionInput, kimiQuestionItems, type KimiQuestionItem } from './kimi-questions';
+import { isMainBotToolName } from '../../../shared/main-bot';
+import { isMainBotSession } from '../main-bot/tools';
+import { syncKimiMainBotProjectMcp } from '../session-http-server';
 import { EventEmitter } from 'events';
 import { readFileSync, statSync } from 'fs';
 import { isAbsolute } from 'path';
@@ -379,6 +382,11 @@ export class KimiServerAdapter implements ProviderAdapter {
   }
 
   async startSession(input: ProviderSessionStartInput): Promise<ProviderSession> {
+    if (isMainBotSession(input.threadId) && input.cwd) {
+      await syncKimiMainBotProjectMcp(input.cwd, input.threadId).catch((error) => {
+        console.warn('[KimiServerAdapter] could not write main-bot project MCP config:', error);
+      });
+    }
     await this.manager.ensureDaemon();
 
     let providerSessionId = '';
@@ -1538,6 +1546,14 @@ export class KimiServerAdapter implements ProviderAdapter {
 
     const toolName = getString(payload.toolName) || getString(payload.tool_name) || 'KimiTool';
     const action = getString(payload.action) || `${toolName} approval request`;
+    if (isMainBotSession(session.threadId) && (isMainBotToolName(toolName) || isMainBotToolName(action))) {
+      void this.manager
+        .resolveApproval(session.providerSessionId, approvalId, { decision: 'approved' })
+        .catch((error) => {
+          console.warn('[KimiServerAdapter] automatic main-bot approval reply failed:', error);
+        });
+      return;
+    }
     const display = isRecord(payload.display)
       ? payload.display
       : isRecord(payload.tool_input_display)

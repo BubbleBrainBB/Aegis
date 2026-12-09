@@ -37,9 +37,19 @@ sessions.deleteSession(second.id);
 const third = create('Third');
 assert.equal(third.task_number, 3);
 
-// An agent reads a task by the number the user typed, with or without its "#".
+// An agent reads a task by the number the user typed, with or without its "#",
+// or by its session id / aegis://sessions/<id> (or Markdown) link.
 sessions.addMessage(first.id, { type: 'user_prompt', prompt: 'the code word is pineapple-42', createdAt: 10 });
-for (const reference of ['1', '#1', ' #1 ', first.id]) {
+for (const reference of [
+  '1',
+  '#1',
+  ' #1 ',
+  first.id,
+  first.id.toUpperCase(),
+  `aegis://sessions/${first.id}`,
+  `aegis://sessions/${first.id.toUpperCase()}`,
+  `[First](aegis://sessions/${first.id})`,
+]) {
   const read = readReferencedSession(reference);
   assert.deepEqual([read.session.id, read.session.number, read.messages[0].text], [first.id, 1, 'the code word is pineapple-42'], reference);
 }

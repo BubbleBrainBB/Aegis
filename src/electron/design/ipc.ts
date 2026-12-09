@@ -4,6 +4,7 @@ import { isAbsolute } from "path";
 import { randomUUID } from "crypto";
 import { strToU8, zipSync } from "fflate";
 import { ipcMainHandle } from "../util";
+import { clearDocumentChecks } from "./check-tracker";
 import { designPdf, getDesignRepository, packForDesign, previewDesign, renderSystemFor } from "./service";
 import { buildPptx, type PptxSlide } from "./pptx";
 import { prepareDesignImage } from "./images";
@@ -85,7 +86,10 @@ export function registerDesignIpc() {
     list: (sessionId) => Promise.resolve(getDesignRepository().list(sessionId)),
     listAll: () => Promise.resolve(getDesignRepository().listAll()),
     join: (x) => Promise.resolve(getDesignRepository().join(x.sessionId, x.documentId)),
-    remove: (x) => Promise.resolve(getDesignRepository().deleteDocument(x.documentId)),
+    remove: (x) => {
+      clearDocumentChecks(x.documentId);
+      return Promise.resolve(getDesignRepository().deleteDocument(x.documentId));
+    },
     create: async (x) =>
       getDesignRepository().create(
         x.sessionId,

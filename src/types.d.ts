@@ -208,6 +208,11 @@ declare global {
       restore: (pageId: string, revision: number) => Promise<import('./shared/pages').PageResult<{ page: import('./shared/pages').PageDocument }>>;
     };
     openMainBot: () => Promise<SessionInfo>;
+    /** Switch Aegis (the main bot) to another agent engine in place without altering local agent config. */
+    setMainBotProvider: (
+      provider: import('./shared/types').AgentProvider,
+      model?: string | null,
+    ) => Promise<{ ok: true; session: SessionInfo | null } | { ok: false; error: string }>;
     getMainBotSessionId: () => Promise<string | null>;
     /** Put the main bot's agent on an empty thread: done now, or with its next turn while one runs. */
     refreshMainBotContext: () => Promise<'done' | 'pending' | 'unavailable'>;

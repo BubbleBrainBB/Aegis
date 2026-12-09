@@ -37,7 +37,7 @@ import { toast } from 'sonner';
 import { useAppStore } from '../store/useAppStore';
 import { OutlineRail } from './OutlineRail';
 import { livePreviewMath, MarkdownRenderedWidget } from './markdown-live-preview-widgets';
-import { createMediaSourceButton, mediaSourceIsActive, moveThroughMedia, type MediaSourceRange } from './markdown-media-interaction';
+import { createMediaSourceButton, mapMediaSourceRanges, mediaSourceIsActive, moveThroughMedia, wasMediaSourceRevealed, type MediaSourceRange } from './markdown-media-interaction';
 import { collectHtmlPreviews, isMarkdownVideo, MarkdownVideoWidget, markdownWikiEmbeds, type VideoPreview } from './markdown-html-preview';
 import {
   BulletWidget,
@@ -258,6 +258,7 @@ const markdownImageSourceCache = new Map<string, MarkdownImageSourceCacheEntry>(
 
 type LivePreviewDecorationState = {
   decorations: DecorationSet;
+  revealedMedia: MediaSourceRange[];
   pointerSelecting: boolean;
 };
 
@@ -1773,8 +1774,14 @@ function addInlineMarkdownDecorations(
   }
 }
 
-function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: string): DecorationSet {
+function buildLivePreviewDecorations(
+  state: EditorState,
+  cwd: string,
+  filePath: string,
+  previousRevealedMedia: MediaSourceRange[] = [],
+): { decorations: DecorationSet; revealedMedia: MediaSourceRange[] } {
   const decorations: Array<Range<Decoration>> = [];
+  const revealedMedia: MediaSourceRange[] = [];
   const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const frontmatter = findFrontmatterBlock(state);
   const focused = !!state.field(markdownFocusField, false);
@@ -1788,7 +1795,9 @@ function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: 
     // Reuse the preview at the end of its source in both modes. Only the source
     // text toggles, so editing cannot collapse or reload the media.
     const mediaSource = block ? { from, to } : undefined;
-    if (state.field(markdownEngagedField, false) && mediaSourceIsActive(state, from, to)) {
+    const previouslyRevealed = wasMediaSourceRevealed(previousRevealedMedia, from, to);
+    if (state.field(markdownEngagedField, false) && mediaSourceIsActive(state, from, to, previouslyRevealed)) {
+      revealedMedia.push({ from, to });
       decorations.push(Decoration.widget({ block, side: 1, widget, mediaSource }).range(to));
     } else {
       decorations.push(Decoration.replace({ block, widget, mediaSource }).range(from, to));
@@ -1976,7 +1985,7 @@ function buildLivePreviewDecorations(state: EditorState, cwd: string, filePath: 
   }
   const flashPos = state.field(headingFlashField, false);
   if (typeof flashPos === 'number') line(Math.min(flashPos, state.doc.length), 'aegis-cm-heading-flash');
-  return Decoration.set(decorations, true);
+  return { decorations: Decoration.set(decorations, true), revealedMedia };
 }
 
 const headingFlashField = StateField.define<number | null>({
@@ -1992,8 +2001,10 @@ const headingFlashField = StateField.define<number | null>({
 function createLivePreviewDecorationsField(cwd: string, filePath: string): StateField<LivePreviewDecorationState> {
   return StateField.define<LivePreviewDecorationState>({
     create(state) {
+      const built = buildLivePreviewDecorations(state, cwd, filePath);
       return {
-        decorations: buildLivePreviewDecorations(state, cwd, filePath),
+        decorations: built.decorations,
+        revealedMedia: built.revealedMedia,
         pointerSelecting: false,
       };
     },
@@ -2002,19 +2013,31 @@ function createLivePreviewDecorationsField(cwd: string, filePath: string): State
       const nextPointerSelecting = pointerSelectingEffect
         ? pointerSelectingEffect.value
         : value.pointerSelecting;
+      const mappedRevealedMedia = transaction.docChanged
+        ? mapMediaSourceRanges(value.revealedMedia, transaction.changes)
+        : value.revealedMedia;
 
       if (nextPointerSelecting) {
+        if (transaction.docChanged) {
+          const built = buildLivePreviewDecorations(transaction.state, cwd, filePath, mappedRevealedMedia);
+          return {
+            decorations: built.decorations,
+            revealedMedia: built.revealedMedia,
+            pointerSelecting: true,
+          };
+        }
         return {
-          decorations: transaction.docChanged
-            ? buildLivePreviewDecorations(transaction.state, cwd, filePath)
-            : value.decorations.map(transaction.changes),
+          decorations: value.decorations.map(transaction.changes),
+          revealedMedia: mappedRevealedMedia,
           pointerSelecting: true,
         };
       }
 
       if (value.pointerSelecting !== nextPointerSelecting) {
+        const built = buildLivePreviewDecorations(transaction.state, cwd, filePath, mappedRevealedMedia);
         return {
-          decorations: buildLivePreviewDecorations(transaction.state, cwd, filePath),
+          decorations: built.decorations,
+          revealedMedia: built.revealedMedia,
           pointerSelecting: false,
         };
       }
@@ -2023,13 +2046,16 @@ function createLivePreviewDecorationsField(cwd: string, filePath: string): State
         || transaction.selection
         || transaction.effects.some((effect) => effect.is(markdownHeadingFlashEffect) || effect.is(markdownFocusEffect));
       if (shouldRebuild) {
+        const built = buildLivePreviewDecorations(transaction.state, cwd, filePath, mappedRevealedMedia);
         return {
-          decorations: buildLivePreviewDecorations(transaction.state, cwd, filePath),
+          decorations: built.decorations,
+          revealedMedia: built.revealedMedia,
           pointerSelecting: false,
         };
       }
       return {
         decorations: value.decorations.map(transaction.changes),
+        revealedMedia: mappedRevealedMedia,
         pointerSelecting: false,
       };
     },

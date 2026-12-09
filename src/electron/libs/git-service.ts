@@ -23,7 +23,9 @@ type GitStreamOutcome = 'ended' | 'stopped' | 'timeout';
  * Runs git and hands each NUL-separated record of its output to `onRecord` as
  * it arrives, so output of any size is never held whole. `onRecord` returns
  * false to stop git there. Resolves with how the run ended; rejects when git
- * itself fails.
+ * itself fails. With no time left (`timeoutMs` of 0 or less) the run is a
+ * timeout whatever git manages to write: a 0 ms timer is about a millisecond
+ * long, and a quick git on a fast machine finishes inside it.
  */
 function streamGitRecords(
   cwd: string,
@@ -41,7 +43,8 @@ function streamGitRecords(
       outcome = reason;
       child.kill();
     };
-    const timer = setTimeout(() => stop('timeout'), timeoutMs);
+    const timer = timeoutMs > 0 ? setTimeout(() => stop('timeout'), timeoutMs) : undefined;
+    if (!timer) stop('timeout');
     child.stdout.on('data', (chunk: Buffer) => {
       let start = 0;
       while (outcome === 'ended') {
