@@ -451,6 +451,29 @@ app.whenReady().then(async () => {
     assert.ok(!handedCleanHtml.includes('data-aegis-node-id'));
     assert.ok(handedCleanHtml.includes(`./images/${photoAssetId}.jpg`));
 
+    // Interactive dot-matrix board in `clean-html` format retains runtime, logic, props & @keyframes (and writes clean source/).
+    const dotRes = JSON.parse((await runDesignTool('design_update', 's1', {
+      documentId: created.id,
+      operationId: 'p2-dot-matrix-clean-html',
+      operations: [{
+        type: 'add',
+        name: 'Dot Matrix Motion',
+        width: 640,
+        height: 400,
+        html: '<style>.col.head{animation:meter .8s step-end infinite}@keyframes meter{0%{height:6px}100%{height:30px}}</style><div class="dots"><i data-aegis-for="(lv,i) in levels" class="col {{ playing && i===0 ? \'head\' : \'\' }}"></i></div>',
+        js: 'class Board extends AegisBoard { state = { playing: true }; }',
+        props: { levels: { type: 'list', default: [1, 3, 5] } },
+      }],
+    })).text);
+    const dotBoard = dotRes.boards.find((b) => b.name === 'Dot Matrix Motion');
+    const dotHandoff = handOffDesign({ sessionId: 's1', documentId: created.id, boardIds: [dotBoard.id], format: 'clean-html' });
+    const dotHtml = fs.readFileSync(path.join(projectDir, dotHandoff.folder, 'dot-matrix-motion.html'), 'utf8');
+    assert.match(dotHtml, /data-aegis-runtime[^>]*data-mode="play"/, 'interactive clean-html embeds play runtime');
+    assert.match(dotHtml, /text\/x-aegis-logic/, 'interactive clean-html keeps board logic');
+    assert.match(dotHtml, /@keyframes meter/, 'interactive clean-html keeps @keyframes');
+    assert.ok(!dotHtml.includes('data-aegis-node-id="aegis-layer-'), 'interactive clean-html strips canvas layer IDs');
+    assert.ok(dotHandoff.files.some((f) => f.endsWith(path.join('source', 'dot-matrix-motion.html'))), 'interactive clean-html emits source/');
+
     console.log('PASS design phase 2: keyless design_photos (Openverse/Wikimedia/Unsplash/SSRF/abort), render-checks (WCAG contrast/aspect ratio/tiny text/mobile tap), prototype flow graph + tokenDrift + sync_tokens, clean-html & react handoff');
   } catch (error) {
     console.error(error);

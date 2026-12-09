@@ -66,6 +66,20 @@ function declaredSize(b: Buffer, mime: string): { width: number; height: number 
   return null;
 }
 
+/** Sniff PNG/JPEG/GIF/WebP magic bytes and reject pixel bombs (> 50 MP) before nativeImage decodes them. */
+export function assertSafeRasterDimensions(bytes: Buffer): void {
+  let mime = "";
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) mime = "image/png";
+  else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mime = "image/jpeg";
+  else if (bytes.length >= 6 && bytes.toString("ascii", 0, 3) === "GIF") mime = "image/gif";
+  else if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") mime = "image/webp";
+  if (!mime) return;
+  const declared = declaredSize(bytes, mime);
+  if (declared && declared.width * declared.height > MAX_PIXELS) {
+    throw new Error(`That image is ${declared.width} × ${declared.height} pixels; images must be at most ${MAX_PIXELS / 1_000_000} megapixels.`);
+  }
+}
+
 export function prepareDesignImage(input: { path?: string; dataUrl?: string; bytes?: Uint8Array; mime?: string; name?: string }): DesignImage {
   let bytes: Buffer;
   let mime: string;

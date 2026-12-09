@@ -15,6 +15,8 @@ export const DESIGN_ADD_IMAGE_TOOL = 'design_add_image';
 export const DESIGN_LOGOS_TOOL = 'design_logos';
 export const DESIGN_BACKGROUNDS_TOOL = 'design_backgrounds';
 export const DESIGN_PHOTOS_TOOL = 'design_photos';
+export const DESIGN_GENERATE_IMAGE_TOOL = 'design_generate_image';
+export const DESIGN_EXTRACT_STYLE_TOOL = 'design_extract_style';
 /** Design projects: folders of files the agent writes with its own tools (src/electron/design/project). */
 export const DESIGN_PROJECT_CREATE_TOOL = 'design_project_create';
 export const DESIGN_SHOW_TOOL = 'design_show';
@@ -41,6 +43,8 @@ export const DESIGN_CANVAS_TOOL_NAMES = [
   DESIGN_LOGOS_TOOL,
   DESIGN_BACKGROUNDS_TOOL,
   DESIGN_PHOTOS_TOOL,
+  DESIGN_GENERATE_IMAGE_TOOL,
+  DESIGN_EXTRACT_STYLE_TOOL,
 ] as const;
 export type DesignCanvasToolName = (typeof DESIGN_CANVAS_TOOL_NAMES)[number];
 

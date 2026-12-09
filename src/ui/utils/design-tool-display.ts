@@ -1,6 +1,6 @@
 import {
   DESIGN_COMMENTS_TOOL, DESIGN_CREATE_TOOL, DESIGN_GUIDE_TOOL, DESIGN_PREVIEW_TOOL, DESIGN_READ_TOOL,
-  DESIGN_REPLY_TOOL, DESIGN_RESOURCES_TOOL, DESIGN_STARTER_TOOL, DESIGN_SYSTEM_CHECK_TOOL, DESIGN_ADD_IMAGE_TOOL, DESIGN_ICONS_TOOL, DESIGN_LOGOS_TOOL, DESIGN_BACKGROUNDS_TOOL, DESIGN_PHOTOS_TOOL, DESIGN_UPDATE_TOOL, DESIGN_VERIFY_TOOL,
+  DESIGN_REPLY_TOOL, DESIGN_RESOURCES_TOOL, DESIGN_STARTER_TOOL, DESIGN_SYSTEM_CHECK_TOOL, DESIGN_ADD_IMAGE_TOOL, DESIGN_ICONS_TOOL, DESIGN_LOGOS_TOOL, DESIGN_BACKGROUNDS_TOOL, DESIGN_PHOTOS_TOOL, DESIGN_GENERATE_IMAGE_TOOL, DESIGN_EXTRACT_STYLE_TOOL, DESIGN_UPDATE_TOOL, DESIGN_VERIFY_TOOL,
   DESIGN_PROJECT_CREATE_TOOL, DESIGN_SHOW_TOOL, DESIGN_READY_TOOL, DESIGN_SKILL_TOOL, DESIGN_STARTER_COPY_TOOL, DESIGN_VERSIONS_TOOL, DESIGN_VERSION_TOOL, designToolNameOf,
 } from '../../shared/design-tools';
 import type { ToolStatus } from '../types';
@@ -78,6 +78,18 @@ export function designToolDisplay(name: string, input: unknown, status: ToolStat
         verb: text(args.selectId) ? (pending ? 'Adding' : 'Added') : pending ? 'Searching' : 'Searched',
         target: text(args.selectId) ? `photo ${text(args.selectId)}` : text(args.query) ? `photos for ${text(args.query)}` : 'photography',
       };
+    case DESIGN_GENERATE_IMAGE_TOOL:
+      return {
+        verb: pending ? 'Generating' : 'Generated',
+        target: text(args.name) || (text(args.style) ? `${text(args.style)} visual` : 'custom visual'),
+      };
+    case DESIGN_EXTRACT_STYLE_TOOL: {
+      const fileName = text(args.path).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      return {
+        verb: pending ? 'Sampling' : 'Sampled',
+        target: fileName ? `style from ${fileName}` : 'reference style',
+      };
+    }
     case DESIGN_PROJECT_CREATE_TOOL:
       return { verb: pending ? 'Creating design' : 'Created design', target: text(args.title) || 'a design' };
     case DESIGN_SHOW_TOOL:

@@ -2,6 +2,8 @@ import { BoardNameInput } from "./BoardNameInput";
 import { useMemo } from "react";
 import type { DesignBoard, DesignOperation } from "../../../shared/design-types";
 import { readBoardBackground, setBoardBackground } from "../../../shared/design-layers";
+import { readBoardTokens } from "../../../shared/design-tokens";
+import type { TokenDriftItem } from "../../../shared/design-token-sync";
 import { isImeComposing } from "../../utils/ime";
 import { BoardComponentSection } from "./BoardComponentSection";
 import { BoardSlidesSection } from "./BoardSlidesSection";
@@ -23,6 +25,8 @@ export function BoardDesignTab({
   onFitHeight,
   onExport,
   onShowSlide,
+  tokenDrift,
+  onSyncTokens,
 }: {
   board: DesignBoard;
   revision: number;
@@ -33,8 +37,13 @@ export function BoardDesignTab({
   onExport(): void;
   /** Show a deck's slide on the canvas. */
   onShowSlide?(index: number): void;
+  /** Drifted :root tokens across boards in this document. */
+  tokenDrift?: TokenDriftItem[];
+  /** Propagate this board's :root tokens across all other boards. */
+  onSyncTokens?(): void;
 }) {
   const background = useMemo(() => readBoardBackground(board.html) ?? "", [board.html]);
+  const boardTokenCount = useMemo(() => readBoardTokens(board.html).length, [board.html]);
   const place = (patch: Partial<Pick<DesignBoard, "name" | "width" | "height">>) =>
     void onUpdate([
       { type: "placement", boardId: board.id, expectedRevision: board.placementRevision, ...patch },
@@ -135,6 +144,19 @@ export function BoardDesignTab({
       </section>
       <BoardSlidesSection board={board} can={can} onUpdate={onUpdate} onShowSlide={(i) => onShowSlide?.(i)} />
       <BoardComponentSection board={board} can={can} onUpdate={onUpdate} />
+      {tokenDrift && tokenDrift.length > 0 && boardTokenCount > 0 && onSyncTokens && (
+        <section className="design-section design-drift-card">
+          <h4>Tokens</h4>
+          <p className="design-drift-note">
+            {tokenDrift.length} token{tokenDrift.length === 1 ? "" : "s"} differ across boards (
+            {tokenDrift.slice(0, 3).map((t) => t.token).join(", ")}
+            {tokenDrift.length > 3 ? ", …" : ""}).
+          </p>
+          <button className="design-secondary" disabled={!can} onClick={onSyncTokens}>
+            Sync tokens from {board.name}
+          </button>
+        </section>
+      )}
       <section className="design-section">
         <h4>Export</h4>
         <button className="design-secondary" disabled={busy} onClick={onExport}>

@@ -544,9 +544,23 @@ export async function bundleStandaloneProjectHtml(folder: string, pagePath: stri
     }
   };
 
-  const inlineCssUrls = async (css: string, cssDir: string): Promise<string> => {
-    const matches = [...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)];
+  const inlineCss = async (css: string, cssDir: string, seen = new Set<string>()): Promise<string> => {
     let out = css;
+    // Inline local @import rules before url() rewriting so imported @keyframes / variables survive offline.
+    const importMatches = [...out.matchAll(/@import\s+(?:url\(\s*)?(['"])([^'"]+)\1(?:\s*\))?([^;]*);/gi)];
+    for (const m of importMatches) {
+      const local = await resolveLocal(m[2], cssDir);
+      if (!local || seen.has(local)) continue;
+      const imported = await fs.readFile(local, "utf8").catch(() => null);
+      if (imported === null) continue;
+      const nextSeen = new Set(seen);
+      nextSeen.add(local);
+      const resolved = await inlineCss(imported, dirname(local), nextSeen);
+      const media = m[3].trim();
+      const wrapped = media ? `@media ${media} {\n${resolved}\n}` : resolved;
+      out = out.replace(m[0], () => wrapped);
+    }
+    const matches = [...out.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)];
     for (const m of matches) {
       const local = await resolveLocal(m[2], cssDir);
       if (!local) continue;
@@ -554,10 +568,19 @@ export async function bundleStandaloneProjectHtml(folder: string, pagePath: stri
       if (!mime) continue;
       const bytes = await fs.readFile(local).catch(() => null);
       if (!bytes || bytes.length > 4_000_000) continue;
-      out = out.replace(m[0], `url("data:${mime};base64,${bytes.toString("base64")}")`);
+      out = out.replace(m[0], () => `url("data:${mime};base64,${bytes.toString("base64")}")`);
     }
     return out;
   };
+
+  // Inline local @import / url() inside existing <style> blocks
+  const styleMatches = [...html.matchAll(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi)];
+  for (const m of styleMatches) {
+    const inlined = await inlineCss(m[2], pageDir);
+    if (inlined !== m[2]) {
+      html = html.replace(m[0], () => `${m[1]}${inlined.replace(/<\/style/gi, "<\\/style")}${m[3]}`);
+    }
+  }
 
   // Inline <link rel="stylesheet" href="...">
   const linkMatches = [...html.matchAll(/<link\b[^>]*\brel=["']stylesheet["'][^>]*>/gi)];
@@ -568,22 +591,46 @@ export async function bundleStandaloneProjectHtml(folder: string, pagePath: stri
     if (!local) continue;
     const css = await fs.readFile(local, "utf8").catch(() => null);
     if (css === null) continue;
-    const inlinedCss = await inlineCssUrls(css, dirname(local));
+    const inlinedCss = await inlineCss(css, dirname(local), new Set([local]));
     html = html.replace(m[0], () => `<style>\n${inlinedCss.replace(/<\/style/gi, "<\\/style")}\n</style>`);
   }
 
   // Inline local <script ... src="..."> (leaves https://unpkg.com CDN scripts intact)
+  const deferredScripts: string[] = [];
   const scriptMatches = [...html.matchAll(/<script\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>\s*<\/script>/gi)];
   for (const m of scriptMatches) {
     const local = await resolveLocal(m[2], pageDir);
     if (!local) continue;
     const code = await fs.readFile(local, "utf8").catch(() => null);
     if (code === null) continue;
-    const attrs = `${m[1]} ${m[3]}`.replace(/\s+/g, " ").trim();
-    html = html.replace(
-      m[0],
-      () => `<script${attrs ? ` ${attrs}` : ""}>\n${code.replace(/<\/script/gi, "<\\/script")}\n</script>`,
-    );
+    const rawAttrs = `${m[1]} ${m[3]}`;
+    const typeMatch = /\btype=["']([^"']+)["']/i.exec(rawAttrs);
+    const scriptType = typeMatch?.[1].trim().toLowerCase() ?? "";
+    const isDeferredClassic =
+      /\bdefer(?:\s*=\s*(?:["'][^"']*["']|[^\s>]+))?(?=\s|$)/i.test(rawAttrs) &&
+      scriptType !== "module" &&
+      scriptType !== "text/babel";
+    const attrs = rawAttrs
+      .replace(/\b(?:defer|async)\b(?:\s*=\s*(?:["'][^"']*["']|[^\s>]+))?/gi, "")
+      .replace(/\b(?:integrity|crossorigin)\s*=\s*(?:["'][^"']*["']|[^\s>]+)/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const tag = `<script${attrs ? ` ${attrs}` : ""}>\n${code.replace(/<\/script/gi, "<\\/script")}\n</script>`;
+    if (isDeferredClassic) {
+      // Inline classic scripts ignore `defer`; move them before </body> so DOM/canvas queries succeed.
+      html = html.replace(m[0], () => "");
+      deferredScripts.push(tag);
+    } else {
+      html = html.replace(m[0], () => tag);
+    }
+  }
+  if (deferredScripts.length) {
+    const block = deferredScripts.join("\n");
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, () => `${block}\n</body>`);
+    } else {
+      html += `\n${block}`;
+    }
   }
 
   // Inline local <img src="..."> as data URLs

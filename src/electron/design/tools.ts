@@ -20,6 +20,8 @@ import {
   searchBackgrounds,
 } from './backgrounds';
 import { browsePhotos, downloadSelectedPhoto, type PhotoOrientation } from './photos';
+import { GEN_IMAGE_ASPECTS, GEN_IMAGE_STYLES, generateDesignImage, type GenImageAspect, type GenImageStyle } from './generate-image';
+import { extractStyleFromFile, extractStyleFromImageBytes } from './extract-style';
 import { boardFlowWarnings, detectTokenDrift, extractDocumentFlows, syncBoardTokens } from './flow';
 import { readBoardTokens } from '../../shared/design-tokens';
 import { FIT_AXES, type FitAxes } from './fit';
@@ -28,7 +30,7 @@ import { noteDesignMutation, noteDesignPreview, noteDesignVerify, pendingDesignP
 import { designGuideStyle, designResources } from './system-guide';
 import { DESIGN_STARTER_DESCRIPTION, DESIGN_STARTER_KINDS, designStarterText } from './starters';
 import {
-  DESIGN_BACKGROUNDS_TOOL, DESIGN_COMMENTS_TOOL, DESIGN_CREATE_TOOL, DESIGN_GUIDE_TOOL, DESIGN_LOGOS_TOOL, DESIGN_PHOTOS_TOOL, DESIGN_PREVIEW_TOOL, DESIGN_READ_TOOL,
+  DESIGN_BACKGROUNDS_TOOL, DESIGN_COMMENTS_TOOL, DESIGN_CREATE_TOOL, DESIGN_EXTRACT_STYLE_TOOL, DESIGN_GENERATE_IMAGE_TOOL, DESIGN_GUIDE_TOOL, DESIGN_LOGOS_TOOL, DESIGN_PHOTOS_TOOL, DESIGN_PREVIEW_TOOL, DESIGN_READ_TOOL,
   DESIGN_REPLY_TOOL, DESIGN_RESOURCES_TOOL, DESIGN_STARTER_TOOL, DESIGN_ADD_IMAGE_TOOL, DESIGN_ICONS_TOOL, DESIGN_SYSTEM_CHECK_TOOL, DESIGN_UPDATE_TOOL, DESIGN_VERIFY_TOOL, type DesignToolName,
 } from '../../shared/design-tools';
 import type { DesignAuthor, DesignUpdate } from '../../shared/design-types';
@@ -1066,6 +1068,132 @@ const specs: DesignToolSpec[] = [
       };
     },
   },
+  {
+    name: DESIGN_GENERATE_IMAGE_TOOL,
+    description: 'Generate a bespoke visual (3D product render, editorial illustration, mascot, custom hero visual) using the user’s configured image-generation key (OpenAI, Gemini Imagen, or AEGIS_IMAGE_API_URL) and register it directly on the design as offline aegis-asset:img_…, returning a preview thumbnail so you can inspect the result. Use design_photos for real photography and design_backgrounds for atmospheric backdrops first; use design_generate_image when stock photography cannot express a bespoke subject. If no API key is configured, it returns clear fallback guidance without failing.',
+    compactDescription:
+      'Generate a bespoke visual (3D render, illustration, mascot, hero art) with configured image API key and register directly on the design as aegis-asset:img_… with preview thumbnail.',
+    readOnly: false,
+    openWorld: true,
+    shape: {
+      documentId: z.string().describe('The design to register the generated image on.'),
+      prompt: z.string().describe('Clear visual art-direction prompt describing the subject, lighting, framing, and mood.'),
+      style: z.enum(GEN_IMAGE_STYLES).optional().describe('Visual style preset: editorial-photo, 3d-product, illustration, abstract-backdrop, icon-mascot.'),
+      aspectRatio: z.enum(GEN_IMAGE_ASPECTS).optional().describe('Target aspect ratio: 16:9, 4:3, 1:1, 3:4, 9:16 (default 16:9).'),
+      palette: z.array(z.string()).max(4).optional().describe('Up to 4 hex or color names from your board palette for visual harmony.'),
+      name: z.string().optional().describe('Short descriptive asset filename label.'),
+    },
+    compactShape: {
+      documentId: z.string(),
+      prompt: z.string(),
+      style: z.enum(GEN_IMAGE_STYLES).optional(),
+      aspectRatio: z.enum(GEN_IMAGE_ASPECTS).optional(),
+      palette: z.array(z.string()).optional(),
+      name: z.string().optional(),
+    },
+    jsonSchema: object(
+      {
+        documentId: { type: 'string', description: 'The design to register the generated image on.' },
+        prompt: { type: 'string', description: 'Visual art-direction prompt describing the subject, lighting, framing, and mood.' },
+        style: { type: 'string', enum: [...GEN_IMAGE_STYLES], description: 'Visual style preset.' },
+        aspectRatio: { type: 'string', enum: [...GEN_IMAGE_ASPECTS], description: 'Target aspect ratio (default 16:9).' },
+        palette: { type: 'array', items: string, maxItems: 4, description: 'Board palette hex/color hints for harmony.' },
+        name: { type: 'string', description: 'Short descriptive asset label.' },
+      },
+      ['documentId', 'prompt'],
+    ),
+    async run(sessionId, a, { signal }) {
+      const repo = getDesignRepository();
+      // Validate documentId access BEFORE firing any billable external API request.
+      repo.assetList(sessionId, a.documentId);
+      const gen = await generateDesignImage({
+        prompt: String(a.prompt ?? ''),
+        style: a.style as GenImageStyle | undefined,
+        aspectRatio: a.aspectRatio as GenImageAspect | undefined,
+        palette: Array.isArray(a.palette) ? a.palette.map(String) : undefined,
+        signal,
+      });
+      if (!gen.ok) {
+        if (gen.reason === 'provider_error') throw new Error(gen.message);
+        return { guide: gen.message };
+      }
+      const label = (typeof a.name === 'string' && a.name.trim()) ? a.name.trim() : 'generated-visual';
+      const escAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const image = prepareDesignImage({ dataUrl: gen.dataUrl, name: label });
+      const info = repo.addAsset(sessionId, a.documentId, image);
+      const ref = `aegis-asset:${info.id}`;
+      return {
+        guide: [
+          `Generated "${label}" (${gen.width}×${gen.height}, via ${gen.provider}${gen.cached ? ', cached' : ''}) and registered as ${ref}.`,
+          `Inspect the attached thumbnail before placing. Ready markup:`,
+          `<img src="${ref}" alt="${escAttr(label)}" style="width:100%;height:100%;object-fit:cover;display:block">`,
+        ].join('\n'),
+        ...(gen.thumbBase64 ? { images: [{ mimeType: 'image/jpeg' as const, data: gen.thumbBase64 }] } : {}),
+      };
+    },
+  },
+  {
+    name: DESIGN_EXTRACT_STYLE_TOOL,
+    description: 'Extract an exact visual style brief (ground, surface, ink, muted ink, up to 2 chromatic accents in hex + OKLCH, light/dark tone, visual density, and a ready-to-paste :root CSS token block) offline from any local PNG/JPEG reference screenshot or registered raster design asset. Use this when the user provides a reference screenshot or asks to match a specific visual mood so your palette and density stay grounded in real measurements rather than guesses.',
+    compactDescription:
+      'Extract exact palette (hex + OKLCH), light/dark tone, visual density, and ready :root CSS tokens offline from a local PNG/JPEG reference image or registered raster asset.',
+    readOnly: true,
+    shape: {
+      path: z.string().optional().describe('Absolute path to a local reference image (.png, .jpg, .jpeg).'),
+      documentId: z.string().optional().describe('Design document id when sampling a registered assetId instead of a local path.'),
+      assetId: z.string().optional().describe('Registered raster asset id (img_… or aegis-asset:img_…) inside documentId.'),
+    },
+    compactShape: {
+      path: z.string().optional(),
+      documentId: z.string().optional(),
+      assetId: z.string().optional(),
+    },
+    jsonSchema: object(
+      {
+        path: { type: 'string', description: 'Absolute path to a local reference image (.png, .jpg, .jpeg).' },
+        documentId: { type: 'string', description: 'Design document id when sampling an assetId.' },
+        assetId: { type: 'string', description: 'Registered raster asset id (img_… or aegis-asset:img_…).' },
+      },
+      [],
+    ),
+    run(sessionId, a) {
+      let extracted;
+      if (typeof a.path === 'string' && a.path.trim()) {
+        extracted = extractStyleFromFile(a.path);
+      } else if (typeof a.documentId === 'string' && a.documentId.trim() && typeof a.assetId === 'string' && a.assetId.trim()) {
+        const docId = a.documentId.trim();
+        const cleanId = a.assetId.trim().replace(/^aegis-asset:/, '');
+        if (!cleanId) throw new Error('Pass a valid non-empty assetId (e.g. img_…).');
+        const data = getDesignRepository().assetData(sessionId, docId, [cleanId]);
+        const dataUrl = data[cleanId];
+        if (!dataUrl) throw new Error(`Asset "${cleanId}" not found on design ${docId}.`);
+        if (/^data:image\/svg\+xml/i.test(dataUrl)) {
+          throw new Error(`Asset "${cleanId}" is an SVG; design_extract_style samples raster PNG/JPEG images.`);
+        }
+        const comma = dataUrl.indexOf(',');
+        if (comma < 0) throw new Error(`Asset "${cleanId}" has invalid data URL.`);
+        extracted = extractStyleFromImageBytes(Buffer.from(dataUrl.slice(comma + 1), 'base64'));
+      } else {
+        throw new Error('Pass either an absolute local PNG/JPEG path, or documentId + assetId.');
+      }
+      const accentText = extracted.accents.length
+        ? extracted.accents.map((x, i) => `accent${i ? `-${i + 1}` : ''}: ${x.hex} (${x.oklch})`).join(' · ')
+        : 'none (monochrome / low-chroma)';
+      return {
+        guide: [
+          `Reference style summary (${extracted.width}×${extracted.height}, ${extracted.orientation}):`,
+          `- Tone: ${extracted.tone} · Density: ${extracted.density} (edge energy ${extracted.edgeEnergy})`,
+          `- Ground: ${extracted.ground.hex} (${extracted.ground.oklch}) · Surface: ${extracted.surface.hex} (${extracted.surface.oklch})`,
+          `- Ink: ${extracted.ink.hex} · Muted ink: ${extracted.inkMuted.hex}`,
+          `- Accents: ${accentText}`,
+          '',
+          'Ready :root tokens (adapt to the user’s subject rather than copying reference content):',
+          extracted.rootCss,
+        ].join('\n'),
+        ...(extracted.thumbBase64 ? { images: [{ mimeType: 'image/jpeg' as const, data: extracted.thumbBase64 }] } : {}),
+      };
+    },
+  },
   ...projectToolSpecs({ author: agentAuthor, request: (sessionId) => promptSource(sessionId) }),
 ];
 
@@ -1091,7 +1219,7 @@ export async function runDesignTool(
         image: { mimeType: 'image/png', data: p.dataUrl.split(',')[1] },
       };
     }
-    if (name === DESIGN_GUIDE_TOOL || name === DESIGN_RESOURCES_TOOL || name === DESIGN_STARTER_TOOL || name === DESIGN_SYSTEM_CHECK_TOOL || name === DESIGN_VERIFY_TOOL || name === DESIGN_ICONS_TOOL || name === DESIGN_ADD_IMAGE_TOOL || name === DESIGN_LOGOS_TOOL || name === DESIGN_BACKGROUNDS_TOOL || name === DESIGN_PHOTOS_TOOL) {
+    if (name === DESIGN_GUIDE_TOOL || name === DESIGN_RESOURCES_TOOL || name === DESIGN_STARTER_TOOL || name === DESIGN_SYSTEM_CHECK_TOOL || name === DESIGN_VERIFY_TOOL || name === DESIGN_ICONS_TOOL || name === DESIGN_ADD_IMAGE_TOOL || name === DESIGN_LOGOS_TOOL || name === DESIGN_BACKGROUNDS_TOOL || name === DESIGN_PHOTOS_TOOL || name === DESIGN_GENERATE_IMAGE_TOOL || name === DESIGN_EXTRACT_STYLE_TOOL) {
       const r = result as { guide: string; images?: DesignToolImage[] };
       return {
         text: r.guide,

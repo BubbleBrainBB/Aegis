@@ -64,7 +64,9 @@ async function runAsyncChecks() {
   const dir = mkdtempSync(join(tmpdir(), "aegis-studio-test-"));
   try {
     mkdirSync(join(dir, "assets"), { recursive: true });
-    writeFileSync(join(dir, "styles.css"), `:root { --accent: #d94e34; } body { color: var(--accent); }`, "utf8");
+    writeFileSync(join(dir, "motion.css"), `@keyframes dotPulse { 0% { opacity: 0.3; } 100% { opacity: 1; } }`, "utf8");
+    writeFileSync(join(dir, "styles.css"), `@import "./motion.css";\n:root { --accent: #d94e34; } body { color: var(--accent); }`, "utf8");
+    writeFileSync(join(dir, "dots.js"), `const c = document.getElementById("dots"); requestAnimationFrame(() => c);`, "utf8");
     writeFileSync(join(dir, "app.jsx"), `function App() { return <h1>Podcast</h1>; }`, "utf8");
     writeFileSync(join(dir, "assets", "dot.svg"), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle cx="2" cy="2" r="2"/></svg>`, "utf8");
     writeFileSync(
@@ -72,8 +74,9 @@ async function runAsyncChecks() {
       [
         `<!doctype html><html><head>`,
         `<link rel="stylesheet" href="styles.css">`,
+        `<script defer src="dots.js"></script>`,
         `<script src="https://unpkg.com/react@18.3.1/umd/react.development.js"></script>`,
-        `</head><body><img src="assets/dot.svg" alt="dot"><script type="text/babel" src="app.jsx"></script></body></html>`,
+        `</head><body><canvas id="dots" width="120" height="30"></canvas><img src="assets/dot.svg" alt="dot"><script type="text/babel" src="app.jsx"></script></body></html>`,
       ].join("\n"),
       "utf8",
     );
@@ -86,10 +89,15 @@ async function runAsyncChecks() {
     assert.doesNotMatch(brief, /color=#d94e34/, "updated same key in place");
 
     const standalone = await bundleStandaloneProjectHtml(dir, "AI Podcast iOS.html");
-    assert.match(standalone, /<style>\s*:root \{ --accent: #d94e34; \}/);
+    assert.match(standalone, /@keyframes dotPulse/, "inlines local @import stylesheets with @keyframes");
+    assert.match(standalone, /<style>[\s\S]*:root \{ --accent: #d94e34; \}/);
     assert.match(standalone, /<script type="text\/babel">\s*function App\(\)/);
     assert.match(standalone, /data:image\/svg\+xml;base64,/);
     assert.match(standalone, /https:\/\/unpkg\.com\/react@18\.3\.1/, "keeps external CDN script intact");
+    assert.ok(
+      standalone.indexOf('<canvas id="dots"') < standalone.indexOf('document.getElementById("dots")'),
+      "deferred classic canvas animation script is relocated after DOM elements so canvas queries succeed",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

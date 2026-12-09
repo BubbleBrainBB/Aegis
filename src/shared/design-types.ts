@@ -407,6 +407,7 @@ export interface DesignAPI {
   /** Writes chosen boards and a README into the project (.aegis/design/<design>/) for implementing. */
   handoff(input: { sessionId: string; documentId: string; boardIds?: string[]; format?: "reference" | "clean-html" | "react" }): Promise<{
     folder: string;
+    absoluteFolder?: string;
     files: string[];
     boards: { name: string; file: string; width: number; height: number }[];
   }>;
