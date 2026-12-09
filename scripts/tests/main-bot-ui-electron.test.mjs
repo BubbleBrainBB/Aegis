@@ -21,7 +21,7 @@ const harness = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Tooltip} from '@base-ui-components/react/tooltip';
-import {SidebarActiveTasks} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
+import {SidebarActiveSection} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
 import {MainBotTaskLine, formatMainBotMessageError} from '/src/ui/components/main-bot/MainBotTaskLine.tsx';
 import {MainBotTaskChip} from '/src/ui/components/main-bot/MainBotTaskChip.tsx';
 import {MainBotWorkflowCards} from '/src/ui/components/main-bot/MainBotWorkflowCards.tsx';
@@ -76,7 +76,7 @@ function GrowingTrace(){const [model,setModel]=React.useState({...liveRetryModel
 function Cards(){const busy=useAppStore(s=>s.sessions.main?.status==='running');return <MainBotWorkflowCards messageCount={0} busy={busy}/>}
 function Harness(){
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
- <aside className="aegis-sidebar" style={{width:250,flexShrink:0,padding:8,background:'var(--app-sidebar-panel)'}}><SidebarActiveTasks/></aside>
+ <aside className="aegis-sidebar" style={{width:250,flexShrink:0,padding:8,background:'var(--app-sidebar-panel)'}}><SidebarActiveSection/></aside>
  <main style={{flex:1,padding:'20px 28px',overflow:'auto'}}>
   <div data-qa="rows" style={{maxWidth:560}}>
    <MainBotTaskChip input={{title:'Fix black screen after rotation',prompt:'x'}} resultText={started('t1','Fix black screen after rotation')}/>

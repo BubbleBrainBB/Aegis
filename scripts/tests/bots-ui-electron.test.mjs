@@ -26,7 +26,7 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Tooltip} from '@base-ui-components/react/tooltip';
 import {Toaster} from 'sonner';
-import {SidebarActiveTasks} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
+import {SidebarActiveSection} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
 import {SidebarBots} from '/src/ui/components/sidebar/SidebarBots.tsx';
 import {EnvironmentBotSection, EnvironmentBotTaskSection} from '/src/ui/components/bots/EnvironmentBotSection.tsx';
 import {SubSessionCard} from '/src/ui/components/follow-up/SubSessionCard.tsx';
@@ -67,8 +67,7 @@ function Harness(){
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
  <aside className="aegis-sidebar" style={{width:250,flexShrink:0,padding:'8px 0',background:'var(--app-sidebar-panel)'}}>
   <SidebarBots/>
-  <div className="pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]">Active</div>
-  <div className="px-2"><SidebarActiveTasks/></div>
+  <SidebarActiveSection/>
  </aside>
  <main style={{flex:1,padding:'20px 28px',overflow:'auto'}}>
   <div data-qa="title" style={{display:'flex',height:40,alignItems:'center'}}><SessionTitleActions session={release} showMenu={false} tasksCrumb/></div>

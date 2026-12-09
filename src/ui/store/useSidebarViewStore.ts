@@ -32,6 +32,12 @@ interface SidebarViewStore extends SidebarViewOptions {
   taskFilter: TaskFilter;
   setTaskFilter: (filter: TaskFilter) => void;
   setOption: <K extends keyof SidebarViewOptions>(key: K, value: SidebarViewOptions[K]) => void;
+  /**
+   * Whether the sidebar's Active section is folded to its heading. Persisted,
+   * like the Bots section's fold, and left alone by reset (it is not a My Tasks view option).
+   */
+  activeSectionCollapsed: boolean;
+  toggleActiveSectionCollapsed: () => void;
   toggleStateView: () => void;
   reset: () => void;
 }
@@ -63,6 +69,9 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
       taskFilter: 'all',
       setTaskFilter: (taskFilter) => set({ taskFilter }),
       setOption: (key, value) => set({ [key]: value } as Partial<SidebarViewStore>),
+      activeSectionCollapsed: false,
+      toggleActiveSectionCollapsed: () =>
+        set((state) => ({ activeSectionCollapsed: !state.activeSectionCollapsed })),
       toggleStateView: () =>
         set((state) =>
           state.groupBy === 'state'
@@ -86,8 +95,8 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
           sortBy: !saved.sortBy || saved.sortBy === 'updated' ? 'state' as const : saved.sortBy,
         };
       },
-      partialize: ({ layout, status, project, activity, groupBy, subGroupBy, sortBy, showSubSessions, showEmptyGroups, properties, previousGroupBy }) => ({
-        layout, status, project, activity, groupBy, subGroupBy, sortBy, showSubSessions, showEmptyGroups, properties, previousGroupBy,
+      partialize: ({ layout, status, project, activity, groupBy, subGroupBy, sortBy, showSubSessions, showEmptyGroups, properties, previousGroupBy, activeSectionCollapsed }) => ({
+        layout, status, project, activity, groupBy, subGroupBy, sortBy, showSubSessions, showEmptyGroups, properties, previousGroupBy, activeSectionCollapsed,
       }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<SidebarViewStore> & { showPullRequests?: unknown };
@@ -109,6 +118,7 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
           showSubSessions: typeof saved.showSubSessions === 'boolean' ? saved.showSubSessions : current.showSubSessions,
           showEmptyGroups: typeof saved.showEmptyGroups === 'boolean' ? saved.showEmptyGroups : current.showEmptyGroups,
           properties,
+          activeSectionCollapsed: typeof saved.activeSectionCollapsed === 'boolean' ? saved.activeSectionCollapsed : current.activeSectionCollapsed,
         };
       },
     }
