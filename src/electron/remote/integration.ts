@@ -7,6 +7,7 @@ import { canonicalProjectPath } from "../libs/project-paths";
 import { ipcMainHandle } from "../util";
 import { RemoteGateway, type RemoteRuntime } from "./gateway";
 import { RemoteJournal } from "./journal";
+import { describeError } from "./log-error";
 import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
 import { parseTurnReport } from "../../shared/turn-report";
@@ -355,10 +356,19 @@ export function setupRemoteIPC(
     },
   );
   if (existsSync(file)) {
+    // Opening the key store and starting the connections fail for different
+    // reasons; say which, with the error itself (credentials masked).
+    let remote: RemoteGateway;
     try {
-      get().connect();
-    } catch {
-      console.warn("Remote companion disabled: key store could not be opened");
+      remote = get();
+    } catch (error) {
+      console.warn(`Remote companion disabled: key store could not be opened: ${describeError(error)}`);
+      return;
+    }
+    try {
+      remote.connect();
+    } catch (error) {
+      console.error(`Remote companion could not start: ${describeError(error)}`);
     }
   }
 }

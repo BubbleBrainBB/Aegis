@@ -3,7 +3,9 @@ import { listProjectDir, readProjectFile, searchProjectFiles } from "./project-f
 import { networkInterfaces } from "os";
 import { join } from "path";
 import type { AddressInfo } from "net";
-import WebSocket from "ws";
+// The server class is a named export: under esbuild's "import" condition (the
+// packaged main bundle) ws's default export is the client class alone, with no `.Server`.
+import WebSocket, { WebSocketServer } from "ws";
 import { RemoteJournal } from "./journal";
 import { PLAN_LIMIT, planOf, promptFields, remotePrompt, resolvePrompt, type RemoteResolution } from "./prompts";
 import { defaultRelay, hostProof, identityKeys, lanToken, machineName, pushRequest, relayHttpOrigin, roomFor } from "./relay-auth";
@@ -183,7 +185,7 @@ export class RemoteGateway {
   private stateDirty = false;
   private historyDirty = new Set<string>();
   private liveDirty = new Set<string>();
-  private lanServer?: WebSocket.Server;
+  private lanServer?: WebSocketServer;
   private lanHeartbeat?: ReturnType<typeof setInterval>;
   private pendingCommands = new Set<string>();
   private uploads = new Map<string, { peer: string; name: string; total: number; parts: Buffer[]; bytes: number; at: number }>();
@@ -412,7 +414,7 @@ export class RemoteGateway {
     const config = this.journal.state.config;
     const lan = this.runtime.lan ?? { host: "0.0.0.0" };
     if (this.lanServer || !config?.enabled || lan === false) return;
-    const server = new WebSocket.Server({
+    const server = new WebSocketServer({
       host: lan.host,
       port: config.lanPort ?? 0,
       maxPayload: 256 * 1024,

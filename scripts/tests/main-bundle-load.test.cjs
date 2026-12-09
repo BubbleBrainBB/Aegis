@@ -3,13 +3,18 @@
 // - the bundle only leaves the packages it is meant to leave to node_modules;
 // - every relative `require.resolve` left in it is a known, guarded one;
 // - its module top level evaluates under plain Node with electron stubbed and
-//   every profile location redirected to a temporary folder.
+//   every profile location redirected to a temporary folder;
+// - modules that only fail when called still work bundled: the bundle takes a
+//   package's "import" export condition where the tsc output takes "require",
+//   and the two can export different things (ws: the default export of its ESM
+//   wrapper has no `.Server`).
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { builtinModules } = require('node:module');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { BUNDLE_DIR, BUNDLE_EXTERNAL_PACKAGES } = require('../electron-bundle-externals.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
@@ -92,4 +97,67 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log('main bundle: externals, relative resolves and top-level load ok');
+// ── The remote companion's same-network listener, bundled like packaging does. ──
+// A default-imported `WebSocket.Server` compiled under tsc and broke only in the
+// bundle (`wrapper_default.Server is not a constructor`).
+assert.ok(!/\bwrapper_default\.Server\b/.test(source), 'the bundle must not read ws\'s server class off the ESM default export');
+
+async function remoteLanListener() {
+  const { build: esbuild } = require('esbuild');
+  // A file URL: import() reads a Windows drive letter as a URL scheme.
+  const { mainBundleOptions } = await import(pathToFileURL(path.join(root, 'scripts', 'electron-bundle-options.mjs')).href);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-gateway-bundle-'));
+  try {
+    const { metafile } = await esbuild(mainBundleOptions({
+      entryPoints: { gateway: 'src/electron/remote/gateway.ts' },
+      outdir: dir,
+    }));
+    const inputs = Object.keys(metafile.inputs);
+    assert.ok(inputs.some((file) => /node_modules\/ws\/wrapper\.mjs$/.test(file)),
+      'the gateway bundle should take ws through its "import" condition, like main.cjs');
+    const gatewayProbe = `
+const Module = require('node:module');
+const load = Module._load;
+Module._load = function (request, ...rest) {
+  return request === 'electron' ? { app: { isPackaged: false, getPath: () => ${JSON.stringify(dir)} } } : load.call(this, request, ...rest);
+};
+const { RemoteGateway } = require(${JSON.stringify(path.join(dir, 'gateway.cjs'))});
+const state = { config: { enabled: true }, devices: [], commands: {} };
+const journal = { state, update(change) { change(state); } };
+const gateway = new RemoteGateway(journal, { lan: { host: '127.0.0.1' } });
+gateway.startLan();
+const server = gateway.lanServer;
+const fail = (error) => { console.error(error); process.exit(1); };
+setTimeout(() => fail(new Error('LAN listener timed out')), 10_000).unref();
+server.on('error', fail);
+server.on('listening', () => {
+  const port = server.address().port;
+  if (state.config.lanPort !== port) fail(new Error('the listening port was not saved'));
+  const WebSocket = require(${JSON.stringify(require.resolve('ws'))});
+  const client = new WebSocket('ws://127.0.0.1:' + port);
+  client.on('error', fail);
+  client.on('open', () => {
+    setTimeout(() => {
+      if (server.clients.size !== 1) fail(new Error('the listener did not accept the connection'));
+      gateway.stopLan();
+      console.log('lan listener ok');
+      process.exit(0);
+    }, 50);
+  });
+});
+`;
+    const run = spawnSync(process.execPath, ['-e', gatewayProbe], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(run.status, 0, `the bundled remote gateway could not start its LAN listener:\n${run.stdout}\n${run.stderr}`);
+    assert.match(run.stdout, /lan listener ok/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+remoteLanListener().then(
+  () => console.log('main bundle: externals, relative resolves, top-level load and bundled LAN listener ok'),
+  (error) => {
+    console.error(error);
+    process.exitCode = 1;
+  },
+);
