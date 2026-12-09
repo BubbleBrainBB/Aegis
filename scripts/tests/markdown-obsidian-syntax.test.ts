@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import { EditorSelection, EditorState } from '@codemirror/state';
+import {
+  mapMediaSourceRanges,
+  mediaSourceIsActive,
+  wasMediaSourceRevealed,
+} from '../../src/ui/components/markdown-media-interaction';
 import {
   findNoteInTree,
   headingSlug,
@@ -45,4 +51,31 @@ assert.equal(findNoteInTree(tree, ['/proj/docs/Other Note.md'], 'Other Note.md',
 assert.equal(headingSlug('Section Two!'), 'section-two');
 assert.equal(headingSlug('中文 标题'), '中文-标题');
 
-console.log('markdown-obsidian-syntax: wiki links, callouts, tables and link resolution passed');
+// Media source selection: collapsed media ignores non-empty drag selections,
+// while an already-revealed media source stays open when selecting all or part
+// of its Markdown link (e.g. to copy/cut/replace it).
+{
+  const doc = '![](https://example.com/logo.png)\n\nNext paragraph.';
+  const imgFrom = 0;
+  const imgTo = doc.indexOf('\n');
+  const caretInside = EditorState.create({ doc, selection: EditorSelection.cursor(imgFrom + 1) });
+  assert.equal(mediaSourceIsActive(caretInside, imgFrom, imgTo, false), true, 'empty caret reveals collapsed media');
+
+  const fullLinkSelected = EditorState.create({ doc, selection: EditorSelection.range(imgFrom, imgTo) });
+  assert.equal(mediaSourceIsActive(fullLinkSelected, imgFrom, imgTo, false), false, 'drag selection does not expand collapsed media');
+  assert.equal(mediaSourceIsActive(fullLinkSelected, imgFrom, imgTo, true), true, 'selecting full revealed image link keeps source visible');
+
+  const urlOnlySelected = EditorState.create({ doc, selection: EditorSelection.range(imgFrom + 4, imgTo - 1) });
+  assert.equal(mediaSourceIsActive(urlOnlySelected, imgFrom, imgTo, true), true, 'selecting part of revealed image link keeps source visible');
+
+  const caretOutside = EditorState.create({ doc, selection: EditorSelection.cursor(imgTo + 2) });
+  assert.equal(mediaSourceIsActive(caretOutside, imgFrom, imgTo, true), false, 'moving caret outside collapses revealed media');
+
+  assert.equal(wasMediaSourceRevealed([{ from: 0, to: 12 }], 0, 12), true);
+  assert.equal(wasMediaSourceRevealed([{ from: 0, to: 12 }], 12, 24), false, 'adjacent sibling media does not inherit revealed state');
+
+  const tr = caretInside.update({ changes: { from: 0, to: 0, insert: 'Hi\n' } });
+  assert.deepEqual(mapMediaSourceRanges([{ from: imgFrom, to: imgTo }], tr.changes), [{ from: 0, to: imgTo + 3 }]);
+}
+
+console.log('markdown-obsidian-syntax: wiki links, callouts, tables, link resolution and media source selection passed');
