@@ -408,6 +408,10 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-qa=task-title] [data-task-bot]").textContent'),'Release');
   assert.equal(await js('document.querySelector("[data-qa=task-title] [data-task-bot]").dataset.taskBot'),'b1');
   assert.equal(await js('!!document.querySelector("[data-qa=title] [data-task-bot]")'),false);
+  // A bot's conversation has no line under its title bar, as a task has none: both mark the row.
+  assert.equal(await js('!!document.querySelector("[data-qa=title] [data-session-tasks-crumb]")'),false);
+  assert.equal(await js('!!document.querySelector("[data-qa=title] [data-titlebar-seamless]")'),true);
+  assert.equal(await js('!!document.querySelector("[data-qa=task-title] [data-titlebar-seamless]")'),true);
 
   // Its card: who it is, what it is for, and its notes.
   assert.equal(await js('document.querySelector("[data-bot-card]").textContent'),'ReleaseReleases');

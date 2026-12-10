@@ -82,6 +82,22 @@ app.whenReady().then(async()=>{
   assert.equal(await root$('windowMaterial'),'solid');
   assert.equal(await js('!!document.querySelector(".aegis-dot-field")'),false,'no backdrop on a plain theme');
 
+  // A conversation and the new-task page run up into their title bar: nothing
+  // is drawn under the row. On a plain theme that line is the row's own.
+  const rowLine=()=>js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow!=="none"');
+  const section=async name=>{await js('qa.app.getState().setActiveWorkspace('+JSON.stringify(name)+')');await delay(300)};
+  assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),true);
+  assert.equal(await rowLine(),false,'a task has no line under its title');
+  await js('qa.app.setState({mainBotSessionId:"s1"})');await delay(200);
+  assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),false,'the main bot is not a task in a list');
+  assert.equal(await rowLine(),false,'nor has the main bot');
+  await home(true);
+  await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','plain home landing');
+  assert.equal(await rowLine(),false,'nor the new-task page');
+  await section('tasks');
+  assert.equal(await rowLine(),true,'My Tasks keeps its line');
+  await section('chat');await home(false);
+
   // Aurora: the canvas sits under the shell and the picture is drawn.
   await pick('dark','aurora');
   assert.equal(await root$('windowMaterial'),'field');
@@ -95,11 +111,21 @@ app.whenReady().then(async()=>{
   assert.match(await style('.aegis-sheet','backdropFilter'),/blur\(30px\)/,'the reading sheet is frosted');
   assert.match(await style('.aegis-sidebar-panel','backdropFilter'),/blur\(28px\)/,'the sidebar is frosted');
   await until('document.body.innerText.includes("painted by the page itself")','the conversation is open');
+  // Over a backdrop the line is the sheet's top edge: it goes the same way.
+  const sheetLine=()=>js('(()=>{const s=getComputedStyle(document.querySelector("[data-main-titlebar]").nextElementSibling);return parseFloat(s.borderTopWidth)>0&&!/, 0\\)$|^transparent$/.test(s.borderTopColor)})()');
+  assert.equal(await sheetLine(),false,'the main bot has no edge under its title');
+  await js('qa.app.setState({mainBotSessionId:null})');await delay(200);
+  assert.equal(await sheetLine(),false,'nor a task');
   await shot('aurora-conversation');
   // The new-task home leaves them sharp.
   await home(true);
   await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','home landing');
   assert.equal(await style('.aegis-sheet','backdropFilter'),'none','the home sheet is clear');
+  assert.equal(await sheetLine(),false,'nor the new-task page');
+  await section('tasks');
+  assert.equal(await sheetLine(),true,'My Tasks keeps its edge');
+  await section('chat');
+  await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','home landing again');
   await shot('aurora-home');
 
   // It moves; it rests while the open task runs, and when motion is off.

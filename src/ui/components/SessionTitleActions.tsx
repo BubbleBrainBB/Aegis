@@ -102,11 +102,19 @@ export function SessionTitleActions({ session, className = '', showMenu = true, 
   const bot = useBotOfSession(session?.id);
   // A task a bot does says whose it is.
   const doneBy = useBotOfTask(session?.id);
+  const showTasksCrumb = Boolean(session && tasksCrumb && !isMainBot && !bot && !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm');
+  // In the main title bar a task, a bot's conversation and a chat not yet sent
+  // sit on one surface with their title: no line under the row (index.css).
+  const seamless = Boolean(session && tasksCrumb && (showTasksCrumb || isMainBot || bot || session.isDraft));
   return (
     // Without the menu beside it the title alone sets this group's width;
     // filling the row keeps its hover inset (negative margins) from clipping it.
-    <div className={`flex min-w-0 items-center gap-2 ${showMenu ? '' : 'flex-1'}`} data-session-title-actions>
-      {session && tasksCrumb && !isMainBot && !bot && !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm' ? <TasksCrumb session={session} /> : null}
+    <div
+      className={`flex min-w-0 items-center gap-2 ${showMenu ? '' : 'flex-1'}`}
+      data-session-title-actions
+      data-titlebar-seamless={seamless ? '' : undefined}
+    >
+      {session && showTasksCrumb ? <TasksCrumb session={session} /> : null}
       {session ? <ParentCrumb sessionId={session.id} /> : null}
       {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={20} className="no-drag" /> : null}
       {isMainBot ? <BotAvatar shape="circle" color="black" size={20} className="no-drag" /> : null}

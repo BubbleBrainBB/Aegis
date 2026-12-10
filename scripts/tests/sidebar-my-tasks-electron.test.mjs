@@ -267,6 +267,8 @@ app.whenReady().then(async()=>{
   assert.equal(await js(crumb+'.textContent'),'coworker');
   assert.equal(await js(crumb+'.nextElementSibling.textContent'),'/');
   assert.equal(await js(crumb+'.title'),'Back to My Tasks');
+  const seamless='!!document.querySelector("[data-chat-title] [data-titlebar-seamless]")';
+  assert.equal(await js(seamless),true,'a task marks its title bar as having no line under it');
   assert.equal(await js('document.querySelector("[data-chat-title]").textContent'),'coworker/Move Search below New Task#128');
   await shot('crumb');
   await js(crumb+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
@@ -385,6 +387,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('qa.store.getState().sessions[qa.store.getState().activeSessionId].cwd'),'/projects/podcasts');
   assert.equal(await js('!!document.querySelector("[data-chat-stub]")'),true);
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),false,'an unsent chat is not a task yet');
+  assert.equal(await js(seamless),true,'and has no line under its title bar either');
   // Use the Active row's context menu, then move the pointer off the row.
   const runningRow='document.querySelector("[data-active-tasks] [data-session-id=running]")';
   const pinIcon=runningRow+'.querySelector("[aria-label=Pinned]")';

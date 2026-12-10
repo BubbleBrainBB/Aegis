@@ -610,8 +610,10 @@ body {
   -webkit-backdrop-filter: var(--utility-pane-backdrop);
 }
 
-/* Task conversations share an uninterrupted surface with their title bar. */
-.aegis-titlebar-row:not(:has([data-session-tasks-crumb])) {
+/* The hairline under a column's title-bar row. A conversation in the main
+   column (a task, a bot's, one not yet sent) and the new-task page share an
+   uninterrupted surface with their title bar instead: they mark the row. */
+.aegis-titlebar-row:not(:has([data-titlebar-seamless])) {
   box-shadow: inset 0 -1px 0 var(--panel-soft-divider);
 }
 
@@ -750,7 +752,7 @@ html:is([data-window-material='glass'], [data-window-material='field']) .aegis-s
   border-radius: 12px;
 }
 
-html:is([data-window-material='glass'], [data-window-material='field']) .aegis-titlebar-row:has([data-session-tasks-crumb]) + .aegis-sheet {
+html:is([data-window-material='glass'], [data-window-material='field']) .aegis-titlebar-row:has([data-titlebar-seamless]) + .aegis-sheet {
   border-top-color: transparent;
 }
 
