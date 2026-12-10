@@ -1192,7 +1192,8 @@ export function App() {
         }
       >
       {!showSettings && activeWorkspace === 'chat' && !sessionsLoaded ? (
-        <MainSheet>
+        // Held for a conversation or the new-task page, which have no line under the row.
+        <MainSheet header={<span data-titlebar-seamless />}>
           <div className="flex-1 min-w-0 bg-[var(--chat-pane-surface)]" />
         </MainSheet>
       ) : showSettings ? (
@@ -1283,9 +1284,12 @@ export function App() {
           header={
             fullscreenChatShown ? (
               renderFullscreenTabStrip()
-            ) : activeUtilityPanel === null ? (
-              <div className="flex h-full min-w-0 flex-1 items-center justify-end">{closedPaneEntry}</div>
-            ) : undefined
+            ) : (
+              // The new-task page runs up into its title bar: no line under the row.
+              <div className="flex h-full min-w-0 flex-1 items-center justify-end" data-titlebar-seamless>
+                {activeUtilityPanel === null ? closedPaneEntry : null}
+              </div>
+            )
           }
         >
           <NewSessionView key={newSessionKey} />
