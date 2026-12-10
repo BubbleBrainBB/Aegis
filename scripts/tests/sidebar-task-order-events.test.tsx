@@ -41,7 +41,9 @@ async function main() {
   const { useAppStore } = await import('../../src/ui/store/useAppStore');
   const { useBotStore } = await import('../../src/ui/store/useBotStore');
   const { listUnownedActiveFamilies } = await import('../../src/ui/components/sidebar/SidebarActiveTasks');
-  const { listBotFamilies } = await import('../../src/ui/components/sidebar/SidebarBots');
+  const { listBotFamilies, MainBotRow, BusyBotFaces, busyBotFaces, mainBotActivity, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
   const { shownSidebarTasks } = await import('../../src/ui/utils/sidebar-view');
   const { taskStateOf } = await import('../../src/ui/utils/task-state');
 
@@ -206,6 +208,59 @@ async function main() {
   // Once the main process names its time, it takes its place by age and keeps it.
   send({ type: 'session.status', payload: { sessionId: 'legacy', status: 'running', createdAt: T0 + 3 * DAY + 100 } });
   assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'legacy'], hidden: ['a3', 'a2', 'a1'] });
+
+  // --- the main bot's row says where its own conversation stands ----------------
+  // Its state is read as any task's is, from what the events leave in the store: while it asks
+  // you something the turn is still open (status running), and the row must say it waits on you.
+  send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'idle', title: 'Aegis', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: T0 } });
+  const mainBot = () => mainBotActivity(session('aegisChat'), sources);
+  const mainRow = () => renderToStaticMarkup(createElement(MainBotRow, mainBot()));
+  const foldedFaces = () => {
+    const activity = mainBot();
+    return busyBotFaces([{ id: 'main', label: mainBotRowLabel(activity), shape: 'circle', color: 'black', working: activity.running > 0, waiting: activity.waiting > 0, order: 0 }]);
+  };
+  assert.deepEqual(mainBot(), { running: 0, waiting: 0 });
+  assert.match(mainRow(), /aria-label="Aegis, Manager"/);
+  assert.match(mainRow(), /data-bot-role="true">Manager</);
+  assert.doesNotMatch(mainRow(), /bot-head-working|data-bot-face-waiting|Needs you/);
+  assert.deepEqual(foldedFaces(), [], 'idle, it has no face beside the folded heading');
+  assert.equal(mainBotRowLabel(mainBotActivity(null, sources)), 'Aegis, Manager', 'before its conversation is made');
+  // A turn starts: the head tilts, and Manager stays.
+  send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'running' } });
+  assert.deepEqual(mainBot(), { running: 1, waiting: 0 });
+  assert.match(mainRow(), /aria-label="Aegis, Manager, working"/);
+  assert.match(mainRow(), /data-bot-working=""/);
+  assert.match(mainRow(), /bot-head-working/);
+  assert.match(mainRow(), /data-bot-role="true">Manager</);
+  assert.doesNotMatch(mainRow(), /Needs you|data-bot-face-waiting|>Working</);
+  assert.deepEqual(foldedFaces().map((face) => [face.id, face.working, face.waiting]), [['main', true, false]]);
+  // It asks you something mid-turn: still running, but it waits on you. Needs you and the amber dot, no tilt.
+  send({ type: 'permission.request', payload: { sessionId: 'aegisChat', toolUseId: 'q1', toolName: 'AskUserQuestion', input: { questions: [{ question: 'Which branch?' }] } } });
+  assert.equal(session('aegisChat')?.status, 'running', 'the turn is still open');
+  assert.deepEqual(mainBot(), { running: 0, waiting: 1 });
+  assert.match(mainRow(), /aria-label="Aegis, Manager, needs you"/);
+  assert.match(mainRow(), /data-bot-waiting=""/);
+  assert.match(mainRow(), /data-task-needs-you="true">Needs you</);
+  assert.match(mainRow(), /data-bot-face-waiting/);
+  assert.doesNotMatch(mainRow(), /data-bot-role|bot-head-working|data-bot-face-working|data-bot-working/, 'Manager gives way, and the head keeps still');
+  assert.equal((mainRow().match(/Needs you/g) ?? []).length, 1);
+  assert.deepEqual(foldedFaces().map((face) => [face.id, face.working, face.waiting, face.label]), [['main', false, true, 'Aegis, Manager, needs you']],
+    'folded, its face carries the amber dot too');
+  assert.match(renderToStaticMarkup(createElement(BusyBotFaces, { faces: foldedFaces() })), /data-bot-busy-face="main".*data-bot-face-waiting/);
+  // You answer: the question goes, the turn goes on, and the row is back to working.
+  send({ type: 'permission.dismissed', payload: { sessionId: 'aegisChat', toolUseId: 'q1' } });
+  assert.deepEqual(mainBot(), { running: 1, waiting: 0 });
+  assert.match(mainRow(), /aria-label="Aegis, Manager, working"/);
+  assert.match(mainRow(), /bot-head-working/);
+  assert.match(mainRow(), /data-bot-role="true">Manager</);
+  assert.doesNotMatch(mainRow(), /Needs you|data-bot-face-waiting/);
+  // The turn ends with a question for you (report_status): it waits on you until your next message.
+  send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'idle' } });
+  send({ type: 'session.turn_report', payload: { sessionId: 'aegisChat', report: { outcome: 'question', summary: 'Which branch?', question: 'Which branch?' } } } as ServerEvent);
+  assert.deepEqual(mainBot(), { running: 0, waiting: 1 });
+  assert.match(mainRow(), /data-task-needs-you="true">Needs you</);
+  // The main bot's conversation is not a task in Active, whatever it waits for.
+  assert.equal(listUnownedActiveFamilies({ ...ownership(), mainBotSessionId: 'aegisChat', ready: true }).some((family) => family.root.id === 'aegisChat'), false);
 
   console.log('sidebar task order from events: ok');
 }

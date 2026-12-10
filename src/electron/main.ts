@@ -12,6 +12,7 @@ import {
   setThemedMaterial,
   watchFullScreen,
 } from './window-glass';
+import { isWindowInFront, watchWindowFocus } from './window-focus';
 import * as fs from 'fs';
 import * as path from 'path';
 import { setupIPCHandlers, cleanup } from './ipc-handlers';
@@ -290,16 +291,18 @@ function getMainWindowBackgroundColor(): string {
 }
 
 
-function getWindowShellState(win: BrowserWindow): { rounded: boolean; fullScreen: boolean } {
+function getWindowShellState(win: BrowserWindow): { rounded: boolean; fullScreen: boolean; focused: boolean } {
   const fullScreen = isWindowFullScreen(win);
   return {
     rounded: process.platform === 'darwin' && !win.isMaximized() && !fullScreen,
     fullScreen,
+    focused: isWindowInFront(win),
   };
 }
 
 function emitWindowShellState(win: BrowserWindow): void {
-  if (win.isDestroyed()) {
+  // A window loses the front as it closes, when its page may already be gone.
+  if (win.isDestroyed() || win.webContents.isDestroyed()) {
     return;
   }
 
@@ -311,6 +314,7 @@ function registerWindowShellState(win: BrowserWindow): void {
 
   win.on('maximize', emit);
   win.on('unmaximize', emit);
+  watchWindowFocus(win, emit);
   // Glass windows paint solid from the moment fullscreen starts; see watchFullScreen.
   watchFullScreen(win, () => {
     applyWindowMaterial(win, getMainWindowBackgroundColor());
@@ -1095,7 +1099,7 @@ app.whenReady().then(() => {
   });
   ipcMainHandle('get-window-shell-state', async event => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    return win ? getWindowShellState(win) : { rounded: process.platform === 'darwin' };
+    return win ? getWindowShellState(win) : { rounded: process.platform === 'darwin', fullScreen: false, focused: true };
   });
   ipcMainHandle('set-theme', async (_event, theme: 'light' | 'dark' | 'system', look?: { variant?: unknown; background?: unknown; material?: unknown }) => {
     nativeTheme.themeSource = theme;

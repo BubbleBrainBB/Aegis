@@ -1,0 +1,114 @@
+/*
+ * A bot's face in the sidebar, with what it is doing: the head tilts while
+ * work runs, an amber dot hangs on the frame while something waits on you.
+ * The dot hangs on the frame, not on the head, so it stays put while the
+ * head tilts. Where a mark sits, the head is cut away around it, so the row's
+ * own fill shows in the gap whatever the theme or the hover state.
+ */
+.bot-face {
+  --bot-face-dot: 8px;
+  position: relative;
+  display: block;
+  flex: none;
+}
+.bot-face[data-size='sm'] { --bot-face-dot: 7px; }
+
+/* Larger than the face by 3px a side: a tilted squircle's corners reach past its box. */
+.bot-face-cut {
+  --bot-face-gap: calc(var(--bot-face-dot) / 2 + 2px);
+  --bot-face-far: calc(100% - 1px - var(--bot-face-dot) / 2);
+  --bot-face-near: calc(1px + var(--bot-face-dot) / 2);
+  --bot-face-cut-below: radial-gradient(circle at var(--bot-face-far) var(--bot-face-far), transparent calc(var(--bot-face-gap) - 0.5px), #000 var(--bot-face-gap));
+  --bot-face-cut-above: radial-gradient(circle at var(--bot-face-far) var(--bot-face-near), transparent calc(var(--bot-face-gap) - 0.5px), #000 var(--bot-face-gap));
+  position: absolute;
+  inset: -3px;
+  display: grid;
+  place-items: center;
+}
+.bot-face[data-waiting] > .bot-face-cut {
+  -webkit-mask-image: var(--bot-face-cut-below);
+  mask-image: var(--bot-face-cut-below);
+}
+
+.bot-face-mark {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  box-sizing: border-box;
+  width: var(--bot-face-dot);
+  height: var(--bot-face-dot);
+  border-radius: 50%;
+}
+.bot-face-waiting { background: var(--warning); }
+/* The still ring that stands for the tilt when motion is reduced. */
+.bot-face-working {
+  display: none;
+  border: 2.5px solid var(--text-secondary);
+}
+
+/* 3s: still for 1.8s, lean to 20° (past it to 22°), hold 0.4s, swing back past upright by 3°, settle. */
+.bot-head-working {
+  transform-origin: 50% 50%;
+  animation: bot-head-lean 3s cubic-bezier(0.3, 0.7, 0.3, 1) infinite;
+  animation-delay: var(--bot-head-delay, 0s);
+  transition: transform 0.24s ease-out;
+}
+/* The eyes slide along the face while it leans: a round head shows no turn by its outline. */
+.bot-head-working > i {
+  animation: bot-head-eyes 3s cubic-bezier(0.3, 0.7, 0.3, 1) infinite;
+  animation-delay: var(--bot-head-delay, 0s);
+  transition: transform 0.24s ease-out;
+}
+@keyframes bot-head-lean {
+  0%, 60%, 100% { transform: none; }
+  68% { transform: rotate(22deg); }
+  71%, 84% { transform: rotate(20deg); }
+  92% { transform: rotate(-3deg); }
+  97% { transform: none; }
+}
+@keyframes bot-head-eyes {
+  0%, 60%, 92%, 100% { transform: none; }
+  68%, 84% { transform: translateX(1.6px); }
+}
+
+/*
+ * Heads stay upright while the window is not the one in front (the mark comes
+ * from the window itself, see utils/window-focus.ts), or the sidebar is closed.
+ */
+:root[data-window-inactive] .bot-head-working,
+:root[data-window-inactive] .bot-head-working > i,
+.aegis-sidebar[data-collapsed='true'] .bot-head-working,
+.aegis-sidebar[data-collapsed='true'] .bot-head-working > i {
+  animation: none;
+}
+
+/* data-reduce-motion already resolves the app setting against the system's. */
+:root[data-reduce-motion='true'] .bot-head-working,
+:root[data-reduce-motion='true'] .bot-head-working > i {
+  animation: none;
+  transition: none;
+}
+:root[data-reduce-motion='true'] .bot-face-working { display: block; }
+:root[data-reduce-motion='true'] .bot-face[data-working] > .bot-face-cut {
+  -webkit-mask-image: var(--bot-face-cut-below);
+  mask-image: var(--bot-face-cut-below);
+}
+/* With the amber dot there too, the ring moves up to the top right. */
+:root[data-reduce-motion='true'] .bot-face[data-working][data-waiting] > .bot-face-working {
+  top: -2px;
+  bottom: auto;
+}
+:root[data-reduce-motion='true'] .bot-face[data-working][data-waiting] > .bot-face-cut {
+  -webkit-mask-image: var(--bot-face-cut-below), var(--bot-face-cut-above);
+  mask-image: var(--bot-face-cut-below), var(--bot-face-cut-above);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/* The line under a bot's name is a size smaller, despite the sidebar's uniform text sizing. */
+.aegis-sidebar .bot-row-second-line {
+  font-size: calc(12px * var(--ui-font-scale, 1)) !important;
+}
+
+/* A running task under a bot: its spinner is darker than elsewhere, so it reads beside the face. */
+[data-bot-tasks] [data-task-icon='running'] { color: var(--text-secondary); }
