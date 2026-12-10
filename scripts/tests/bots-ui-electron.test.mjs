@@ -5,8 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 // Bots, rendered with the real components against fixtures: a bot has a row
-// of its own above Active, with its face and its role, and the work sessions
-// it started that are still going hang under it; neither is listed in Active.
+// of its own above Active, two lines with its face and its role, and the work
+// sessions it started that are still going hang under it, one line each;
+// neither is listed in Active. The row reports all the bot's tasks: its head
+// tilts while any runs (a still ring with motion reduced, no Working text),
+// and Needs you takes the place of its role while any waits on you. Folded,
+// the Bots heading lines up the faces of the bots with something going.
 // Its card shows who it is, what it is for and its notes; what it runs on a
 // schedule is on the Automations page, not here. A
 // bot is made from nothing with the + beside Bots (a name, a role, what it is
@@ -39,6 +43,7 @@ import {MessageCard} from '/src/ui/components/MessageCard.tsx';
 import {useAppStore} from '/src/ui/store/useAppStore.ts';
 import {useBotStore} from '/src/ui/store/useBotStore.ts';
 import {useFollowUpStore} from '/src/ui/store/useFollowUpStore.ts';
+import {followWindowFocus} from '/src/ui/utils/window-focus.ts';
 import '/src/ui/index.css';
 import '/src/ui/components/environment/environment-summary.css';
 const a=useAppStore.getState();const draft=a.createDraftSession('/projects/coworker');const base=useAppStore.getState().sessions[draft];
@@ -59,6 +64,8 @@ const rows=[
 useAppStore.setState({sessions:Object.fromEntries(rows.map(([id,title,extra,age])=>[id,{...base,id,isDraft:false,title,cwd:'/projects/coworker',projectCwd:'/projects/coworker',provider:'claude',messages:[],permissionRequests:[],envMode:'local',updatedAt:now-age*min,createdAt:now-age*min,...extra}]))});
 const child=(id,parent,childId,title)=>({id,kind:'session',status:'started',place:'worktree',parentSessionId:parent,childSessionId:childId,title,reason:'',plan:'x',acceptanceCriteria:'',projectCwd:'/projects/coworker',provider:'codex',model:null,permissionMode:null,worktreeBranch:'aegis/x',baseRef:'main',toolUseId:null,detachedAt:null,botId:null,revision:1,createdAt:now,updatedAt:now,reports:[],lastError:null});
 useFollowUpStore.setState({loaded:true,proposals:{f1:child('f1','release','work1','Fix the stream-perf check'),f2:child('f2','release','work2','Bump to 0.1.0'),f3:{...child('f3','release','ask1','Last green commit'),provider:'claude',botId:'b2',toolUseId:'toolu_ask'}}});
+// As App does: the page marks itself by what its window says, over the real preload.
+followWindowFocus();
 window.qa={app:useAppStore,bots:useBotStore,openMake:()=>openMakeBotDialog({id:'plain',title:'Release v0.0.99'},'Codex'),openEdit:()=>openEditBotDialog(useBotStore.getState().bots[0])};
 function Card(){const bot=useBotStore(s=>s.bots[0]);const session=useAppStore(s=>s.sessions.release);return bot?<EnvironmentBotSection bot={bot} session={session} open onNavigate={()=>{}}/>:null}
 function Harness(){
@@ -113,6 +120,14 @@ app.whenReady().then(async()=>{
  ipcMain.handle('bot-make',(_e,sessionId,draft)=>{made.push([sessionId,draft]);if(draft.name==='Release')return {ok:false,error:'There is already a bot called "Release".'};const b=bot('b4',sessionId,draft.name,draft.role,draft.instructions,draft.avatarShape,draft.avatarColor);bots.push(b);return {ok:true,bot:b}});
  ipcMain.handle('bot-update',(_e,id,draft)=>{updated.push([id,draft]);Object.assign(bots[0],draft);return {ok:true,bot:bots[0]}});
  const win=new BrowserWindow({width:1180,height:780,show:true,webPreferences:{backgroundThrottling:false,preload:path.join(root,'dist-electron/electron/preload.cjs')}});
+ // Whether the window is in front reaches the page as in the app: the main process's own watcher (window-focus)
+ // puts it on the window shell state. The watcher listens to a stand-in the test moves, so that what the
+ // screen's real front window is (other suites open windows too) cannot change the result.
+ const {isWindowInFront,watchWindowFocus}=require(path.join(root,'dist-electron/electron/window-focus.js'));
+ const host=Object.assign(new (require('node:events').EventEmitter)(),{isFocused:()=>true});
+ const shellState=()=>({rounded:false,fullScreen:false,focused:isWindowInFront(host)});
+ ipcMain.handle('get-window-shell-state',()=>shellState());
+ watchWindowFocus(host,()=>win.webContents.send('window-shell-state',shellState()));
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
  const js=code=>win.webContents.executeJavaScript(code,true);
  const screenshot=async name=>{if(!process.env.QA_CAPTURE)return;fs.mkdirSync(process.env.QA_CAPTURE,{recursive:true});fs.writeFileSync(path.join(process.env.QA_CAPTURE,name+'.png'),(await win.webContents.capturePage(undefined,{stayHidden:true})).toPNG())};
@@ -121,17 +136,159 @@ app.whenReady().then(async()=>{
   await win.loadURL(process.env.QA_URL);
   await js('new Promise(r=>{const t=()=>document.querySelector("[data-sidebar-bots] [data-bot-row]")&&document.querySelector("[data-bot-notes] button")?r():setTimeout(t,50);t()})');await delay(400);
   await screenshot('bots');
-
+  const inactive=()=>js('document.documentElement.hasAttribute("data-window-inactive")');
+  // First, while the window is still the front one from its launch: in Electron itself, with the main process's
+  // watcher on the real window (later the screen's front window is whatever you or another suite made it):
+  // a view inside the window taking the keyboard, as the browser pane does, does not blur the window, and the heads
+  // go on; another window coming to the front stills them, and coming back starts them again.
+  // QA_APP_SWITCH=1 also hides the whole app and brings it back (macOS), as switching to another app does.
+  // Other suites open windows of their own meanwhile: a step whose window did not stay in front is skipped, not failed.
+  {
+   const {WebContentsView}=require('electron');
+   const front=async()=>{for(let i=0;i<8&&!win.isFocused();i++){app.focus({steal:true});win.show();win.focus();await delay(150)}return win.isFocused()};
+   const ours=()=>win.isFocused()&&(process.platform!=='darwin'||app.isActive());
+   if(!WebContentsView||!win.contentView) console.log('SKIP: focus of the real window (not run in Electron)');
+   else if(!await front()) console.log('SKIP: focus of the real window (it could not be brought to the front)');
+   else{
+    const earlier={focus:win.listeners('focus'),blur:win.listeners('blur')};
+    watchWindowFocus(win,()=>{if(!win.isDestroyed())win.webContents.send('window-shell-state',{rounded:false,fullScreen:false,focused:isWindowInFront(win)})});
+    let blurs=0;const count=()=>{blurs+=1};win.on('blur',count);
+    const heads=()=>js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row] [data-bot-avatar]")].map(e=>getComputedStyle(e).animationName)');
+    // A head that moves: its animation runs and its clock goes on.
+    const moving=async()=>{const read=()=>js('(()=>{const a=document.querySelector("[data-bot-row=b1] [data-bot-avatar]").getAnimations().find(x=>x.animationName==="bot-head-lean");return a?[a.playState,a.currentTime]:null})()');const first=await read();await delay(300);const then=await read();return !!first&&!!then&&then[0]==='running'&&then[1]>first[1]};
+    const leaning=['bot-head-lean','bot-head-lean','bot-head-lean'],still=['none','none','none'];
+    // The window's events and what the page makes of them arrive a moment after the fact.
+    const settle=async check=>{for(let i=0;i<40;i++){if(await check())return true;await delay(50)}return false};
+    const seen=async()=>[await inactive(),await heads(),await moving()];
+    // In front, to begin with.
+    await settle(async()=>!await inactive());
+    let reading=await seen();
+    if(!ours()) console.log('SKIP: the window in front (another app came to the front meanwhile)');
+    else assert.deepEqual(reading,[false,leaning,true]);
+    // The keyboard goes into a view of its own inside the window.
+    const view=new WebContentsView();win.contentView.addChildView(view);view.setBounds({x:700,y:500,width:200,height:120});
+    await view.webContents.loadURL('data:text/html,<input autofocus>');
+    if(await front()){
+     blurs=0;view.webContents.focus();await delay(500);
+     const state=[view.webContents.isFocused(),win.isFocused(),blurs];reading=await seen();const pageFocus=await js('document.hasFocus()');
+     if(!ours()||blurs>0&&!win.isFocused()&&process.platform==='darwin'&&!app.isActive()) console.log('SKIP: a view taking the keyboard (another app came to the front meanwhile)');
+     else{
+      assert.deepEqual(state,[true,true,0],'the view has the keyboard, the window is still the front one and was not blurred');
+      assert.deepEqual(reading,[false,leaning,true],'the heads go on while the keyboard is in the view');
+      console.log('CHECKED: a view inside the window took the keyboard; page hasFocus='+pageFocus+', window in front, heads moving');
+      await screenshot('bots-view-has-keyboard');
+     }
+    }else console.log('SKIP: a view taking the keyboard (the window could not be brought to the front)');
+    win.contentView.removeChildView(view);view.webContents.close();win.webContents.focus();await delay(150);
+    // Another window comes to the front: this one is behind it, and its heads keep still.
+    if(!await front()) console.log('SKIP: another window in front (this one could not be brought to the front first)');
+    else{
+     blurs=0;
+     const other=new BrowserWindow({width:320,height:200,x:40,y:40,show:true});
+     for(let i=0;i<8&&!other.isFocused();i++){other.show();other.focus();await delay(150)}
+     if(!other.isFocused()) console.log('SKIP: another window in front (it could not be brought there)');
+     else{
+      assert.equal(win.isFocused(),false);
+      assert.equal(await settle(()=>blurs>=1),true,'the window was blurred');
+      assert.equal(await settle(inactive),true,'and the page was told');
+      assert.deepEqual(await seen(),[true,still,false],'behind another window the heads keep still');
+      assert.equal(await js('getComputedStyle(document.querySelector("[data-bot-tasks] [data-task-icon=running]")).animationName'),'spin');
+      await screenshot('bots-window-behind');
+      other.close();await delay(150);
+      if(!await front()) console.log('SKIP: coming back to the front (the window could not be brought there)');
+      else{
+       await settle(async()=>!await inactive());reading=await seen();
+       if(!ours()) console.log('SKIP: coming back to the front (another app came to the front meanwhile)');
+       else{
+        assert.deepEqual(reading,[false,leaning,true],'and they tilt again');
+        console.log('CHECKED: another window in front stills the heads, coming back starts them');
+       }
+      }
+     }
+     if(!other.isDestroyed())other.close();
+    }
+    if(process.env.QA_APP_SWITCH==='1'&&process.platform==='darwin'){
+     // The whole app leaves the front, as when you switch to another app, and comes back. Asked for, so not skipped.
+     assert.equal(await front(),true);app.hide();
+     assert.equal(await settle(()=>!win.isFocused()),true);
+     assert.equal(await settle(inactive),true);
+     assert.deepEqual([await inactive(),await heads()],[true,still],'with another app in front the heads keep still');
+     app.show();
+     assert.equal(await front(),true,'the app is back');
+     assert.equal(await settle(async()=>!await inactive()),true);
+     assert.deepEqual(await seen(),[false,leaning,true]);
+     console.log('CHECKED: switching to another app stills the heads, switching back starts them');
+     await screenshot('bots-app-back-in-front');
+    }
+    win.off('blur',count);
+    for(const event of ['focus','blur'])for(const listener of win.listeners(event))if(!earlier[event].includes(listener))win.removeListener(event,listener);
+    // From here on the page goes by the stand-in again, whatever the screen's front window is.
+    win.webContents.send('window-shell-state',shellState());
+    assert.equal(await settle(async()=>!await inactive()),true);
+   }
+  }
   // Bots: one row each, in the order they were made, with the face each was given.
-  const rows=await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>[e.dataset.sessionId,e.querySelector("[data-bot-avatar]").dataset.botAvatar,e.querySelector("span.truncate").textContent,(e.querySelector("[data-task-needs-you]")||{}).textContent||null,!!e.querySelector("[data-bot-working]"),!!e.querySelector("[data-task-age]")])');
+  // A row reports the bot's conversation and all its tasks: Release has two tasks running, PR watch waits on
+  // you in its own conversation while its task runs, Docs is at work in its conversation.
+  const rows=await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>[e.dataset.sessionId,e.querySelector("[data-bot-avatar]").dataset.botAvatar,e.querySelector("span.truncate").textContent,(e.querySelector("[data-task-needs-you]")||{}).textContent||null,e.hasAttribute("data-bot-working"),!!e.querySelector("[data-task-age]")])');
   assert.deepEqual(rows,[
-   ['release','circle:orange','Release',null,false,false],
-   ['watch','squircle:blue','PR watch','Needs you',false,false],
+   ['release','circle:orange','Release',null,true,false],
+   ['watch','squircle:blue','PR watch','Needs you',true,false],
    ['docs','blob:green','Docs',null,true,false],
   ]);
   assert.equal(await js('document.querySelector("[data-bots-heading]").textContent.trim()'),'Bots');
-  // Its role stands beside its name; a bot given none shows its name alone.
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>(e.querySelector("[data-bot-role]")||{}).textContent||null)'),['Releases','Pull requests',null]);
+  // No Working text: a bot at work says so by its face. The row's name says it for screen readers, with the numbers.
+  assert.doesNotMatch(await js('document.querySelector("[data-sidebar-bots]").textContent'),/Working/);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>e.getAttribute("aria-label"))'),
+   ['Release, Releases, working on 2 tasks','PR watch, Pull requests, working on 1 task, 1 needs you','Docs, working on 1 task']);
+  // Two lines, 44px, with a 24px face; the main bot's row is the same.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-main-bot-row],[data-sidebar-bots] [data-bot-row]")].map(e=>[e.getBoundingClientRect().height,e.querySelector("[data-bot-face]").offsetWidth,e.querySelector("[data-bot-avatar]").offsetWidth])'),
+   [[44,24,24],[44,24,24],[44,24,24],[44,24,24]]);
+  // Its role stands under its name, a size smaller; Needs you takes its place while something waits; a bot given no role shows its name alone.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>(e.querySelector("[data-bot-role]")||{}).textContent||null)'),['Releases',null,null]);
+  assert.deepEqual(await js('(()=>{const name=document.querySelector("[data-bot-row=b1] span.truncate").getBoundingClientRect(),role=document.querySelector("[data-bot-row=b1] [data-bot-role]"),r=role.getBoundingClientRect();return [r.top>=name.bottom-1,r.left===name.left,getComputedStyle(role).fontSize]})()'),[true,true,'12px']);
+  assert.equal(await js('(()=>{const row=document.querySelector("[data-bot-row=b2]");return row.querySelectorAll("[data-task-needs-you]").length+":"+getComputedStyle(row.querySelector("[data-task-needs-you]")).fontSize+":"+/[0-9]/.test(row.textContent)})()'),'1:12px:false','one Needs you, with no number');
+  // The amber dot hangs on the face's frame, at its lower right.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>!!e.querySelector("[data-bot-face-waiting]"))'),[false,true,false]);
+  assert.deepEqual(await js('(()=>{const f=document.querySelector("[data-bot-row=b2] [data-bot-face]").getBoundingClientRect(),d=document.querySelector("[data-bot-row=b2] [data-bot-face-waiting]").getBoundingClientRect();return [d.width,d.right-f.right,d.bottom-f.bottom]})()'),[8,2,2]);
+  // A working bot's head tilts every 3s, about its centre, each bot at its own point of the cycle; the eyes go with it.
+  const tilt=()=>js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>{const head=getComputedStyle(e.querySelector("[data-bot-avatar]")),eye=getComputedStyle(e.querySelector("[data-bot-avatar] i"));return [head.animationName,head.animationDuration,head.animationDelay,head.animationIterationCount,eye.animationName,eye.animationDelay]})');
+  assert.equal(await inactive(),false,'the window is in front');
+  assert.deepEqual(await tilt(),[
+   ['bot-head-lean','3s','-1.854s','infinite','bot-head-eyes','-1.854s'],
+   ['bot-head-lean','3s','-0.708s','infinite','bot-head-eyes','-0.708s'],
+   ['bot-head-lean','3s','-2.562s','infinite','bot-head-eyes','-2.562s'],
+  ]);
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-main-bot-row] [data-bot-avatar]")).animationName'),'none','an idle bot keeps still');
+  // 2.3s into its cycle, the head leans 20 degrees and the eyes have slid 1.6px; the dot and the row stay where they were.
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-bot-row=b2]"),head=row.querySelector("[data-bot-avatar]"),at=2300+parseFloat(getComputedStyle(head).animationDelay)*1000;for(const a of [...head.getAnimations(),...head.querySelector("i").getAnimations()]){a.pause();a.currentTime=at}const m=new DOMMatrix(getComputedStyle(head).transform),f=row.querySelector("[data-bot-face]").getBoundingClientRect(),d=row.querySelector("[data-bot-face-waiting]").getBoundingClientRect();const out=[Math.round(Math.atan2(m.b,m.a)*180/Math.PI),m.e,m.f,new DOMMatrix(getComputedStyle(head.querySelector("i")).transform).e,d.right-f.right,d.bottom-f.bottom,row.getBoundingClientRect().height];for(const a of [...head.getAnimations(),...head.querySelector("i").getAnimations()])a.play();return out})()'),[20,0,0,1.6,2,2,44]);
+  await screenshot('bots-tilt');
+  // The keyboard going elsewhere inside the window (the browser pane is a view of its own there) takes the focus
+  // from this page, not from the window: the heads go on. The page's own focus is not what stills them.
+  await js('document.hasFocus=()=>false;window.dispatchEvent(new Event("blur"));0');await delay(150);
+  assert.equal(await js('document.hasFocus()'),false);
+  assert.equal(await inactive(),false);
+  assert.deepEqual((await tilt()).map(row=>[row[0],row[4]]),[['bot-head-lean','bot-head-eyes'],['bot-head-lean','bot-head-eyes'],['bot-head-lean','bot-head-eyes']],'the page lost the keyboard, the window did not: still tilting');
+  // The window going behind another stills the heads; coming back starts them again. Task spinners are not touched.
+  host.emit('blur');await delay(150);
+  assert.equal(await inactive(),true);
+  assert.deepEqual((await tilt()).map(row=>[row[0],row[4]]),[['none','none'],['none','none'],['none','none']]);
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-bot-tasks] [data-task-icon=running]")).animationName'),'spin');
+  // ...whatever the page thinks of its own focus meanwhile.
+  await js('document.hasFocus=()=>true;window.dispatchEvent(new Event("focus"));0');await delay(100);
+  assert.deepEqual((await tilt()).map(row=>row[0]),['none','none','none']);
+  host.emit('focus');await delay(150);
+  assert.equal(await inactive(),false);
+  assert.deepEqual((await tilt()).map(row=>[row[0],row[2]]),[['bot-head-lean','-1.854s'],['bot-head-lean','-0.708s'],['bot-head-lean','-2.562s']],'back in front, each head at its own point again');
+  await js('delete document.hasFocus;0');
+  // With motion reduced the heads keep still, and a ring on the frame stands for the tilt: at the lower right, or at the upper right when the amber dot is there.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row] [data-bot-face-working]")].map(e=>getComputedStyle(e).display)'),['none','none','none'],'no ring while the heads move');
+  await js('document.documentElement.setAttribute("data-reduce-motion","true");0');await delay(100);
+  assert.deepEqual((await tilt()).map(row=>[row[0],row[4]]),[['none','none'],['none','none'],['none','none']]);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>{const f=e.querySelector("[data-bot-face]").getBoundingClientRect(),ring=e.querySelector("[data-bot-face-working]"),r=ring.getBoundingClientRect();return [getComputedStyle(ring).display,r.width,r.right-f.right,Math.round(r.top-f.top),Math.round(r.bottom-f.bottom)]})'),
+   [['block',8,2,18,2],['block',8,2,-2,-18],['block',8,2,18,2]]);
+  await screenshot('bots-reduced-motion');
+  await js('document.documentElement.removeAttribute("data-reduce-motion");0');await delay(100);
   // The heading is where a bot is made.
   assert.equal(await js('document.querySelector("[data-bots-heading] [data-new-bot]").getAttribute("aria-label")'),'New bot');
   // The work a bot started that is still going hangs under it; work that is done does not.
@@ -139,6 +296,70 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-family=b1] [data-session-id]")].map(e=>e.dataset.sessionId)'),['release','work1','given1']);
   // A bot with no more than five tasks has no Show more.
   assert.equal(await js('!!document.querySelector("[data-sidebar-bots] [data-bot-tasks-more]")'),false);
+  // A task under a bot is one line, 28px: its icon, title and age, with no second line. One that runs still spins.
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-tasks] [data-session-id]")].map(e=>[e.dataset.sessionId,e.getBoundingClientRect().height,e.querySelector("svg[role=img]").getAttribute("aria-label"),!!e.querySelector("[data-task-age]"),!!e.querySelector("[data-task-needs-you]"),!!e.querySelector("[data-active-task-preview]")])'),[
+   ['work1',28,'Running',true,false,false],
+   ['given1',28,'Running',true,false,false],
+   ['ask1',28,'Running',true,false,false],
+  ]);
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-bot-tasks] [data-task-icon=running]")).animationName'),'spin');
+  // In Active a task keeps its two lines.
+  assert.equal(await js('(()=>{const row=document.querySelector("[data-active-tasks] [data-session-id=task1]");return row.getBoundingClientRect().height+":"+!!row.querySelector("[data-active-task-preview]")})()'),'68:true');
+  // A task that comes to wait on you says so by its icon, named for screen readers, and keeps its age; Needs you goes on the bot's row, once.
+  await js('(()=>{const s=qa.app.getState().sessions;qa.app.setState({sessions:{...s,given1:{...s.given1,status:"idle",permissionRequests:[{toolUseId:"p9",toolName:"Bash",input:{command:"git tag v0.1.0"}}]}}})})();0');await delay(150);
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-bot-tasks=b1] [data-session-id=given1]");return [row.dataset.taskState,row.querySelector("svg[role=img]").getAttribute("aria-label"),row.querySelector("svg[role=img] circle").getAttribute("fill"),!!row.querySelector("[data-task-age]"),row.textContent.includes("Needs you")]})()'),['needs-input','Needs input','var(--warning)',true,false]);
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-bot-row=b1]");return [row.getAttribute("aria-label"),(row.querySelector("[data-task-needs-you]")||{}).textContent||null,!!row.querySelector("[data-bot-role]"),!!row.querySelector("[data-bot-face-waiting]"),row.hasAttribute("data-bot-working")]})()'),
+   ['Release, Releases, working on 1 task, 1 needs you','Needs you',false,true,true]);
+  await screenshot('bots-running-and-waiting');
+  // Folded, the bot goes on saying it: its tasks are away, its face and Needs you are not.
+  await js('document.querySelector("[data-bot-tasks-toggle=b1]").click();0');await delay(120);
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-bot-row=b1]");return [!!document.querySelector("[data-bot-tasks=b1]"),(row.querySelector("[data-task-needs-you]")||{}).textContent||null,getComputedStyle(row.querySelector("[data-bot-avatar]")).animationName,row.getBoundingClientRect().height]})()'),[false,'Needs you','bot-head-lean',44]);
+  await js('document.querySelector("[data-bot-tasks-toggle=b1]").click();0');await delay(120);
+  // The main bot says where its own conversation stands the same way. It asks you something mid-turn (the turn is
+  // still running): Needs you and the amber dot, no tilt, on its row and on its face beside the folded heading.
+  await js('(()=>{const s=qa.app.getState().sessions;qa.app.setState({mainBotSessionId:"aegis",sessions:{...s,aegis:{...s.docs,id:"aegis",title:"Aegis",status:"running",permissionRequests:[]}}})})();0');await delay(150);
+  const mainRow=()=>js('(()=>{const row=document.querySelector("[data-main-bot-row]");return [row.getAttribute("aria-label"),row.textContent,row.hasAttribute("data-bot-working"),row.hasAttribute("data-bot-waiting"),getComputedStyle(row.querySelector("[data-bot-avatar]")).animationName,!!row.querySelector("[data-bot-face-waiting]"),row.getBoundingClientRect().height]})()');
+  assert.deepEqual(await mainRow(),['Aegis, Manager, working','AegisManager',true,false,'bot-head-lean',false,44]);
+  await js('qa.app.getState().handleServerEvent({type:"permission.request",payload:{sessionId:"aegis",toolUseId:"q1",toolName:"AskUserQuestion",input:{questions:[{question:"Which branch?"}]}}});0');await delay(150);
+  assert.equal(await js('qa.app.getState().sessions.aegis.status'),'running');
+  assert.deepEqual(await mainRow(),['Aegis, Manager, needs you','AegisNeeds you',false,true,'none',true,44]);
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-main-bot-row]"),label=row.querySelector("[data-task-needs-you]"),f=row.querySelector("[data-bot-face]").getBoundingClientRect(),d=row.querySelector("[data-bot-face-waiting]").getBoundingClientRect();return [getComputedStyle(label).fontSize,!!row.querySelector("[data-bot-role]"),d.right-f.right,d.bottom-f.bottom]})()'),['12px',false,2,2]);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)'),['task1','plain'],'its conversation is no task in Active');
+  await screenshot('bots-main-bot-needs-you');
+  await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bots-heading] [data-bot-busy-face]")].map(e=>[e.dataset.botBusyFace,e.title,getComputedStyle(e.querySelector("[data-bot-avatar]")).animationName,!!e.querySelector("[data-bot-face-waiting]")])'),[
+   ['main','Aegis, Manager, needs you','none',true],
+   ['b1','Release, Releases, working on 1 task, 1 needs you','bot-head-lean',true],
+   ['b2','PR watch, Pull requests, working on 1 task, 1 needs you','bot-head-lean',true],
+   ['b3','Docs, working on 1 task','bot-head-lean',false],
+  ]);
+  await screenshot('bots-folded-main-bot-needs-you');
+  await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
+  // You answer: the question goes and the row is back to working, role and all.
+  await js('qa.app.getState().handleServerEvent({type:"permission.dismissed",payload:{sessionId:"aegis",toolUseId:"q1"}});0');await delay(150);
+  assert.deepEqual(await mainRow(),['Aegis, Manager, working','AegisManager',true,false,'bot-head-lean',false,44]);
+  // Four heads at work now (the main bot and three bots): no two at the same point of the cycle.
+  assert.equal(await js('new Set([...document.querySelectorAll("[data-bots-list] .bot-head-working")].map(e=>getComputedStyle(e).animationDelay)).size'),4);
+  await js('(()=>{const {aegis,...rest}=qa.app.getState().sessions;qa.app.setState({mainBotSessionId:null,sessions:rest})})();0');await delay(150);
+  assert.deepEqual((await mainRow()).slice(0,4),['Aegis, Manager','AegisManager',false,false]);
+  // The whole section folded: the heading lines up the busy bots' faces, the ones something waits on first, each
+  // going on as on its row. No words beside them; the button's name says it. The heading keeps its height.
+  const headingHeight=await js('document.querySelector("[data-bots-heading]").getBoundingClientRect().height');
+  await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
+  assert.equal(await js('!!document.querySelector("[data-bots-list]")'),false);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-bots-heading] [data-bot-busy-face]")].map(e=>[e.dataset.botBusyFace,e.querySelector("[data-bot-face]").offsetWidth,getComputedStyle(e.querySelector("[data-bot-avatar]")).animationName,!!e.querySelector("[data-bot-face-waiting]")])'),[
+   ['b1',20,'bot-head-lean',true],
+   ['b2',20,'bot-head-lean',true],
+   ['b3',20,'bot-head-lean',false],
+  ]);
+  assert.equal(await js('document.querySelector("[data-bots-heading]").textContent.trim()'),'Bots');
+  assert.equal(await js('document.querySelector("[data-bots-toggle]").getAttribute("aria-label")'),'Expand Bots: Release, Releases, working on 1 task, 1 needs you; PR watch, Pull requests, working on 1 task, 1 needs you; Docs, working on 1 task');
+  assert.equal(await js('document.querySelector("[data-bots-heading]").getBoundingClientRect().height'),headingHeight);
+  assert.equal(await js('(()=>{const h=document.querySelector("[data-bots-heading]").getBoundingClientRect();return [...document.querySelectorAll("[data-bot-busy-face]")].every(e=>{const r=e.getBoundingClientRect();return r.left>=h.left&&r.right<=h.right})})()'),true);
+  await screenshot('bots-folded');
+  await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
+  assert.equal(await js('document.querySelector("[data-bots-toggle]").getAttribute("aria-label")'),'Collapse Bots');
+  await js('(()=>{const s=qa.app.getState().sessions;qa.app.setState({sessions:{...s,given1:{...s.given1,status:"running",permissionRequests:[]}}})})();0');await delay(150);
   // What Release asked PR watch hangs under PR watch, who does it, not under Release, who asked.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-bot-family=b2] [data-session-id]")].map(e=>e.dataset.sessionId)'),['watch','ask1']);
   // In the asker's conversation it is one line: who was asked, what, and how it stands; it opens that task.

@@ -262,18 +262,20 @@ export function SidebarActiveTasks({
 /**
  * The row closing a list that shows only its newest tasks: Show more brings
  * out the rest, Show less puts them away again. Its words start where the
- * task titles do, past the state icon. A task held back that waits on you
- * says so here: it has no row of its own to say it.
+ * task titles do, past the state icon. In Active a task held back that waits
+ * on you says so here: it has no row of its own to say it. Under a bot the
+ * row only opens the list, since the bot's own row says it for all its tasks.
  */
 export function ShowMoreRow({
   allShown,
-  hiddenNeedsYou,
+  hiddenNeedsYou = false,
   nested = false,
   onToggle,
   ...marks
 }: {
   allShown: boolean;
-  hiddenNeedsYou: boolean;
+  /** Active only: a task behind Show more waits on you. */
+  hiddenNeedsYou?: boolean;
   /** Under a bot or a task, where rows are indented. */
   nested?: boolean;
   onToggle: () => void;
@@ -297,18 +299,28 @@ export function ShowMoreRow({
   );
 }
 
+/**
+ * A task's row. In Active it has two lines: the title, then what the task
+ * waits for or the start of its last answer. Under a bot (`compact`) it is the
+ * title line alone, 28px, with the second line moved to the hover card; there
+ * a task that waits on you says so by its icon and keeps its age, since the
+ * bot's row above already says Needs you.
+ */
 export const ActiveTaskRow = memo(function ActiveTaskRow({
   session,
   state,
   naturalState,
   pullRequests,
   nested = false,
+  compact = false,
 }: {
   session: SessionView;
   state: SidebarSessionState | null;
   naturalState: SidebarSessionState | null;
   pullRequests?: GitPullRequestSummary[];
   nested?: boolean;
+  /** One line, as under a bot. */
+  compact?: boolean;
 }) {
   const selected = useAppStore(
     (s) => s.activeSessionId === session.id && s.activeWorkspace === 'chat' && !s.showSettings
@@ -327,6 +339,35 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
       ? 'text-[var(--error)]'
       : 'text-[var(--warning)]'
     : 'text-[var(--text-muted)]';
+  const titleLine = (
+    <>
+      <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={failed} />
+      {session.titlePending ? (
+        <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
+      ) : (
+        <span className={`min-w-0 flex-1 truncate font-normal ${titleReveal}`}>{session.title}</span>
+      )}
+      {session.pinned && (
+        <PinFilled role="img" aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+      )}
+      <SessionWorktreeMarks
+        session={session}
+        worktreeAction={worktreeAction}
+        pullRequests={pullRequests}
+        onPullRequestsOpenChange={setPullRequestsOpen}
+      />
+      {state === 'needs-input' && !failed && !compact ? (
+        // What it waits for is yours to do: said in words, where the age would be.
+        <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>
+          {NEEDS_YOU_LABEL}
+        </span>
+      ) : (
+        <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
+          {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
+        </span>
+      )}
+    </>
+  );
 
   return (
     <SessionHoverCard
@@ -334,6 +375,7 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
       disabled={menuOpen || pullRequestsOpen}
       side="right"
       sideOffset={8}
+      detail={compact && secondaryText ? { text: secondaryText, tone: attention?.tone ?? 'muted' } : undefined}
       trigger={
         <div
           role="button"
@@ -355,46 +397,29 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
             event.preventDefault();
             void openMenu({ x: event.clientX, y: event.clientY });
           }}
-          className={`no-drag flex cursor-pointer flex-col gap-0.5 rounded-[10px] px-2 pt-1.5 pb-2 transition-colors duration-150 focus-visible:outline-none ${
+          data-task-row={compact ? 'compact' : undefined}
+          className={`no-drag flex cursor-pointer transition-colors duration-150 focus-visible:outline-none ${
+            compact
+              ? 'h-7 min-w-0 items-center gap-2 rounded-md px-2 text-[13px] leading-5'
+              : 'flex-col gap-0.5 rounded-[10px] px-2 pt-1.5 pb-2'
+          } ${
             selected
               ? 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
               : 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]'
           }`}
           style={nested ? { marginLeft: CHILD_INDENT } : undefined}
         >
-          <div className="flex h-5 w-full min-w-0 items-center gap-2 text-[13px] leading-5">
-            <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={failed} />
-            {session.titlePending ? (
-              <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
-            ) : (
-              <span className={`min-w-0 flex-1 truncate font-normal ${titleReveal}`}>{session.title}</span>
-            )}
-            {session.pinned && (
-              <PinFilled role="img" aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-            )}
-            <SessionWorktreeMarks
-              session={session}
-              worktreeAction={worktreeAction}
-              pullRequests={pullRequests}
-              onPullRequestsOpenChange={setPullRequestsOpen}
-            />
-            {state === 'needs-input' && !failed ? (
-              // What it waits for is yours to do: said in words, where the age would be.
-              <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>
-                {NEEDS_YOU_LABEL}
-              </span>
-            ) : (
-              <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
-                {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
-              </span>
-            )}
-          </div>
-          <div
-            className={`line-clamp-2 min-h-8 w-full pl-6 text-[12px] leading-4 ${secondaryToneClass}`}
-            data-active-task-preview
-          >
-            {secondaryText}
-          </div>
+          {compact ? titleLine : (
+            <>
+              <div className="flex h-5 w-full min-w-0 items-center gap-2 text-[13px] leading-5">{titleLine}</div>
+              <div
+                className={`line-clamp-2 min-h-8 w-full pl-6 text-[12px] leading-4 ${secondaryToneClass}`}
+                data-active-task-preview
+              >
+                {secondaryText}
+              </div>
+            </>
+          )}
         </div>
       }
     />

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo } from 'react';
-import type { BotInfo, BotTaskInfo } from '../../../shared/bots';
+import type { BotAvatarColor, BotAvatarShape, BotInfo, BotTaskInfo } from '../../../shared/bots';
 import { MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE } from '../../../shared/main-bot';
 import { useAppStore } from '../../store/useAppStore';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
@@ -8,8 +8,9 @@ import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { compareTasksNewestFirst, isActiveTaskState, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, type SidebarSessionState } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import type { SessionView } from '../../types';
-import { BotAvatar } from '../bots/BotAvatar';
+import { BotFace } from '../bots/BotAvatar';
 import { openCreateBotDialog } from '../bots/BotDialog';
+import '../bots/bot-face.css';
 import { ChevronRight, Plus } from '../icons';
 import { ActiveTaskRow, ShowMoreRow, useTaskStateSources } from './SidebarActiveTasks';
 
@@ -84,13 +85,100 @@ export function listBotFamilies<B extends Pick<BotInfo, 'id' | 'sessionId'>>({
   });
 }
 
+/** How much of a bot's work runs and how much waits on you. */
+export interface BotActivity {
+  running: number;
+  waiting: number;
+}
+
+/**
+ * What a bot's row reports: its own conversation and every task of its that
+ * is still going, the ones behind Show more too. Only work that runs and work
+ * that waits on you count; a result waiting for review does not.
+ */
+export function botActivity(own: SidebarSessionState | null, work: readonly Pick<BotTaskEntry, 'state'>[]): BotActivity {
+  const states = [own, ...work.map((task) => task.state)];
+  return {
+    running: states.filter((state) => state === 'running').length,
+    waiting: states.filter((state) => state === 'needs-input').length,
+  };
+}
+
+/** A bot's row as a screen reader says it: the face is hidden from it, so the state is in the name. */
+export function botRowLabel(name: string, role: string | null | undefined, { running, waiting }: BotActivity): string {
+  return [
+    name,
+    role || null,
+    running ? `working on ${running} ${running === 1 ? 'task' : 'tasks'}` : null,
+    waiting ? `${waiting} ${waiting === 1 ? 'needs' : 'need'} you` : null,
+  ].filter(Boolean).join(', ');
+}
+
+/**
+ * What the main bot's row reports: where its own conversation stands, as any
+ * task's state is read (taskStateOf). It has no tasks under it. While it asks
+ * you something the turn is still open, but it waits on you and does not work.
+ */
+export function mainBotActivity(session: SessionView | null | undefined, sources: TaskStateSources): BotActivity {
+  return botActivity(session ? taskStateOf(session, sources) : null, []);
+}
+
+/** The main bot's row as a screen reader says it: it has its conversation, and no tasks to count. */
+export function mainBotRowLabel({ running, waiting }: BotActivity): string {
+  return [MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE, running ? 'working' : null, waiting ? 'needs you' : null].filter(Boolean).join(', ');
+}
+
+/** A bot with something going, as the folded Bots heading shows it. */
+export interface BusyBotFace {
+  id: string;
+  label: string;
+  shape: BotAvatarShape;
+  color: BotAvatarColor;
+  working: boolean;
+  waiting: boolean;
+  order: number;
+}
+
+/** The faces beside the folded heading: bots something waits on first, then the ones that only work. Idle bots are left out. */
+export function busyBotFaces(faces: readonly BusyBotFace[]): BusyBotFace[] {
+  const busy = faces.filter((face) => face.working || face.waiting);
+  return [...busy.filter((face) => face.waiting), ...busy.filter((face) => !face.waiting)];
+}
+
+/**
+ * The faces at the right of the folded Bots heading, each going on as on its
+ * row: tilting while the bot works, with the amber dot while something waits.
+ * One line of them: those that do not fit wrap below it, out of sight, so
+ * none is cut in half.
+ */
+export function BusyBotFaces({ faces }: { faces: readonly BusyBotFace[] }) {
+  if (faces.length === 0) return null;
+  return (
+    <span className="-my-1 ml-auto flex h-6 min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-2 overflow-hidden py-0.5 pl-2 pr-1" data-bots-busy-faces>
+      {faces.map((face) => (
+        <span key={face.id} className="flex flex-shrink-0" title={face.label} data-bot-busy-face={face.id}>
+          <BotFace shape={face.shape} color={face.color} size={20} working={face.working} waiting={face.waiting} order={face.order} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** What the folded heading's button is called: the busy bots are in its name, their faces being hidden from screen readers. */
+export function foldedBotsLabel(faces: readonly BusyBotFace[]): string {
+  return faces.length ? `Expand Bots: ${faces.map((face) => face.label).join('; ')}` : 'Expand Bots';
+}
+
 /**
  * The sidebar's Bots: the main bot first, which manages the others, then
  * each bot by its face, name and role, with the tasks it does that are still
  * going hanging under it (the ones it was given, and the work sessions it
  * started itself), the newest first. A bot with more than a few shows the
- * newest and a Show more for the rest, each bot by itself. Shown above
- * Active, always: the heading is where a bot is made. The list has no
+ * newest and a Show more for the rest, each bot by itself. A bot's row says
+ * what all its tasks come to: its head tilts while any of them runs, and
+ * Needs you takes the place of its role while any waits on you. Folded, the
+ * heading lines up the faces of the bots that have something going. Shown
+ * above Active, always: the heading is where a bot is made. The list has no
  * scroller of its own; it moves with the rest of the sidebar.
  */
 export function SidebarBots() {
@@ -103,6 +191,7 @@ export function SidebarBots() {
   const sectionCollapsed = useBotStore((state) => state.sidebarSectionCollapsed);
   const toggleSectionCollapsed = useBotStore((state) => state.toggleSidebarSectionCollapsed);
   const sessions = useAppStore((state) => state.sessions);
+  const mainBotSessionId = useAppStore((state) => state.mainBotSessionId);
   const proposals = useFollowUpStore((state) => state.proposals);
   const parents = useMemo(() => subSessionParents(proposals), [proposals]);
   const sources = useTaskStateSources();
@@ -121,6 +210,29 @@ export function SidebarBots() {
       }),
     [bots, botTasks, sessions, parents, sources]
   );
+  const activities = useMemo(() => rows.map((row) => botActivity(row.state, row.work)), [rows]);
+  // One reading of the main bot's state, for its row and for its face beside the folded heading.
+  const mainBot = useMemo(
+    () => mainBotActivity(mainBotSessionId ? sessions[mainBotSessionId] : null, sources),
+    [mainBotSessionId, sessions, sources]
+  );
+  const busyFaces = useMemo(
+    () =>
+      busyBotFaces([
+        { id: 'main', label: mainBotRowLabel(mainBot), shape: 'circle', color: 'black', working: mainBot.running > 0, waiting: mainBot.waiting > 0, order: 0 },
+        ...rows.map(({ bot }, index) => ({
+          id: bot.id,
+          label: botRowLabel(bot.name, bot.role, activities[index]),
+          shape: bot.avatarShape,
+          color: bot.avatarColor,
+          working: activities[index].running > 0,
+          waiting: activities[index].waiting > 0,
+          order: index + 1,
+        })),
+      ]),
+    [rows, activities, mainBot]
+  );
+  const foldedLabel = foldedBotsLabel(busyFaces);
 
   return (
     <div data-sidebar-bots>
@@ -130,7 +242,7 @@ export function SidebarBots() {
           data-bots-toggle
           aria-expanded={!sectionCollapsed}
           aria-controls={!sectionCollapsed ? BOTS_LIST_ID : undefined}
-          aria-label={sectionCollapsed ? 'Expand Bots' : 'Collapse Bots'}
+          aria-label={sectionCollapsed ? foldedLabel : 'Collapse Bots'}
           title={sectionCollapsed ? 'Expand Bots' : 'Collapse Bots'}
           onClick={toggleSectionCollapsed}
           className="no-drag -my-0.5 -ml-1 flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left font-medium text-[var(--text-secondary)] outline-none transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] focus-visible:bg-[var(--sidebar-item-hover)] focus-visible:text-[var(--text-primary)]"
@@ -145,6 +257,7 @@ export function SidebarBots() {
             }`}
             strokeWidth={1.8}
           />
+          {sectionCollapsed ? <BusyBotFaces faces={busyFaces} /> : null}
         </button>
         <button
           type="button"
@@ -164,8 +277,8 @@ export function SidebarBots() {
           // The right padding keeps the rows' hover and selected fill clear of the scroller's thumb, as Active's does.
           className="space-y-0.5 pl-2 pr-4"
         >
-          <MainBotRow />
-          {rows.map(({ bot, session, state, work }) => {
+          <MainBotRow running={mainBot.running} waiting={mainBot.waiting} />
+          {rows.map(({ bot, session, state, work }, index) => {
             const collapsed = collapsedSet.has(bot.id);
             const tasksListId = `sidebar-bot-tasks-${bot.id}`;
             return (
@@ -174,6 +287,9 @@ export function SidebarBots() {
                   bot={bot}
                   session={session}
                   state={state}
+                  running={activities[index].running}
+                  waiting={activities[index].waiting}
+                  order={index + 1}
                   hasWork={work.length > 0}
                   collapsed={collapsed}
                   tasksListId={tasksListId}
@@ -198,9 +314,11 @@ export function SidebarBots() {
 }
 
 /**
- * A bot's tasks under its row: the newest few, then Show more for the rest
- * and Show less to put them away again. The tree line ends at the last task
- * shown; Show more stands under it, in line with the task titles.
+ * A bot's tasks under its row, one line each: the newest few, then Show more
+ * for the rest and Show less to put them away again. The tree line drops
+ * from under the bot's face and ends at the last task shown; Show more
+ * stands under it, in line with the task titles, and only opens the list:
+ * what waits behind it is on the bot's row.
  */
 export function BotTaskList({
   botId,
@@ -217,10 +335,9 @@ export function BotTaskList({
   onToggleAllShown: () => void;
   sources: TaskStateSources;
 }) {
-  const { shown, hidden } = shownSidebarTasks(work, allShown);
-  const hiddenNeedsYou = hidden.some((task) => task.state === 'needs-input');
+  const { shown } = shownSidebarTasks(work, allShown);
   return (
-    <div id={listId} data-bot-tasks={botId}>
+    <div id={listId} data-bot-tasks={botId} className="mt-0.5">
       {shown.map(({ session: child, state: childState }, index) => (
         <div key={child.id} className="relative">
           <ActiveTaskRow
@@ -229,63 +346,89 @@ export function BotTaskList({
             naturalState={naturalTaskStateOf(child, sources)}
             pullRequests={sources.prsBySession[child.id] ?? undefined}
             nested
+            compact
           />
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute left-[15.5px] top-0 w-[10px] border-l ${TREE_LINE} ${
-              index === shown.length - 1 ? 'h-[15.5px] rounded-bl-[6px] border-b' : 'bottom-0'
+            className={`pointer-events-none absolute left-[19.5px] top-0 w-2 border-l ${TREE_LINE} ${
+              index === shown.length - 1 ? 'h-[14px] rounded-bl-[6px] border-b' : 'bottom-0'
             }`}
           />
         </div>
       ))}
       {work.length > SIDEBAR_TASKS_SHOWN ? (
-        <ShowMoreRow data-bot-tasks-more={botId} allShown={allShown} hiddenNeedsYou={hiddenNeedsYou} nested onToggle={onToggleAllShown} />
+        <ShowMoreRow data-bot-tasks-more={botId} allShown={allShown} nested onToggle={onToggleAllShown} />
       ) : null}
     </div>
   );
 }
 
-const ROW = 'no-drag flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] transition-colors duration-150 focus-visible:outline-none';
+// Two lines, 44px: the face, then the name over the role or Needs you.
+const ROW = 'no-drag flex h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] transition-colors duration-150 focus-visible:outline-none';
+const WHO = 'flex min-w-0 flex-1 flex-col';
+const NAME = 'truncate font-medium leading-[18px]';
+const SECOND_LINE = 'bot-row-second-line truncate text-[12px] leading-4';
 const ROW_ON = 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]';
 const ROW_OFF = 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]';
 
-/** The main bot: the manager of the others. Its conversation is made the first time it is opened. */
-const MainBotRow = memo(function MainBotRow() {
+/**
+ * The main bot: the manager of the others. Its conversation is made the first
+ * time it is opened. Its row says where that conversation stands the way a
+ * bot's row does: the head tilts while it works, and Needs you with the amber
+ * dot takes over while it waits on you.
+ */
+export const MainBotRow = memo(function MainBotRow({ running, waiting }: { running: number; waiting: number }) {
   const sessionId = useAppStore((s) => s.mainBotSessionId);
   const openMainBot = useAppStore((s) => s.openMainBot);
   const selected = useAppStore((s) => Boolean(s.mainBotSessionId) && s.activeSessionId === s.mainBotSessionId && s.activeWorkspace === 'chat' && !s.showSettings && !s.showNewSession);
-  const working = useAppStore((s) => (s.mainBotSessionId ? s.sessions[s.mainBotSessionId]?.status === 'running' : false));
   return (
     <div
       role="button"
       tabIndex={0}
       data-main-bot-row
       data-session-id={sessionId ?? undefined}
+      data-bot-working={running > 0 ? '' : undefined}
+      data-bot-waiting={waiting > 0 ? '' : undefined}
       aria-current={selected ? 'page' : undefined}
+      aria-label={mainBotRowLabel({ running, waiting })}
       title={`${MAIN_BOT_NAME} hands your tasks to the bots, and to agents.`}
       onClick={() => void openMainBot()}
       onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === 'Enter') void openMainBot(); }}
       className={`${ROW} ${selected ? ROW_ON : ROW_OFF}`}
     >
-      <BotAvatar shape="circle" color="black" size={16} />
-      <span className="min-w-0 truncate">{MAIN_BOT_NAME}</span>
-      <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-muted)]" data-bot-role>{MAIN_BOT_TEAM_ROLE}</span>
-      {working ? <span className="flex-shrink-0 text-[12px] text-[var(--text-muted)]" data-bot-working>Working</span> : null}
+      <BotFace shape="circle" color="black" working={running > 0} waiting={waiting > 0} />
+      <span className={WHO}>
+        <span className={NAME}>{MAIN_BOT_NAME}</span>
+        {waiting > 0 ? (
+          <span className={`${SECOND_LINE} font-medium text-[var(--warning)]`} data-task-needs-you>{NEEDS_YOU_LABEL}</span>
+        ) : (
+          <span className={`${SECOND_LINE} text-[var(--text-muted)]`} data-bot-role>{MAIN_BOT_TEAM_ROLE}</span>
+        )}
+      </span>
     </div>
   );
 });
 
-const BotRow = memo(function BotRow({
+export const BotRow = memo(function BotRow({
   bot,
   session,
   state,
+  running,
+  waiting,
+  order,
   hasWork,
   collapsed,
   tasksListId,
 }: {
   bot: BotInfo;
   session: SessionView;
+  /** Where the bot's own conversation stands. */
   state: SidebarSessionState | null;
+  /** How many of its conversation and tasks run, and how many wait on you: what the row reports. */
+  running: number;
+  waiting: number;
+  /** Where the bot stands in the list; staggers the tilt. */
+  order: number;
   hasWork: boolean;
   collapsed: boolean;
   tasksListId: string;
@@ -302,7 +445,10 @@ const BotRow = memo(function BotRow({
       data-bot-row={bot.id}
       data-bot-tasks-collapsed={hasWork ? String(collapsed) : undefined}
       data-task-state={state ?? undefined}
+      data-bot-working={running > 0 ? '' : undefined}
+      data-bot-waiting={waiting > 0 ? '' : undefined}
       aria-current={selected ? 'page' : undefined}
+      aria-label={botRowLabel(bot.name, bot.role, { running, waiting })}
       title={bot.instructions || undefined}
       onClick={() => openTask(session.id)}
       onKeyDown={(event) => {
@@ -324,20 +470,18 @@ const BotRow = memo(function BotRow({
         event.preventDefault();
         void openMenu({ x: event.clientX, y: event.clientY });
       }}
-      className={`no-drag flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] transition-colors duration-150 focus-visible:outline-none ${
-        selected
-          ? 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
-          : 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]'
-      }`}
+      className={`${ROW} ${selected ? ROW_ON : ROW_OFF}`}
     >
-      <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={16} />
-      <span className={`min-w-0 truncate ${bot.role ? '' : 'flex-1'}`}>{bot.name}</span>
-      {bot.role ? <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-muted)]" data-bot-role>{bot.role}</span> : null}
-      {state === 'needs-input' ? (
-        <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-task-needs-you>{NEEDS_YOU_LABEL}</span>
-      ) : state === 'running' ? (
-        <span className="flex-shrink-0 text-[12px] text-[var(--text-muted)]" data-bot-working>Working</span>
-      ) : null}
+      <BotFace shape={bot.avatarShape} color={bot.avatarColor} working={running > 0} waiting={waiting > 0} order={order} />
+      <span className={WHO}>
+        <span className={NAME}>{bot.name}</span>
+        {waiting > 0 ? (
+          // One Needs you for all of the bot's tasks, however many wait; the role gives way to it.
+          <span className={`${SECOND_LINE} font-medium text-[var(--warning)]`} data-task-needs-you>{NEEDS_YOU_LABEL}</span>
+        ) : bot.role ? (
+          <span className={`${SECOND_LINE} text-[var(--text-muted)]`} data-bot-role>{bot.role}</span>
+        ) : null}
+      </span>
       {hasWork ? (
         <button
           type="button"

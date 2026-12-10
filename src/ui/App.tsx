@@ -115,6 +115,7 @@ import * as DialogPrimitive from '@/ui/components/ui/dialog';
 import { getTaskTabSessionId, getWorkflowMemberSessionId, isSideChatPendingTab } from './utils/right-utility-tabs';
 import { MainBotTaskStateIcon } from './components/main-bot/MainBotTaskChip';
 import { openTask } from './utils/task-state';
+import { followWindowFocus } from './utils/window-focus';
 import { buildWorkspaceReviewSelection } from './utils/review-diff-selection';
 import { useWorkflowStore, workflowSessionLabel } from './store/useWorkflowStore';
 import { getDockedRightPanelMaxWidth, resolveDockedRightPanelWidth, RIGHT_PANEL_MIN_WIDTH } from './utils/right-panel-width';
@@ -436,8 +437,12 @@ export function App() {
       setWindowShellRounded(state.rounded);
       setWindowFullScreen(state.fullScreen);
     });
+    const stopFollowingFocus = followWindowFocus();
 
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      stopFollowingFocus();
+    };
   }, [electronAvailable]);
 
   const agentOnboarding = useAgentOnboardingGate(electronAvailable);

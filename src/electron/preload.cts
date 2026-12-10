@@ -207,8 +207,8 @@ contextBridge.exposeInMainWorld('electron', {
     },
   },
 
-  onWindowShellState: (callback: (state: { rounded: boolean; fullScreen: boolean }) => void) => {
-    const handler = (_: unknown, state: { rounded: boolean; fullScreen: boolean }) => {
+  onWindowShellState: (callback: (state: { rounded: boolean; fullScreen: boolean; focused?: boolean }) => void) => {
+    const handler = (_: unknown, state: { rounded: boolean; fullScreen: boolean; focused?: boolean }) => {
       callback(state);
     };
 

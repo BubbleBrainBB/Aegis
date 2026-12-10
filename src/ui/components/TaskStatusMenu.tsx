@@ -9,7 +9,7 @@ import type { SessionView } from '../types';
 /** Where a task stands: red or amber while it wants something, half green until reviewed, then a green check. */
 export function TaskStateIcon({ state, failed }: { state: SidebarSessionState | null; failed: boolean }) {
   if (state === 'running') {
-    return <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-[var(--text-muted)]" role="img" aria-label="Running" />;
+    return <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin text-[var(--text-muted)]" role="img" aria-label="Running" data-task-icon="running" />;
   }
   if (state === 'review') {
     return (

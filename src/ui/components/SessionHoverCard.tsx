@@ -204,12 +204,15 @@ export function SessionHoverCard({
   side,
   sideOffset,
   trigger,
+  detail,
 }: {
   session: SessionView;
   disabled: boolean;
   side: 'bottom' | 'right';
   sideOffset: number;
   trigger: ReactElement<Record<string, unknown>>;
+  /** What a one-line row has no room for: what the task waits for, or the start of its last answer. */
+  detail?: { text: string; tone: 'muted' | 'warning' | 'error' };
 }) {
   // A follow-up or sub-session names the conversation it came from (also when it is listed apart from it).
   const followUpParentId = useFollowUpStore(s => findProposalForChild(s.proposals, session.id)?.parentSessionId ?? null);
@@ -288,6 +291,17 @@ export function SessionHoverCard({
                 {formatAge(session.updatedAt)}
               </div>
             </div>
+
+            {detail ? (
+              <div
+                data-session-hover-detail={detail.tone}
+                className={`mt-1 line-clamp-3 break-words leading-[18px] ${
+                  detail.tone === 'error' ? 'text-[var(--error)]' : detail.tone === 'warning' ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {detail.text}
+              </div>
+            ) : null}
 
             <div className="mt-2 space-y-1.5 leading-[18px]">
               {session.device ? (

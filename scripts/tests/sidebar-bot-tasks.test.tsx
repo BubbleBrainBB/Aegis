@@ -1,10 +1,16 @@
 // The tasks under a bot in the sidebar's Bots: the newest first, by when a
 // task was made; the newest five show, and a bot with more has a Show more
 // under them that brings out the rest, for that bot alone. A task that
-// arrives goes on top. Which tasks are a bot's, the fold of a bot and what a
-// row says are as they were. The list has no scroller of its own: it moves
-// with the rest of the sidebar. The order and the five are the sidebar's own
-// (sidebar-view), the same for Active.
+// arrives goes on top. Which tasks are a bot's and the fold of a bot are as
+// they were. A bot's row is two lines and reports all its tasks, the ones
+// behind Show more too: its head tilts while any runs (no Working text), and
+// one Needs you, without a number, takes the place of its role while any
+// waits on you. Its tasks are one line each: a waiting one says so by its
+// icon and keeps its age, and Show more only opens the list. Folded, the
+// Bots heading lines up the faces of the bots with something going. The list
+// has no scroller of its own: it moves with the rest of the sidebar. The
+// order and the five are the sidebar's own (sidebar-view), the same for
+// Active.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { createElement } from 'react';
@@ -33,7 +39,8 @@ async function main() {
     configurable: true,
   });
 
-  const { BotTaskList, SidebarBots, listBotFamilies } = await import('../../src/ui/components/sidebar/SidebarBots');
+  const { botTiltDelay } = await import('../../src/ui/components/bots/BotAvatar');
+  const { BotRow, BotTaskList, BusyBotFaces, SidebarBots, listBotFamilies, botActivity, botRowLabel, busyBotFaces, foldedBotsLabel, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
   const { SIDEBAR_TASKS_SHOWN, compareTasksNewestFirst, shownSidebarTasks: shownBotTasks } = await import('../../src/ui/utils/sidebar-view');
   const { useBotStore } = await import('../../src/ui/store/useBotStore');
 
@@ -188,7 +195,13 @@ async function main() {
 
   // Up to five: every task, and no Show more.
   const five = draw(entries(5), false);
-  assert.match(five, /^<div id="sidebar-bot-tasks-ada" data-bot-tasks="ada">/);
+  assert.match(five, /^<div id="sidebar-bot-tasks-ada" data-bot-tasks="ada"[^>]*>/);
+  // One line each, 28px: the title line alone, with no second line under it.
+  assert.equal((five.match(/data-task-row="compact"/g) ?? []).length, 5);
+  assert.equal((five.match(/ h-7 /g) ?? []).length, 5, 'each row is 28px');
+  assert.doesNotMatch(five, /data-active-task-preview/, 'the preview is not drawn under a bot');
+  assert.equal((five.match(/aria-label="Running"/g) ?? []).length, 5, 'a running task keeps its spinner');
+  assert.equal((five.match(/animate-spin/g) ?? []).length, 5);
   assert.deepEqual(rowIds(five), ['task5', 'task4', 'task3', 'task2', 'task1']);
   assert.doesNotMatch(five, /data-bot-tasks-more|Show more|Show less/, 'five tasks: no Show more');
   assert.equal(elbows(five), 1, 'the tree line ends at the last task');
@@ -212,20 +225,162 @@ async function main() {
   // A bot whose list fell back to five has nothing to show or put away, whatever was clicked before.
   assert.doesNotMatch(draw(entries(5), true), /data-bot-tasks-more/);
 
-  // Rows keep what they said: state, title, and Needs you on a task that waits.
+  // A task that waits on you says so by its icon alone and keeps its age: no Needs you on a task's row.
   const waiting = (index: number): Partial<SessionView> =>
     index === 1 || index === 6 ? ({ permissionRequests: [{ toolUseId: `p${index}`, toolName: 'Bash', input: { command: 'npm test' } }] } as Partial<SessionView>) : {};
   const sevenWaiting = draw(entries(7, waiting), false);
-  assert.equal((sevenWaiting.match(/data-task-needs-you/g) ?? []).length, 1, 'the shown task that waits says Needs you on its row');
-  assert.match(sevenWaiting, /data-task-state="needs-input"/);
-  assert.match(sevenWaiting, /data-task-state="running"/);
-  assert.match(sevenWaiting, /Run npm test/, 'with what it waits for');
-  // One that waits behind Show more has no row to say so: Show more says it.
-  assert.match(sevenWaiting, /Show more<\/span><span[^>]*data-show-more-needs-you[^>]*>Needs you<\/span><\/button>/);
-  // Once it is out, its own row says it and Show less does not.
+  assert.doesNotMatch(sevenWaiting, /Needs you|data-task-needs-you/, 'no Needs you on a task under a bot');
+  assert.equal((sevenWaiting.match(/data-task-state="needs-input"/g) ?? []).length, 1);
+  assert.equal((sevenWaiting.match(/aria-label="Change status: Needs input"/g) ?? []).length, 0, 'a task asking for an approval keeps the state it reports');
+  assert.equal((sevenWaiting.match(/aria-label="Needs input"/g) ?? []).length, 1, 'its icon is named for screen readers');
+  assert.match(sevenWaiting, /<svg[^>]*aria-label="Needs input"[^>]*><circle[^>]*fill="var\(--warning\)"/, 'the amber exclamation mark');
+  assert.equal((sevenWaiting.match(/data-task-age/g) ?? []).length, 5, 'every row shows its age, the waiting one too');
+  assert.equal((sevenWaiting.match(/data-task-state="running"/g) ?? []).length, 4);
+  assert.equal((sevenWaiting.match(/aria-label="Running"/g) ?? []).length, 4, 'the others still spin');
+  // Show more only opens the list, whatever waits behind it.
+  assert.match(sevenWaiting, /<button type="button" data-bot-tasks-more="ada" aria-expanded="false"[^>]*><span[^>]*>Show more<\/span><\/button><\/div>$/);
+  assert.doesNotMatch(sevenWaiting, /data-show-more-needs-you/);
   const sevenWaitingOpen = draw(entries(7, waiting), true);
-  assert.equal((sevenWaitingOpen.match(/data-task-needs-you/g) ?? []).length, 2);
-  assert.doesNotMatch(sevenWaitingOpen, /data-show-more-needs-you/);
+  assert.equal((sevenWaitingOpen.match(/aria-label="Needs input"/g) ?? []).length, 2, 'once out, the second waiting task shows its own icon');
+  assert.doesNotMatch(sevenWaitingOpen, /Needs you|data-show-more-needs-you/);
+  assert.match(sevenWaitingOpen, /Show less<\/span><\/button><\/div>$/);
+
+  // --- what a bot's row reports --------------------------------------------------
+  const work = (...states: (SidebarSessionState | null)[]) => states.map((state) => ({ state }));
+  assert.deepEqual(botActivity('review', []), { running: 0, waiting: 0 }, 'a result to look at is not rolled up');
+  assert.deepEqual(botActivity('running', []), { running: 1, waiting: 0 }, 'its own conversation counts');
+  assert.deepEqual(botActivity('review', work('running', 'review', 'running', 'needs-input')), { running: 2, waiting: 1 });
+  assert.deepEqual(botActivity('needs-input', work('needs-input', 'completed', null)), { running: 0, waiting: 2 });
+  // The face is hidden from screen readers, so the row's name carries the state; numbers stay here, out of sight.
+  assert.equal(botRowLabel('Bob', 'Developer', { running: 0, waiting: 0 }), 'Bob, Developer');
+  assert.equal(botRowLabel('Bob', 'Developer', { running: 2, waiting: 1 }), 'Bob, Developer, working on 2 tasks, 1 needs you');
+  assert.equal(botRowLabel('Hano', '', { running: 1, waiting: 0 }), 'Hano, working on 1 task');
+  assert.equal(botRowLabel('Bubble', 'Writer', { running: 0, waiting: 2 }), 'Bubble, Writer, 2 need you');
+  assert.equal(mainBotRowLabel({ running: 0, waiting: 0 }), 'Aegis, Manager');
+  assert.equal(mainBotRowLabel({ running: 1, waiting: 0 }), 'Aegis, Manager, working', 'the main bot has its conversation, no tasks to count');
+  assert.equal(mainBotRowLabel({ running: 0, waiting: 1 }), 'Aegis, Manager, needs you');
+  // Beside the folded heading: bots something waits on lead, idle ones are left out.
+  const face = (id: string, working: boolean, waitingOn: boolean) =>
+    ({ id, label: id, shape: 'circle' as const, color: 'blue' as const, working, waiting: waitingOn, order: 0 });
+  assert.deepEqual(
+    busyBotFaces([face('main', false, false), face('bob', true, true), face('hano', true, false), face('idle', false, false), face('bubble', false, true)]).map((entry) => entry.id),
+    ['bob', 'bubble', 'hano'],
+  );
+  assert.deepEqual(busyBotFaces([face('idle', false, false)]), []);
+
+  // --- the rows, drawn -------------------------------------------------------------
+  // (The store hooks read their first state when drawn to a string, so the rows are drawn from what the lists make.)
+  const bot = (id: string, name: string, role: string, avatarShape: string, avatarColor: string) =>
+    ({ id, sessionId: `${id}Chat`, name, role, instructions: '', avatarShape, avatarColor }) as unknown as import('../../src/shared/bots').BotInfo;
+  const asks = { permissionRequests: [{ toolUseId: 'ask', toolName: 'Bash', input: { command: 'npm test' } }] } as Partial<SessionView>;
+  const roster: Record<string, SessionView> = {
+    bobChat: session('bobChat', 1, { status: 'idle', title: 'Bob' }),
+    hanoChat: session('hanoChat', 2, { status: 'idle', title: 'Hano' }),
+    bubbleChat: session('bubbleChat', 3, { status: 'idle', title: 'Bubble' }),
+    restChat: session('restChat', 4, { status: 'idle', title: 'Rest' }),
+  };
+  const rosterTasks: { botId: string; sessionId: string }[] = [];
+  // Bob: seven tasks, the newest running; one waits within the five shown and one behind Show more, where another runs.
+  for (let index = 1; index <= 7; index += 1) {
+    const id = `bob${index}`;
+    roster[id] = session(id, 100 + index, { title: `Bob task ${index}`, ...(index === 7 || index === 2 ? {} : index === 6 || index === 1 ? asks : { status: 'idle' }) });
+    rosterTasks.push({ botId: 'bob', sessionId: id });
+  }
+  roster.hano1 = session('hano1', 300, { title: 'Hano task' });
+  roster.bubble1 = session('bubble1', 400, { title: 'Bubble task', ...asks });
+  rosterTasks.push({ botId: 'hano', sessionId: 'hano1' }, { botId: 'bubble', sessionId: 'bubble1' });
+  const rosterBots = [bot('bob', 'Bob', 'Developer', 'squircle', 'blue'), bot('hano', 'Hano', 'Developer', 'circle', 'purple'), bot('bubble', 'Bubble', 'Writer', 'circle', 'green'), bot('rest', 'Rest', '', 'egg', 'amber')];
+  const rosterFamilies = listBotFamilies({ bots: rosterBots, botTasks: rosterTasks, sessions: roster, parents: new Map(), archived: () => false, stateOf });
+  const rosterActivity = rosterFamilies.map((family) => botActivity(family.state, family.work));
+  assert.deepEqual(rosterActivity, [{ running: 2, waiting: 2 }, { running: 1, waiting: 0 }, { running: 0, waiting: 1 }, { running: 0, waiting: 0 }]);
+  const drawRow = (index: number, collapsed: boolean) => {
+    const family = rosterFamilies[index];
+    return renderToStaticMarkup(createElement(BotRow, {
+      bot: family.bot, session: family.session, state: family.state, ...rosterActivity[index], order: index + 1,
+      hasWork: family.work.length > 0, collapsed, tasksListId: `sidebar-bot-tasks-${family.bot.id}`,
+    }));
+  };
+  const [bobRow, hanoRow, bubbleRow, restRow] = [drawRow(0, false), drawRow(1, true), drawRow(2, true), drawRow(3, false)];
+  for (const row of [bobRow, hanoRow, bubbleRow, restRow]) {
+    assert.match(row, / h-11 /, 'a bot row is 44px');
+    assert.doesNotMatch(row, /Working/, 'no Working text on a bot row');
+    assert.match(row, /style="width:24px;height:24px"/, 'with a 24px face');
+  }
+  // Bob: something runs and something waits, shown or not.
+  assert.match(bobRow, /data-bot-working=""/);
+  assert.match(bobRow, /data-bot-waiting=""/);
+  assert.match(bobRow, /aria-label="Bob, Developer, working on 2 tasks, 2 need you"/);
+  assert.match(bobRow, /class="bot-face"[^>]*data-working=""[^>]*data-waiting=""/);
+  assert.match(bobRow, /data-bot-avatar="squircle:blue" class="[^"]*bot-head-working/, 'the head tilts');
+  assert.match(bobRow, /data-bot-face-waiting/, 'the amber dot');
+  assert.match(bobRow, /data-bot-face-working/, 'the ring that stands for the tilt when motion is reduced');
+  assert.equal((bobRow.match(/Needs you/g) ?? []).length, 1, 'one Needs you, without a number');
+  assert.match(bobRow, /<span class="[^"]*"[^>]*data-task-needs-you="true">Needs you<\/span>/);
+  assert.doesNotMatch(bobRow, /data-bot-role/, 'the role gives way to it');
+  // Hano: folded, with a task running. The row says so by its face alone.
+  assert.match(hanoRow, /data-bot-working=""/);
+  assert.doesNotMatch(hanoRow, /data-bot-waiting|Needs you|data-bot-face-waiting/);
+  assert.match(hanoRow, /bot-head-working/);
+  assert.match(hanoRow, /data-bot-role="true">Developer</);
+  assert.match(hanoRow, /aria-label="Hano, Developer, working on 1 task"/);
+  assert.match(hanoRow, /data-bot-tasks-collapsed="true"/);
+  // Bubble: folded, with a task waiting. No tilt.
+  assert.match(bubbleRow, /data-bot-waiting=""/);
+  assert.doesNotMatch(bubbleRow, /data-bot-working|bot-head-working|data-bot-face-working/);
+  assert.match(bubbleRow, /data-task-needs-you="true">Needs you</);
+  assert.match(bubbleRow, /aria-label="Bubble, Writer, 1 needs you"/);
+  // A bot with nothing going: its name alone, a still face with no mark, and no arrow.
+  assert.doesNotMatch(restRow, /data-bot-working|data-bot-waiting|bot-head-working|bot-face-mark|data-bot-role|Needs you|data-bot-tasks-toggle/);
+  assert.match(restRow, /aria-label="Rest"/);
+  // The heads do not lean together, however many bots there are: every place in the list starts the
+  // 3s cycle at a point of its own. (Three fixed points went round again at the fourth bot.)
+  const delayOf = (row: string) => row.match(/--bot-head-delay:([^;"]+)/)?.[1];
+  assert.notEqual(delayOf(bobRow), delayOf(hanoRow));
+  const into = (order: number) => -Number.parseFloat(botTiltDelay(order));
+  assert.equal(botTiltDelay(0), '0s');
+  const offsets = Array.from({ length: 64 }, (_, order) => into(order));
+  for (const offset of offsets) assert.ok(offset >= 0 && offset < 3, `inside the cycle: ${offset}`);
+  assert.equal(new Set(offsets.map((offset) => offset.toFixed(3))).size, 64, '64 bots, 64 different points');
+  assert.notEqual(botTiltDelay(1), botTiltDelay(4), 'the first and the fourth bot');
+  const apart = (left: number, right: number) => Math.min(Math.abs(left - right), 3 - Math.abs(left - right));
+  // And well apart, not a frame apart: the main bot and seven bots by a quarter second at least, thirteen places by 0.15s.
+  const closest = (count: number) => {
+    let least = 3;
+    for (let left = 0; left < count; left += 1) for (let right = left + 1; right < count; right += 1) least = Math.min(least, apart(offsets[left], offsets[right]));
+    return least;
+  };
+  assert.ok(closest(5) >= 0.4, `five places: ${closest(5).toFixed(3)}s`);
+  assert.ok(closest(8) >= 0.25, `eight places: ${closest(8).toFixed(3)}s`);
+  assert.ok(closest(13) >= 0.15, `thirteen places: ${closest(13).toFixed(3)}s`);
+  // The first and the fourth bot alone at work, side by side on the folded heading: out of step.
+  const twoFaces = renderToStaticMarkup(createElement(BusyBotFaces, { faces: [1, 4].map((order) => ({ id: `b${order}`, label: `b${order}`, shape: 'circle' as const, color: 'blue' as const, working: true, waiting: false, order })) }));
+  const twoDelays = [...twoFaces.matchAll(/--bot-head-delay:([^;"]+)/g)].map((match) => match[1]);
+  assert.equal(twoDelays.length, 2);
+  assert.notEqual(twoDelays[0], twoDelays[1]);
+  assert.ok(apart(-Number.parseFloat(twoDelays[0]), -Number.parseFloat(twoDelays[1])) >= 0.4);
+  // Under Bob: five of seven, the waiting one among them by its icon; Show more says nothing of the two behind it.
+  const bobTasks = renderToStaticMarkup(createElement(BotTaskList, { botId: 'bob', listId: 'sidebar-bot-tasks-bob', work: rosterFamilies[0].work, allShown: false, onToggleAllShown: () => {}, sources }));
+  assert.deepEqual(rowIds(bobTasks), ['bob7', 'bob6', 'bob5', 'bob4', 'bob3']);
+  assert.doesNotMatch(bobTasks, /Needs you|data-show-more-needs-you/);
+  assert.equal((bobTasks.match(/aria-label="Needs input"/g) ?? []).length, 1);
+  assert.match(bobTasks, /Show more<\/span><\/button><\/div>$/);
+
+  // Folded, the heading lines up the busy bots' faces: Bob and Bubble (something waits) before Hano.
+  const faces = busyBotFaces(rosterFamilies.map(({ bot: each }, index) => ({
+    id: each.id, label: botRowLabel(each.name, each.role, rosterActivity[index]), shape: each.avatarShape, color: each.avatarColor,
+    working: rosterActivity[index].running > 0, waiting: rosterActivity[index].waiting > 0, order: index + 1,
+  })));
+  const folded = renderToStaticMarkup(createElement(BusyBotFaces, { faces }));
+  assert.deepEqual([...folded.matchAll(/data-bot-busy-face="([^"]+)"/g)].map((match) => match[1]), ['bob', 'bubble', 'hano']);
+  assert.equal((folded.match(/data-size="sm"/g) ?? []).length, 3, 'small faces');
+  assert.equal((folded.match(/width:20px;height:20px/g) ?? []).length, 6, 'of 20px (the frame and the head)');
+  assert.equal((folded.match(/bot-head-working/g) ?? []).length, 2, 'Bob and Hano go on tilting');
+  assert.equal((folded.match(/data-bot-face-waiting/g) ?? []).length, 2, 'Bob and Bubble carry the amber dot');
+  assert.doesNotMatch(folded, />[^<]*(Needs you|Working)[^<]*</, 'no words beside the folded heading');
+  assert.equal(foldedBotsLabel(faces), 'Expand Bots: Bob, Developer, working on 2 tasks, 2 need you; Bubble, Writer, 1 needs you; Hano, Developer, working on 1 task');
+  // With no bot busy the folded heading is the plain one.
+  assert.equal(renderToStaticMarkup(createElement(BusyBotFaces, { faces: [] })), '');
+  assert.equal(foldedBotsLabel([]), 'Expand Bots');
 
   // --- no scroller of its own ----------------------------------------------------
   // The Bots list moves with the sidebar's one scroller: nothing in it scrolls or caps its own height.
@@ -233,6 +388,9 @@ async function main() {
   assert.match(section, /data-bots-heading/);
   assert.match(section, /data-bots-list/);
   assert.doesNotMatch(section, /overflow-y-|max-h-/, 'the Bots list has no scroller and no height cap');
+  assert.match(section, /data-main-bot-row="true" aria-label="Aegis, Manager"[^>]* h-11 /, 'the main bot has the same two-line row');
+  assert.doesNotMatch(section, /data-bot-motion/, 'the pause goes by the window (utils/window-focus), not by this page\'s focus');
+  assert.doesNotMatch(section, />Working</);
   for (const html of [five, seven, sevenOpen]) assert.doesNotMatch(html, /overflow-y-|max-h-/, 'nor has a bot\'s task list');
 
   console.log('sidebar bot tasks: ok');

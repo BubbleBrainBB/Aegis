@@ -151,7 +151,7 @@
     "verify:task-numbers-ui": "node scripts/tests/task-numbers-electron.test.mjs",
     "verify:qoder-context-ring": "npm run transpile:electron && node scripts/tests/qoder-context-ring-electron.test.mjs",
     "verify:sidebar-active": "npx tsx scripts/tests/sidebar-active-section.test.tsx",
-    "verify:sidebar-bots": "npx tsx scripts/tests/sidebar-bot-tasks.test.tsx && npx tsx scripts/tests/bot-sidebar-collapse.test.ts",
+    "verify:sidebar-bots": "npx tsx scripts/tests/sidebar-bot-tasks.test.tsx && npx tsx scripts/tests/bot-sidebar-collapse.test.ts && npx tsx scripts/tests/window-focus.test.ts",
     "verify:sidebar-task-order": "npx tsx scripts/tests/sidebar-task-order-events.test.tsx",
     "verify:sidebar-view": "npx tsx scripts/tests/sidebar-view.test.ts && npx tsx scripts/tests/worktree-work.test.ts && node scripts/tests/sidebar-view-electron.test.mjs",
     "verify:sidebar-my-tasks": "node scripts/tests/sidebar-my-tasks-electron.test.mjs",
