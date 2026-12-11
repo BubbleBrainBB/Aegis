@@ -611,8 +611,9 @@ body {
 }
 
 /* The hairline under a column's title-bar row. A conversation in the main
-   column (a task, a bot's, one not yet sent) and the new-task page share an
-   uninterrupted surface with their title bar instead: they mark the row. */
+   column (a task, a bot's, one not yet sent), the new-task page, and empty
+   main title bars share an uninterrupted surface with their content instead:
+   they mark the row. */
 .aegis-titlebar-row:not(:has([data-titlebar-seamless])) {
   box-shadow: inset 0 -1px 0 var(--panel-soft-divider);
 }

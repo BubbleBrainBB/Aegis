@@ -139,9 +139,12 @@ app.whenReady().then(async()=>{
 
   // Settings: the rail stays with nothing current; the sidebar panel holds the nav; the page is the main column,
   // on the window's one surface: flush with the sidebar and with the window's right and bottom edges.
+  assert.notEqual(await js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow'),'none','My Tasks keeps its title-bar hairline');
   await openSettings();
   const shell=await js('(()=>{const panel=document.querySelector(".aegis-sidebar-panel").getBoundingClientRect(),sheet=document.querySelector(".aegis-sheet").getBoundingClientRect();return {rail:!!document.querySelector("nav[aria-label=Sections]"),current:document.querySelector("nav[aria-label=Sections] [aria-current=page]")?.getAttribute("aria-label")??null,active:!!document.querySelector("[data-active-heading]"),inSheet:!!document.querySelector(".aegis-sheet .aegis-settings main h1"),joined:Math.round(sheet.left-panel.right),right:Math.round(innerWidth-sheet.right),bottom:Math.round(innerHeight-sheet.bottom),sidebarBottom:Math.round(innerHeight-panel.bottom)}})()');
   assert.deepEqual(shell,{rail:true,current:null,active:false,inSheet:true,joined:0,right:0,bottom:0,sidebarBottom:0});
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow'),'none','Settings empty title bar has no hairline');
+  assert.equal(await js('Math.round(document.querySelector("[data-main-titlebar]").getBoundingClientRect().height)'),40,'Settings keeps the 40px drag title bar');
   await shot('settings-general');
 
   // Forward is off in Settings: nothing moves behind the page. Back leaves for the view you came from.

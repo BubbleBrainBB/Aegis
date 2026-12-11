@@ -4,9 +4,10 @@ import { useSidebarCollapsed } from '../store/sidebar-collapse';
 
 /**
  * A main-column view, Codex-style: the view's title and actions sit in the
- * column's title-bar row, a hairline under it, and the view itself below on
- * the same surface. (Glass and dot-matrix themes still draw the view as a
- * rounded sheet under the row: see `.aegis-sheet` in index.css.)
+ * column's title-bar row, a hairline under it when the row has title content,
+ * and the view itself below on the same surface. (Glass and dot-matrix themes
+ * still draw the view as a rounded sheet under the row: see `.aegis-sheet` in
+ * index.css.)
  */
 export function MainSheet({
   header,
@@ -21,10 +22,11 @@ export function MainSheet({
   children: ReactNode;
 }) {
   const sidebarCollapsed = useSidebarCollapsed();
+  const hasHeader = header !== undefined && header !== null && header !== false;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <MainTitlebarRow>{header}</MainTitlebarRow>
+      <MainTitlebarRow seamless={!hasHeader}>{header}</MainTitlebarRow>
       <div
         className={`aegis-sheet relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
           sidebarCollapsed ? '' : 'aegis-sheet--join-left'
@@ -40,7 +42,13 @@ export function MainSheet({
  * The title-bar row above a main-column sheet. With the sidebar collapsed it
  * also clears the traffic lights and hosts the sidebar toggle and history.
  */
-export function MainTitlebarRow({ children }: { children?: ReactNode }) {
+export function MainTitlebarRow({
+  seamless = false,
+  children,
+}: {
+  seamless?: boolean;
+  children?: ReactNode;
+}) {
   const sidebarCollapsed = useSidebarCollapsed();
 
   return (
@@ -52,7 +60,12 @@ export function MainTitlebarRow({ children }: { children?: ReactNode }) {
       data-main-titlebar
     >
       {sidebarCollapsed ? <TitlebarControls /> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
+      <div
+        className="flex min-w-0 flex-1 items-center gap-2"
+        data-titlebar-seamless={seamless ? '' : undefined}
+      >
+        {children}
+      </div>
     </div>
   );
 }
