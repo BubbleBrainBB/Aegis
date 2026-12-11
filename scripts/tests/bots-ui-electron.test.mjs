@@ -154,8 +154,12 @@ app.whenReady().then(async()=>{
     watchWindowFocus(win,()=>{if(!win.isDestroyed())win.webContents.send('window-shell-state',{rounded:false,fullScreen:false,focused:isWindowInFront(win)})});
     let blurs=0;const count=()=>{blurs+=1};win.on('blur',count);
     const heads=()=>js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row] [data-bot-avatar]")].map(e=>getComputedStyle(e).animationName)');
-    // A head that moves: its animation runs and its clock goes on.
-    const moving=async()=>{const read=()=>js('(()=>{const a=document.querySelector("[data-bot-row=b1] [data-bot-avatar]").getAnimations().find(x=>x.animationName==="bot-head-lean");return a?[a.playState,a.currentTime]:null})()');const first=await read();await delay(300);const then=await read();return !!first&&!!then&&then[0]==='running'&&then[1]>first[1]};
+    // A head that moves: its animation runs and its clock goes on. The clock moves with the page's frames,
+    // and a page that is still loading can go a while without one: watch for it to move, and say what was read if it never does.
+    const moving=async()=>{const read=()=>js('(()=>{const a=document.querySelector("[data-bot-row=b1] [data-bot-avatar]").getAnimations().find(x=>x.animationName==="bot-head-lean");return a?[a.playState,a.currentTime]:null})()');
+     const first=await read();if(!first)return false;let then=first;
+     for(let i=0;i<40;i++){await delay(50);then=await read();if(!then)return false;if(then[0]==='running'&&then[1]>first[1])return true}
+     console.log('The head did not move in 2 s: '+JSON.stringify([first,then]));return false};
     const leaning=['bot-head-lean','bot-head-lean','bot-head-lean'],still=['none','none','none'];
     // The window's events and what the page makes of them arrive a moment after the fact.
     const settle=async check=>{for(let i=0;i<40;i++){if(await check())return true;await delay(50)}return false};
