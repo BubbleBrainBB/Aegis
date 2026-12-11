@@ -39,6 +39,9 @@ const root=process.env.QA_ROOT;const delay=ms=>new Promise(r=>setTimeout(r,ms));
 app.whenReady().then(async()=>{
  ipcMain.on('get-ui-resume-state-sync',e=>{e.returnValue=null});ipcMain.on('renderer-state:get-all-sync',e=>{e.returnValue={'aegis-onboarding-complete':'1'}});ipcMain.on('save-ui-resume-state-sync',e=>{e.returnValue=true});
  ipcMain.on('renderer-state:set',()=>{});ipcMain.handle('set-theme',()=>{});
+ // Appearance asks this synchronously. A synchronous call nobody answers leaves the page
+ // blocked until the main process happens to collect the event, which can be never.
+ ipcMain.on('get-window-glass-sync',e=>{e.returnValue={supported:false,active:false}});
  ipcMain.handle('get-session-organization',()=>({sessions:{},sections:[],projectSources:{}}));
  ipcMain.handle('list-sidebar-pull-requests',()=>({}));
  ipcMain.handle('get-agent-runtime-directory',()=>({entries:[],readyCount:1,checkedAt:Date.now()}));
