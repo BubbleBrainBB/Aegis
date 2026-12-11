@@ -129,15 +129,19 @@ app.whenReady().then(async()=>{
    'logos:rows.every(row=>row.firstElementChild.tagName==="IMG"&&Math.round(row.firstElementChild.getBoundingClientRect().width)===14),',
    'dotsInTip:[...tip.querySelectorAll("span")].some(el=>el.classList.contains("rounded-full")),namesFit:rows.every(row=>[...row.querySelectorAll("span")].every(el=>el.scrollWidth<=el.clientWidth)),',
    'dots:document.querySelectorAll("[data-usage-cost-dot]").length,inside:t.left>=card.left&&t.right<=card.right,leftOfPoint:t.right<=dot.left,rightOfPoint:t.left>=dot.right}})()'].join('');
+  // Off the plot, the tip goes once the page has handled the move.
+  const leavePlot=async()=>{await hover('[data-usage-total]');await until('!document.querySelector("[data-usage-cost-tip]")')};
+  // The tip of an earlier hover stays up until the page has handled this one, so a tip being there
+  // says nothing: the hover has landed when the tip names the day whose strip is under the pointer.
   const hoverTip=async(at)=>{
    for(let attempt=0;attempt<8;attempt++){
-    const r=await js(typeof at==='number'
-     ?'(()=>{const r=document.querySelector("[data-usage-cost-point]").parentElement.getBoundingClientRect();return {x:r.x+r.width*'+at+',y:r.y+r.height/2}})()'
-     :'(()=>{const r=document.querySelector('+JSON.stringify(at)+').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
-    win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(r.x),y:Math.round(r.y)-2});win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(r.x),y:Math.round(r.y)});await wait(120);
-    const tip=await js(TIP);if(tip)return tip;
+    const r=await js('(()=>{const r=document.querySelector('+(typeof at==='number'?'"[data-usage-cost-point]").parentElement':JSON.stringify(at)+')')+'.getBoundingClientRect();'
+     +'const x=Math.round(r.x+r.width*'+(typeof at==='number'?at:0.5)+'),y=Math.round(r.y+r.height/2);'
+     +'return {x,y,day:document.elementFromPoint(x,y)?.closest("[data-usage-cost-point]")?.dataset.usageCostPoint??null}})()');
+    win.webContents.sendInputEvent({type:'mouseMove',x:r.x,y:r.y-2});win.webContents.sendInputEvent({type:'mouseMove',x:r.x,y:r.y});
+    for(let i=0;i<20;i++){await wait(25);const tip=await js(TIP);if(tip&&tip.day===r.day)return tip}
    }
-   throw Error('No tip after hovering '+at);};
+   throw Error('No tip for the day under the pointer after hovering '+at);};
   const tipMatchesDay=async(days,tip)=>{
    const day=await js('qa.expected('+days+').day('+JSON.stringify(tip.day)+')');
    const label=new Date(tip.day+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
@@ -206,7 +210,7 @@ app.whenReady().then(async()=>{
   const other=await hoverTip(0.92);assert.notEqual(other.day,tip.day,'days can be told apart');await tipMatchesDay(365,other);
   const early=await hoverTip(0.1);
   assert.deepEqual([early.inside,early.rightOfPoint],[true,true],'on the left half it opens to the right');await tipMatchesDay(365,early);
-  await hover('[data-usage-total]');assert.equal(await js('!!document.querySelector("[data-usage-cost-tip]")'),false,'leaving the plot closes the tip');
+  await leavePlot();assert.equal(await js('!!document.querySelector("[data-usage-cost-tip]")'),false,'leaving the plot closes the tip');
   // Cost by type: four parts and what could not be split, adding up to the total.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-usage-cost-type]")].map(el=>el.dataset.usageCostType)'),['input','cache-read','cache-write','output','other']);
   const typeSum=await js('[...document.querySelectorAll("[data-usage-cost-type]")].reduce((sum,el)=>sum+Number(el.innerText.match(/\\$([\\d,.]+)/)[1].replaceAll(",","")),0)');
@@ -259,7 +263,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('Array.from(document.querySelectorAll("[data-usage-ledger] thead th")).map(th=>th.innerText.trim())').then(h=>h[6]),'Last 30 days');
   tip=await hoverTip('[data-usage-cost-point]:last-child');
   assert.equal(tip.day,await js('[...document.querySelectorAll("[data-usage-cost-point]")].at(-1).dataset.usageCostPoint'),'the last point is today');await tipMatchesDay(30,tip);
-  await shot('month-hover');await hover('[data-usage-total]');await shot('month-light');
+  await shot('month-hover');await leavePlot();await shot('month-light');
   await js('qa.dark()');await shot('month-dark');await js('qa.light()');
   win.setContentSize(520,1000);await wait(200);
   assert.equal(await js('document.documentElement.scrollWidth<=innerWidth'),true,'the cards stack on a narrow window');
@@ -317,7 +321,7 @@ app.whenReady().then(async()=>{
   assert.equal(tip.day,expected.day);assert(tip.rows.includes('devin')&&tip.text.includes('Devin'),'Devin is in the tip of a day it spent on: '+tip.text);await tipMatchesDay(90,tip);
   const typeSum90=await js('[...document.querySelectorAll("[data-usage-cost-type]")].reduce((sum,el)=>sum+Number(el.innerText.match(/\\$([\\d,.]+)/)[1].replaceAll(",","")),0)');
   assert(Math.abs(typeSum90-expected.cost)<0.05,'cost by type includes Devin: '+typeSum90);
-  await hover('[data-usage-total]');await shot('devin-priced');
+  await leavePlot();await shot('devin-priced');
 
   assert.deepEqual(errors,[]);
   console.log('usage-overview: loading, headline, agents, daily lines, tip, cost by type, models, Bubble model names, ranges, narrow, agent pages, picker and a priced Devin passed');app.exit(0);

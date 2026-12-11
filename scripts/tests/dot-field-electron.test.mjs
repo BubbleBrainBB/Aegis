@@ -44,6 +44,9 @@ const root=process.env.QA_ROOT;const delay=ms=>new Promise(r=>setTimeout(r,ms));
 app.whenReady().then(async()=>{
  ipcMain.on('get-ui-resume-state-sync',e=>{e.returnValue=null});ipcMain.on('renderer-state:get-all-sync',e=>{e.returnValue={'aegis-onboarding-complete':'1'}});ipcMain.on('save-ui-resume-state-sync',e=>{e.returnValue=true});
  ipcMain.on('renderer-state:set',()=>{});ipcMain.handle('set-theme',()=>{});
+ // The theme editor asks this synchronously. A synchronous call nobody answers leaves the page
+ // blocked until the main process happens to collect the event, which can be never.
+ ipcMain.on('get-window-glass-sync',e=>{e.returnValue={supported:false,active:false}});
  ipcMain.handle('get-session-organization',()=>({sessions:{},sections:[],projectSources:{}}));
  ipcMain.handle('list-sidebar-pull-requests',()=>({}));
  ipcMain.handle('get-agent-runtime-directory',()=>({entries:[],readyCount:1,checkedAt:Date.now()}));
@@ -55,7 +58,8 @@ app.whenReady().then(async()=>{
  ipcMain.handle('get-notification-settings',()=>({enabled:true,onlyWhenUnfocused:true,inputRequired:true,approvalRequired:true}));ipcMain.handle('pull-requests-list',()=>({prs:[],fetchedAt:Date.now(),cached:false}));
  const win=new BrowserWindow({width:1440,height:900,show:true,titleBarStyle:'hidden',trafficLightPosition:{x:15,y:15},webPreferences:{backgroundThrottling:false,preload:path.join(root,'dist-electron/electron/preload.cjs')}});
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
- const js=code=>win.webContents.executeJavaScript(code,true);
+ // A script that throws says which one and why: on its own, Electron only reports "Script failed to execute".
+ const js=async code=>{const r=await win.webContents.executeJavaScript('(async()=>{try{return {value:await (0,eval)('+JSON.stringify(code)+')}}catch(error){return {threw:String(error&&error.stack||error)}}})()',true);if(r&&r.threw)throw new Error('Page script threw: '+code+'\n'+r.threw);return r.value};
  const until=async(code,label)=>{for(let i=0;i<120;i++){if(await js(code))return;await delay(75)}throw new Error('Timed out: '+label)};
  const click=async sel=>{await js('document.querySelector('+JSON.stringify(sel)+').click()');await delay(200)};
  const key=async(keyCode,modifiers=[])=>{win.webContents.sendInputEvent({type:'keyDown',keyCode,modifiers});win.webContents.sendInputEvent({type:'keyUp',keyCode,modifiers});await delay(200)};
@@ -85,7 +89,9 @@ app.whenReady().then(async()=>{
   // A conversation and the new-task page run up into their title bar: nothing
   // is drawn under the row. On a plain theme that line is the row's own.
   const rowLine=()=>js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow!=="none"');
-  const section=async name=>{await js('qa.app.getState().setActiveWorkspace('+JSON.stringify(name)+')');await delay(300)};
+  // My Tasks is loaded when first opened, and until then the main column is empty:
+  // a section is there once its own page is on screen under a title bar.
+  const section=async name=>{await js('qa.app.getState().setActiveWorkspace('+JSON.stringify(name)+')');await until('!!document.querySelector("[data-main-titlebar]")&&!!document.querySelector("[data-tasks-view]")==='+(name==='tasks'),'the '+name+' section');await delay(100)};
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),true);
   assert.equal(await rowLine(),false,'a task has no line under its title');
   await js('qa.app.setState({mainBotSessionId:"s1"})');await delay(200);
