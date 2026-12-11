@@ -60,6 +60,29 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   assert.equal(await f.executeJavaScript('document.querySelectorAll("[data-aegis-node-id=plan]").length'), 4);
   if (screenshotDir) fs.writeFileSync(path.join(screenshotDir, "design-components-canvas.png"), (await w.webContents.capturePage()).toPNG());
 
+  step("local style");
+  // A color picked on the canvas is saved as an inline !important declaration; the runtime renders it, on every loop item too.
+  const pickColor = async (layer, popover, color, property) => {
+    const revision = plans().contentRevision;
+    await f.executeJavaScript(`document.querySelector('[data-aegis-node-id="${layer}"]').dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,view:window}))`);
+    await until(() => js(`!!document.querySelector('.design-selection-tools [aria-label="${popover}"]:not(:disabled)')`), popover + " control for " + layer);
+    // Selecting can still be scrolling the layer tree, and a scroll closes the popover: open it until it stays.
+    await until(async () => {
+      if (!(await js(`!!document.querySelector('[role=dialog][aria-label="${popover}"]')`))) await js(`document.querySelector('.design-selection-tools [aria-label="${popover}"]').click()`);
+      await wait(120);
+      return js(`!!document.querySelector('[role=dialog] button[aria-label="${popover}: ${color}"]')`);
+    }, popover + " swatches", 40);
+    await js(`document.querySelector('[role=dialog] button[aria-label="${popover}: ${color}"]').click()`);
+    await until(() => plans().contentRevision > revision, layer + " style saved");
+    assert.match(plans().html, new RegExp(`data-aegis-node-id="${layer}"[^>]*style="[^"]*${property}: rgb\\([^)]*\\) !important`), layer + " style is in the saved board");
+    await js('document.querySelector(".design-viewport").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+  };
+  await pickColor("plans-title", "Text color", "#ef4444", "color");
+  await until(async () => (await f.executeJavaScript('getComputedStyle(document.querySelector("[data-aegis-node-id=plans-title]")).color')) === "rgb(239, 68, 68)", "a picked text color renders on a board with logic");
+  await pickColor("plan", "Fill", "#22c55e", "background-color");
+  await until(async () => (await f.executeJavaScript('[...document.querySelectorAll("[data-aegis-node-id=plan]")].every(e=>getComputedStyle(e).backgroundColor==="rgb(34, 197, 94)")')) === true, "a picked fill renders on every loop item");
+  if (screenshotDir) fs.writeFileSync(path.join(screenshotDir, "design-components-local-style.png"), (await w.webContents.capturePage()).toPNG());
+
   step("play");
   // Play: handlers run, and a board link opens the target board.
   await js(`document.querySelector('[data-board-id="${plans().id}"] .design-board-preview').click()`);

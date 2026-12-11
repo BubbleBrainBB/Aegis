@@ -197,10 +197,49 @@ app.whenReady().then(async () => {
     assert.deepEqual(await js(lw, 'window.__aegisRuntime.added()'), []);
     lw.destroy();
 
+    // Local style edits: the canvas writes them as inline `!important` declarations, which React's
+    // style prop drops. They must still render, win over the stylesheet, follow state and go away on reset.
+    const LOCAL = `<!doctype html><html><head><style>.t{color:rgb(1, 2, 3) !important}.box{background-color:rgb(4, 5, 6)}path{stroke:rgb(7, 8, 9)}</style></head><body>
+<p class="t" data-aegis-node-id="text" style="color: rgb(239, 68, 68) !important; -webkit-text-fill-color: currentcolor !important; margin-top: 3px">{{ label }}</p>
+<div class="box" data-aegis-node-id="box" style="background-color: rgb(34, 197, 94) !important">Box</div>
+<ul><li data-aegis-node-id="item" data-aegis-for="n in items" style="color: var(--pick) !important; --pick: rgb(79, 91, 213)">{{ n }}</li></ul>
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path data-aegis-node-id="path" d="M4 12l6 6l10 -12" style="stroke: rgb(245, 158, 11) !important"></path></svg>
+<div data-aegis-node-id="bound" data-aegis-bind-style="strong ? 'color: rgb(10, 20, 30) !important; padding-left: 2px' : 'color: rgb(40, 50, 60); padding-left: 2px'" data-aegis-on-click="strong = !strong">Bound</div>
+<script type="text/x-aegis-logic">class Board extends AegisBoard { state = { label: 'Local', items: ['A', 'B'], strong: true } }</script>
+</body></html>`;
+    const local = sanitizeDesignHtml(LOCAL);
+    assert.match(local, /color: rgb\(239, 68, 68\) !important/, 'the sanitizer keeps the priority');
+    const decl = (id, prop) => `(()=>{const el=document.querySelector('[data-aegis-node-id=${id}]');return [getComputedStyle(el).getPropertyValue('${prop}'),el.style.getPropertyPriority('${prop}')]})()`;
+    for (const mode of ['edit', 'play']) {
+      const sw = await open(local, mode);
+      assert.deepEqual(await js(sw, decl('text', 'color')), ['rgb(239, 68, 68)', 'important'], `${mode}: a local text color wins over an !important rule`);
+      assert.deepEqual(await js(sw, decl('text', '-webkit-text-fill-color')), ['rgb(239, 68, 68)', 'important'], `${mode}: prefixed properties keep their priority`);
+      assert.deepEqual(await js(sw, decl('text', 'margin-top')), ['3px', ''], `${mode}: declarations without priority stay React's`);
+      assert.deepEqual(await js(sw, decl('box', 'background-color')), ['rgb(34, 197, 94)', 'important'], `${mode}: a local fill renders`);
+      assert.deepEqual(await js(sw, `[...document.querySelectorAll('[data-aegis-node-id=item]')].map(el=>getComputedStyle(el).color)`), ['rgb(79, 91, 213)', 'rgb(79, 91, 213)'], `${mode}: every loop item takes it, tokens resolve`);
+      assert.deepEqual(await js(sw, decl('path', 'stroke')), ['rgb(245, 158, 11)', 'important'], `${mode}: vector layers take it`);
+      assert.deepEqual(await js(sw, decl('bound', 'color')), ['rgb(10, 20, 30)', 'important'], `${mode}: a bound style string keeps its priority`);
+      // Reset on the canvas: the declaration is gone from the saved board, the stylesheet applies again.
+      await js(sw, `window.__aegisRuntime.update(${JSON.stringify(local.replace('color: rgb(239, 68, 68) !important; -webkit-text-fill-color: currentcolor !important; ', '').replace(' style="background-color: rgb(34, 197, 94) !important"', ''))})`);
+      assert.deepEqual(await js(sw, decl('text', 'color')), ['rgb(1, 2, 3)', ''], `${mode}: a removed local color gives the stylesheet back`);
+      assert.deepEqual(await js(sw, decl('box', 'background-color')), ['rgb(4, 5, 6)', ''], `${mode}: a removed local fill gives the stylesheet back`);
+      assert.deepEqual(await js(sw, decl('text', 'margin-top')), ['3px', '']);
+      sw.destroy();
+    }
+    // State can move a property between priorities on the same element: neither value sticks.
+    const tw = await open(local, 'play');
+    await js(tw, 'document.querySelector("[data-aegis-node-id=bound]").click()');
+    assert.deepEqual(await js(tw, decl('bound', 'color')), ['rgb(40, 50, 60)', ''], 'important → plain on the same element');
+    assert.equal(await js(tw, 'getComputedStyle(document.querySelector("[data-aegis-node-id=bound]")).paddingLeft'), '2px');
+    await js(tw, 'document.querySelector("[data-aegis-node-id=bound]").click()');
+    assert.deepEqual(await js(tw, decl('bound', 'color')), ['rgb(10, 20, 30)', 'important'], 'plain → important on the same element');
+    assert.deepEqual(await js(tw, 'window.__aegisRuntime.errors'), []);
+    tw.destroy();
+
     // Components: props from attributes and bindings, slots, own state per instance, styles, missing ones.
     const components = { Card: { html: '<style>.card{padding:4px}</style><div class="card"><h3 data-aegis-node-id="c-title">{{ title }}</h3><aegis-slot></aegis-slot><button data-aegis-node-id="c-btn" data-aegis-on-click="n = n + 1">{{ n }}</button></div>', logic: 'class Component extends AegisBoard { state = { n: 0 } }', props: { title: { type: 'string', default: 'Card' } } } };
     const USES = `<!doctype html><html><head></head><body><main data-aegis-node-id="m">
-<aegis-use data-aegis-node-id="card1" component="Card" title="First"><p data-aegis-node-id="slotp">Inside</p></aegis-use>
+<aegis-use data-aegis-node-id="card1" component="Card" title="First" style="background-color: rgb(34, 197, 94) !important; padding: 9px"><p data-aegis-node-id="slotp">Inside</p></aegis-use>
 <aegis-use data-aegis-node-id="card2" component="Card" data-aegis-bind-title="'Second ' + 2"></aegis-use>
 <aegis-use data-aegis-node-id="missing" component="Nope"></aegis-use></main></body></html>`;
     const cw = new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { sandbox: true, contextIsolation: true } });
@@ -211,13 +250,16 @@ app.whenReady().then(async () => {
     assert.equal(await js(cw, 'document.querySelector("[data-aegis-node-id=card1] h3").hasAttribute("data-aegis-node-id")'), false, "a component's own layers are not board layers");
     assert.equal(await js(cw, 'document.querySelector("[data-aegis-node-id=card1] [data-aegis-node-id=slotp]")?.textContent'), 'Inside', 'slot content keeps its board layer');
     assert.equal(await js(cw, 'document.querySelector("[data-aegis-node-id=card2] h3").textContent'), 'Second 2');
-    assert.equal(await js(cw, 'getComputedStyle(document.querySelector("[data-aegis-node-id=card1]")).paddingTop'), '4px', 'component styles apply');
+    assert.equal(await js(cw, 'getComputedStyle(document.querySelector("[data-aegis-node-id=card2]")).paddingTop'), '4px', 'component styles apply');
+    // A style on the instance is a local edit of that layer: its root takes it, over the component's own.
+    assert.deepEqual(await js(cw, '(()=>{const el=document.querySelector("[data-aegis-node-id=card1]"),c=getComputedStyle(el);return [c.backgroundColor,el.style.getPropertyPriority("background-color"),c.paddingTop]})()'), ['rgb(34, 197, 94)', 'important', '9px'], 'an instance takes its own inline style');
+    assert.equal(await js(cw, 'getComputedStyle(document.querySelector("[data-aegis-node-id=card2]")).backgroundColor'), 'rgba(0, 0, 0, 0)', 'other instances of the component do not');
     await js(cw, 'document.querySelector("[data-aegis-node-id=card1] button").click();document.querySelector("[data-aegis-node-id=card1] button").click();document.querySelector("[data-aegis-node-id=card2] button").click()');
     assert.deepEqual(await js(cw, '[...document.querySelectorAll(".card button")].map(b=>b.textContent)'), ['2', '1'], 'each instance has its own state');
     assert.match(await js(cw, 'document.querySelector("[data-aegis-node-id=missing]").textContent'), /Missing component Nope/);
     assert.ok((await js(cw, 'window.__aegisRuntime.errors')).some((e) => /Nope/.test(e)));
     cw.destroy();
-    console.log('PASS design runtime: format helpers, sanitizer, props/$preview, loops, if/else, values, play-only events, state assignment, board links, updates keep state, updated() after a saved edit, added nodes restored by message patch, error reporting, the packaged app policy, components (props, bindings, slots, per-instance state, styles, missing)');
+    console.log('PASS design runtime: format helpers, sanitizer, props/$preview, loops, if/else, values, play-only events, state assignment, board links, updates keep state, updated() after a saved edit, added nodes restored by message patch, error reporting, the packaged app policy, local !important styles (elements, loops, vectors, bound, reset, state), components (props, bindings, slots, per-instance state, styles, instance style, missing)');
   } catch (error) {
     console.error(error);
     code = 1;

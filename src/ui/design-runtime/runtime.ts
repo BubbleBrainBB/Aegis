@@ -275,6 +275,42 @@ function styleObject(css: string): Record<string, string> {
   flush();
   return out;
 }
+/**
+ * React's style prop drops a value that carries `!important`, and the canvas
+ * writes every local style edit that way so it wins over the board's
+ * stylesheet. Those declarations are set on the element itself instead.
+ */
+const IMPORTANT = /\s*!\s*important\s*$/i;
+const cssName = (key: string) => (key.startsWith("--") ? key : key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()));
+/** Moves the `!important` declarations out of props.style, as [property, value] pairs. */
+function takePriorityStyles(props: Record<string, unknown>): [string, string][] | null {
+  const style = props.style;
+  if (!style || typeof style !== "object") return null;
+  let plain: Record<string, unknown> | null = null;
+  const important: [string, string][] = [];
+  for (const [key, value] of Object.entries(style)) {
+    if (typeof value !== "string" || !IMPORTANT.test(value)) continue;
+    plain ??= { ...style };
+    delete plain[key];
+    const bare = value.replace(IMPORTANT, "").trim();
+    if (bare) important.push([cssName(key), bare]);
+  }
+  if (!plain) return null;
+  props.style = plain;
+  return important;
+}
+/** The `!important` properties this runtime set on an element. */
+const priorityStyles = new WeakMap<Element, string[]>();
+function setPriorityStyles(el: Element, important: [string, string][]) {
+  const style = (el as HTMLElement | SVGElement).style;
+  if (!style) return;
+  // One React has since set without priority is React's to keep.
+  for (const name of priorityStyles.get(el) ?? [])
+    if (style.getPropertyPriority(name) === "important") style.removeProperty(name);
+  for (const [name, value] of important) style.setProperty(name, value, "important");
+  if (important.length) priorityStyles.set(el, important.map(([name]) => name));
+  else priorityStyles.delete(el);
+}
 const safeSrc = (v: string) => /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,/i.test(v);
 const safeHref = (v: string) => /^#[\w-]*$/.test(v);
 
@@ -476,6 +512,8 @@ interface RenderContext {
   /** The node id the component's root element takes. */
   rootId?: string;
   rootName?: string;
+  /** The instance's own inline style, which its root element takes too. */
+  rootStyle?: Record<string, string>;
   instance?: string;
 }
 
@@ -519,8 +557,22 @@ function render(nodes: TNode[], scope: Scope, ctx: RenderContext, keyPrefix = ""
  */
 const rendered = new WeakSet<Element>();
 const track = (el: Element | null) => {
-  if (el) rendered.add(el);
+  if (!el) return;
+  rendered.add(el);
+  if (priorityStyles.has(el)) setPriorityStyles(el, []);
 };
+/** Gives props the ref that tracks the element and sets its `!important` declarations. */
+function tracked(props: Record<string, unknown>): Record<string, unknown> {
+  const important = takePriorityStyles(props);
+  props.ref = important
+    ? (el: Element | null) => {
+        if (!el) return;
+        rendered.add(el);
+        setPriorityStyles(el, important);
+      }
+    : track;
+  return props;
+}
 /** Tag names of what logic added to the page, outermost elements only. */
 function addedByLogic(): string[] {
   const out: string[] = [];
@@ -544,7 +596,6 @@ function element(n: TElement, scope: Scope, ctx: RenderContext, key: string): Re
     setProp(props, n.tag, name, p ? join(p, scope) : raw);
   }
   for (const [name, value] of n.binds) setProp(props, n.tag, name, value(scope));
-  props.ref = track;
   if (ctx.instance !== undefined && !ctx.inComponent) props["data-aegis-instance"] = ctx.instance;
   if (ctx.rootId) {
     props["data-aegis-node-id"] = ctx.rootId;
@@ -566,7 +617,9 @@ function element(n: TElement, scope: Scope, ctx: RenderContext, key: string): Re
       props.style = { cursor: "pointer", ...((props.style as object) ?? {}) };
     }
   }
-  const childCtx: RenderContext = { ...ctx, rootId: undefined, rootName: undefined };
+  if (ctx.rootStyle) props.style = { ...((props.style as object) ?? {}), ...ctx.rootStyle };
+  tracked(props);
+  const childCtx: RenderContext = { ...ctx, rootId: undefined, rootName: undefined, rootStyle: undefined };
   if (n.tag === "textarea") {
     if (!("defaultValue" in props)) props.defaultValue = n.children.map((c) => (c.kind === "text" ? (c.parts ? join(c.parts, scope) : c.text) : "")).join("");
     return h("textarea", props);
@@ -670,6 +723,13 @@ function Instance({ node, scope, ctx }: { node: TElement; scope: Scope; ctx: Ren
   const instance = useLogic(compiled?.logic ?? null, props);
   const id = ctx.inComponent ? undefined : node.attrs.find(([a]) => a === "data-aegis-node-id")?.[1];
   const layerName = node.attrs.find(([a]) => a === "data-aegis-layer-name")?.[1] || name;
+  // A style set on the instance (a local edit on the canvas) lands on what the
+  // instance renders: it is the layer the canvas selects.
+  const ownStyle = node.attrs.find(([a]) => a === "style");
+  const rootStyle =
+    ownStyle || ctx.rootStyle
+      ? { ...(ownStyle ? styleObject(ownStyle[2] ? join(ownStyle[2], scope) : ownStyle[1]) : {}), ...ctx.rootStyle }
+      : undefined;
   if (!compiled)
     return h("div", {
       ref: track,
@@ -686,8 +746,8 @@ function Instance({ node, scope, ctx }: { node: TElement; scope: Scope; ctx: Ren
   };
   // One root takes the instance's layer id, so the canvas selects the instance.
   if (roots.length === 1 && roots[0].kind === "element")
-    return h(Fragment, null, render(roots, inner, { ...childCtx, rootId: id, rootName: layerName }));
-  return h("div", { ref: track, "data-aegis-node-id": id, "data-aegis-layer-name": layerName, style: { display: "block" } }, render(compiled.template, inner, childCtx));
+    return h(Fragment, null, render(roots, inner, { ...childCtx, rootId: id, rootName: layerName, rootStyle }));
+  return h("div", tracked({ "data-aegis-node-id": id, "data-aegis-layer-name": layerName, style: { display: "block", ...rootStyle } }), render(compiled.template, inner, childCtx));
 }
 
 class Boundary extends ReactComponent<{ children?: ReactNode; epoch: number }, { failed: boolean; epoch: number }> {
