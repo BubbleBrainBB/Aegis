@@ -2374,6 +2374,12 @@ details.design-section > .design-grid {
   background: transparent;
   font-size: 12.5px;
 }
+/* In the title bar the toolbar has no ground of its own: the row's shows
+   through, so it matches the window controls beside it in every theme. (The
+   pane's toolbar keeps the canvas color, set in design-claude.css.) */
+.design-panel.design-panel--titlebar .design-toolbar {
+  background: transparent;
+}
 .design-panel--titlebar .design-toolbar {
   height: 100%;
   padding: 0;

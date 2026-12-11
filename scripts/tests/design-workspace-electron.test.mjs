@@ -96,6 +96,8 @@ app.whenReady().then(async()=>{
   await click(card(atlas.id));
   await until('document.querySelectorAll("[data-design-section] .design-board").length===2','canvas with two boards');
   await until('!!document.querySelector("[data-design-titlebar] .design-toolbar .design-title")','toolbar in the title bar');
+  // There it has no ground of its own, so the row reads as one surface with the window controls.
+  assert.equal(await js('getComputedStyle(document.querySelector("[data-design-titlebar] .design-toolbar")).backgroundColor'),'rgba(0, 0, 0, 0)','the title-bar toolbar is clear');
   assert.equal(await js('!!document.querySelector("[data-design-titlebar] [aria-label=\'All designs\']")'),true,'back to the home from the title bar');
   // A view nobody moved stays fitted to the room the canvas has, with the sidebar opened over it or not.
   const offCenter='(()=>{const v=document.querySelector("[data-design-section] .design-viewport").getBoundingClientRect();const b=[...document.querySelectorAll("[data-design-section] .design-board")].map(e=>e.getBoundingClientRect());return Math.abs((Math.min(...b.map(r=>r.left))+Math.max(...b.map(r=>r.right)))/2-(v.left+v.right)/2)})()';
