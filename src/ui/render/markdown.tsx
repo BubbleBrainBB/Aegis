@@ -31,7 +31,7 @@ import { MarkdownSessionLink } from '../components/main-bot/MainBotTaskChip';
 import { isHtmlFilePath, openHtmlFileInBrowserTab } from '../utils/html-preview';
 import { FileText, Globe, Palette } from '../components/icons';
 import { faviconUrlForHostname, isFaviconPlaceholder } from '../utils/link-favicons';
-import { resolveProjectFileReference } from '../utils/project-file-navigation';
+import { resolveInlineMediaReference, resolveProjectFileReference } from '../utils/project-file-navigation';
 import { pickProjectFileMatch } from '../components/ProjectFileMatchDialog';
 import { resolveTranscriptFileReference } from '../utils/transcript-file-paths';
 import {
@@ -361,6 +361,8 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const imageSessionId = useContext(ImageStudioSessionContext);
   const [resolvedImagePath, setResolvedImagePath] = useState<string | null>(null);
   const { cwd, roots, openProjectFile } = useProjectFileNavigation(imageSessionId);
+  const pendingRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
   const [preview, setPreview] = useState<{ kind: 'image' | 'video'; src: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const generatedMediaMatch = useAppStore((state) => {
@@ -375,16 +377,26 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const hideForGallery = Boolean(!remote && generatedMediaMatch);
 
   useEffect(() => {
-    if (!src || remote || hideForGallery) return;
+    const element = pendingRef.current;
+    if (!element || visible || remote || hideForGallery) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '400px' });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible, remote, hideForGallery, src]);
+
+  useEffect(() => {
+    if (!src || remote || hideForGallery || !visible) return;
     let cancelled = false;
     setPreview(null);
     setResolvedImagePath(null);
     setFailed(false);
 
     void (async () => {
-      const sessions = useAppStore.getState().sessions;
-      const id = imageSessionId || useAppStore.getState().activeSessionId;
-      const session = id ? sessions[id] : null;
       const candidates = [src.replace(/^\.\//, '')];
       const base = candidates[0].split('/').pop();
       if (base && base !== candidates[0]) candidates.push(base);
@@ -403,16 +415,8 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
                 cwd: projectFile.path.replace(/\\/g, '/').replace(/\/[^/]*$/, '') || '/',
                 path: projectFile.path,
               }
-            : await resolveProjectFileReference({
-                requestedPath: projectFile.path,
-                primaryRoots: [cwd, session?.projectCwd],
-                workspaceRoots: Object.values(sessions).flatMap((item) => [item.cwd, item.projectCwd]),
-                loadTree: async (root) =>
-                  useAppStore.getState().projectTreeCwd === root && useAppStore.getState().projectTree
-                    ? useAppStore.getState().projectTree
-                    : window.electron.getProjectTree(root),
-                statFile: statProjectFile,
-              });
+            : await resolveInlineMediaReference(projectFile.path, roots, window.electron.findProjectMediaPaths);
+          if (cancelled) return;
           if (resolved.status !== 'resolved') continue;
           const previewCwd = isUnderRoot(resolved.cwd, resolved.path)
             ? resolved.cwd
@@ -441,7 +445,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [cwd, hideForGallery, remote, src, imageSessionId]);
+  }, [visible, roots, hideForGallery, remote, src, imageSessionId]);
 
   if (!src) return null;
   if (hideForGallery) return null;
@@ -484,7 +488,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     );
   }
 
-  return <span className="md-generated-image-pending">{alt || 'Loading image…'}</span>;
+  return <span ref={pendingRef} className="md-generated-image-pending">{alt || 'Loading image…'}</span>;
 }
 
 function MarkdownAnchor({

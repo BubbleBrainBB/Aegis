@@ -34,7 +34,7 @@ import type { GoalAction } from '../shared/session-goal';
 import { kimiGoalStartPrompt, parseGoalInput } from '../shared/session-goal';
 import { siteRootPathCandidates } from '../shared/site-root-path';
 import { supportsSessionReferences } from '../shared/session-links';
-import { findProjectFileByName } from './libs/project-file-index';
+import { findProjectFileByName, findProjectMediaPaths } from './libs/project-file-index';
 import { ClaudeGoalWithdrawnError, getClaudeGoalController, readClaudeGoalState, awaitClaudeGoalSet, removeClaudeGoalState } from './libs/claude-goal-manager';
 import { validateClaudeGoalObjective } from './libs/claude-goal';
 import { canonicalProjectPath } from './libs/project-paths';
@@ -8697,6 +8697,8 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       return createInlineImageAttachment(mimeType, data);
     }
   );
+
+  ipcMainHandle('find-project-media-paths', (_event, cwd: string, path: string) => findProjectMediaPaths(cwd, path));
 
   ipcMainHandle(
     'find-project-file-by-name',

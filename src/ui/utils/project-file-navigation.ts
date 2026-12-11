@@ -158,16 +158,37 @@ export function chooseProjectFileMatches(
   };
 }
 
+/** Automatic previews are scoped to the session checkout and its project.
+ * The explicit open action can still search other known workspaces. */
+export async function resolveInlineMediaReference(
+  requestedPath: string,
+  roots: Array<string | null | undefined>,
+  findPaths: (cwd: string, requested: string) => Promise<string[]>
+): Promise<ResolvedProjectFileReference> {
+  const activeRoots = uniqueRoots(roots);
+  const matches: ProjectFileReferenceMatch[] = [];
+  for (const cwd of activeRoots) {
+    for (const relativePath of await findPaths(cwd, requestedPath)) {
+      const kind = relativePath === requestedPath ? 'exact'
+        : relativePath.endsWith('/' + requestedPath) ? 'suffix' : 'basename';
+      matches.push({ cwd, path: cwd + '/' + relativePath, relativePath, kind });
+    }
+  }
+  return chooseProjectFileMatches(matches, activeRoots);
+}
+
 async function collectMatches(
   roots: string[],
   requestedPath: string,
   loadTree: (cwd: string) => Promise<ProjectTreeNode | null>
 ): Promise<ProjectFileReferenceMatch[]> {
   const matches: ProjectFileReferenceMatch[] = [];
-  await Promise.all(roots.map(async (cwd) => {
+  // Explicit cross-workspace searches can include hundreds of old sessions.
+  // Release each full tree before asking the main process to build another.
+  for (const cwd of roots) {
     try {
       const tree = await loadTree(cwd);
-      if (!tree) return;
+      if (!tree) continue;
       for (const match of findProjectTreeFileMatches(tree, requestedPath)) {
         matches.push({
           cwd,
@@ -179,7 +200,7 @@ async function collectMatches(
     } catch {
       // One stale recent workspace must not prevent other roots resolving.
     }
-  }));
+  }
   return matches;
 }
 

@@ -509,6 +509,7 @@ declare global {
     clearSkinImage: () => Promise<boolean>;
     readMarkdownImageAsset: (cwd: string, markdownFilePath: string, imageSrc: string) => Promise<{ ok: boolean; dataUrl?: string; message?: string }>;
     /** First file with this exact name anywhere in the project (Obsidian-style embed lookup). */
+    findProjectMediaPaths: (cwd: string, path: string) => Promise<string[]>;
     findProjectFileByName: (cwd: string, fileName: string) => Promise<string | null>;
     resolveMarkdownImageAssetUrl: (cwd: string, markdownFilePath: string, imageSrc: string) => Promise<{ ok: boolean; url?: string; size?: number; mtimeMs?: number; message?: string }>;
     createMarkdownImageAsset: (cwd: string, markdownFilePath: string, fileName: string, mimeType: string | undefined, data: Uint8Array) => Promise<{ ok: boolean; relativePath?: string; name?: string; message?: string }>;

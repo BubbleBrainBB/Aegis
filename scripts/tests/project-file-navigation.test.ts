@@ -4,6 +4,7 @@ import {
   chooseProjectFileMatches,
   createProjectFileRevealTarget,
   resolveExistingProjectFile,
+  resolveInlineMediaReference,
   resolveProjectFileReference,
   selectProjectFileRevealTarget,
 } from '../../src/ui/utils/project-file-navigation';
@@ -266,6 +267,22 @@ assert.deepEqual(
   }),
   { status: 'resolved', cwd: coworker, path: `${coworker}/images/1.jpg` },
   'disk fallback must recover a new file the cached tree does not contain'
+);
+
+// Rendering historical media must only look inside the displayed checkout and its project.
+const previewRoots: string[] = [];
+const previewLookup = async (cwd: string) => {
+  previewRoots.push(cwd);
+  return cwd === garden ? ['assets/clip.mp4'] : ['nested/assets/clip.mp4'];
+};
+assert.deepEqual(
+  await resolveInlineMediaReference('assets/clip.mp4', [coworker, garden, garden], previewLookup),
+  { status: 'resolved', cwd: garden, path: garden + '/assets/clip.mp4' }
+);
+assert.deepEqual(previewRoots, [coworker, garden]);
+assert.equal(
+  (await resolveInlineMediaReference('clip.mp4', [garden], async () => ['a/clip.mp4', 'b/clip.mp4'])).status,
+  'ambiguous'
 );
 
 const [

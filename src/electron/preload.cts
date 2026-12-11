@@ -1123,6 +1123,7 @@ contextBridge.exposeInMainWorld('electron', {
     return ipcRenderer.invoke('read-markdown-image-asset', cwd, markdownFilePath, imageSrc);
   },
 
+  findProjectMediaPaths: (cwd: string, path: string) => ipcRenderer.invoke('find-project-media-paths', cwd, path),
   findProjectFileByName: (cwd: string, fileName: string) => {
     return ipcRenderer.invoke('find-project-file-by-name', cwd, fileName);
   },
