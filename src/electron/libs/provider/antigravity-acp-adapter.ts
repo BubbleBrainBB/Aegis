@@ -4,11 +4,14 @@ import { readFileSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import {
   ANTIGRAVITY_ACP_CLIENT_INFO,
+  antigravityAuthRecheckDelayMs,
   antigravityCatalogOffersMode,
   antigravitySupportsFullAccess,
   buildAntigravityEnv,
   buildAntigravityLoginCommand,
+  formatAntigravityAuthProblem,
   isAntigravityAuthError,
+  noteAntigravityAuthRequired,
   noteAntigravityAuthState,
   noteAntigravitySessionModes,
   resolveAntigravityBinary,
@@ -152,6 +155,8 @@ interface AntigravityTurn {
   refused: boolean;
   error?: Error;
   usage: AntigravityTurnUsage | null;
+  /** The end of what agy wrote in this turn, kept to recognise its own failure notes. */
+  textTail: string;
   done: Promise<void>;
   resolveDone: () => void;
 }
@@ -193,6 +198,8 @@ interface ActiveAntigravitySession {
   reopenedForMode?: string;
   /** Last requested values agy rejected; not retried every turn. */
   rejectedModel?: string;
+  /** What agy said when it refused that model. */
+  modelRejection?: string;
   rejectedMode?: string;
   /** What the composer asked for; reconciled before every turn. */
   requestedThoughtLevel?: string;
@@ -887,9 +894,32 @@ function shutdownProcess(proc: ChildProcessWithoutNullStreams): void {
   });
 }
 
-function signInRequiredError(binary: string | null): Error {
-  return new Error(`Antigravity sign-in required. Run: ${buildAntigravityLoginCommand(binary)}`);
+/** agy answered a session open with auth_required; its process has been ended. */
+class AntigravityAuthRequiredAtOpen extends Error {
+  constructor(readonly binary: string, readonly detail: string | null) {
+    super(detail || 'Authentication required');
+  }
 }
+
+/** What to tell the person when agy asked for sign-in: both things it can mean, and what to do in each. */
+function authProblemError(binary: string | null): Error {
+  return new Error(formatAntigravityAuthProblem(buildAntigravityLoginCommand(binary)));
+}
+
+/** A turn that ends before its prompt is written: nothing was sent to agy. */
+class AntigravityPromptNotSent extends Error {}
+
+/**
+ * What agy writes, as the turn's answer, when it has no model to run a prompt
+ * with (agy 1.5.29, a process that came up without reaching Google: "failed
+ * to construct executor: plan model not specified; you must specify a valid
+ * model"). It then ends the turn as if it had answered.
+ */
+const NO_PLAN_MODEL_NOTE = /failed to construct executor:[^\n]*plan model not specified/i;
+/** How much of a turn's text is kept to find that note, which is one line. */
+const TURN_TEXT_TAIL_CHARS = 400;
+
+const NO_MODEL_HINT = 'agy comes up without its models when it cannot reach Google. Check the network and send the message again.';
 
 // ── Adapter ────────────────────────────────────────────────────────────────
 
@@ -929,11 +959,46 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
   }
 
   /**
+   * Opens (or resumes) the ACP session in a new agy process. When agy asks
+   * for sign-in, a second new process is asked once more after a wait: agy
+   * answers the same way when it could not reach Google to renew a sign-in
+   * that is still good, and a process that failed that keeps refusing. Never
+   * more than that one repeat, and nothing has been sent to agy by then. If
+   * it asks again, the start fails without that being called a sign-out.
+   */
+  private async connect(
+    threadId: string,
+    cwd: string,
+    resumeSessionId: string | undefined,
+    guard: (proc?: ChildProcessWithoutNullStreams) => void,
+    fullAccess: boolean
+  ): Promise<AntigravityConnection> {
+    try {
+      return await this.connectOnce(threadId, cwd, resumeSessionId, guard, fullAccess);
+    } catch (first) {
+      if (!(first instanceof AntigravityAuthRequiredAtOpen)) throw first;
+      await new Promise((resolve) => setTimeout(resolve, antigravityAuthRecheckDelayMs()));
+      guard();
+      try {
+        return await this.connectOnce(threadId, cwd, resumeSessionId, guard, fullAccess);
+      } catch (second) {
+        if (second instanceof AntigravityAuthRequiredAtOpen) {
+          noteAntigravityAuthRequired(second.detail);
+          throw authProblemError(second.binary);
+        }
+        // The repeat failed some other way: nothing more was learned about the sign-in.
+        noteAntigravityAuthRequired(first.detail);
+        throw second;
+      }
+    }
+  }
+
+  /**
    * Spawns `agy acp`, initializes it and opens (or resumes) the ACP session.
    * `guard` runs after every await and throws once the start was cancelled;
    * every failure path ends the process it spawned.
    */
-  private async connect(
+  private async connectOnce(
     threadId: string,
     cwd: string,
     resumeSessionId: string | undefined,
@@ -989,8 +1054,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       // waiting for: the cancellation is the reason, not that failure.
       guard();
       if (isAntigravityAuthError(error)) {
-        noteAntigravityAuthState('login_required', error instanceof Error ? error.message : null);
-        throw signInRequiredError(binary);
+        throw new AntigravityAuthRequiredAtOpen(binary, error instanceof Error ? error.message : null);
       }
       if (hasExited(proc) && stderrTail.length > 0) {
         throw new Error(`Antigravity (agy acp) exited while starting: ${stderrTail.slice(-3).join(' ')}`);
@@ -1080,6 +1144,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     // A reopened session is back on agy's default model.
     session.defaultModel = session.model;
     session.rejectedModel = undefined;
+    session.modelRejection = undefined;
     session.rejectedMode = undefined;
     session.modeIds = sessionModeIds(record);
     session.currentMode = getString(getRecord(record?.modes)?.currentModeId) || undefined;
@@ -1391,6 +1456,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       promptSent: false,
       refused: false,
       usage: null,
+      textTail: '',
       done: new Promise<void>((resolve) => {
         resolveDone = resolve;
       }),
@@ -1416,6 +1482,8 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       await this.applyModel(session, input.model);
       await this.applyThoughtLevel(session, input.antigravityThoughtLevel);
       await this.applyMode(session, input.antigravityPermissionMode);
+      // No prompt goes to a session that has no model to run it with.
+      this.requireModel(session);
       const pending = session.rpc.request('session/prompt', {
         sessionId: session.providerSessionId,
         prompt: buildPromptBlocks(
@@ -1430,8 +1498,22 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       const promptResult = getRecord(await pending);
       turn.usage = parseAntigravityUsage(promptResult?.usage);
       if (getString(promptResult?.stopReason) === 'refusal') turn.refused = true;
+      // agy ends such a turn as an answered one. It ran no model (no tokens),
+      // so the note is its own and the turn did not happen. The prompt is not
+      // sent again: the person decides that.
+      if (!turn.usage && NO_PLAN_MODEL_NOTE.test(turn.textTail)) {
+        turn.error = new Error(`Antigravity did not run this message: it had no model for it. ${NO_MODEL_HINT}`);
+        this.retireProcess(session);
+      }
     } catch (error) {
-      turn.error = this.describeTurnError(session, error);
+      if (error instanceof AntigravityPromptNotSent) {
+        turn.error = error;
+        this.retireProcess(session);
+      } else {
+        turn.error = this.describeTurnError(session, error);
+        // An agy that asked for sign-in goes on asking for as long as it runs.
+        if (isAntigravityAuthError(error)) this.retireProcess(session);
+      }
     }
 
     // Retired, or a stop is collecting this turn's usage: report nothing.
@@ -1443,11 +1525,39 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     this.endTurn(session, turn);
   }
 
+  /**
+   * Throws unless the session is on a model agy named or accepted. An agy
+   * that came up without reaching Google lists none and takes none, and a
+   * prompt sent to it comes back as a note about a missing model, in a turn
+   * that looks answered.
+   */
+  private requireModel(session: ActiveAntigravitySession): void {
+    if (session.model) return;
+    const refused = session.rejectedModel
+      ? `Antigravity did not take the model "${session.rejectedModel}"${session.modelRejection ? ` (${session.modelRejection})` : ''} and listed no other`
+      : 'Antigravity listed no models';
+    throw new AntigravityPromptNotSent(`${refused}, so nothing was sent. ${NO_MODEL_HINT}`);
+  }
+
+  /**
+   * This agy process gets no further prompt: what it could not do when it
+   * started (reach Google, renew the sign-in) it goes on not doing. The next
+   * turn opens the session in a new one, as after an exit.
+   */
+  private retireProcess(session: ActiveAntigravitySession): void {
+    const proc = session.proc;
+    if (hasExited(proc)) return;
+    this.dismissPermissions(session.threadId);
+    shutdownProcess(proc);
+    session.dead ??= { code: proc.exitCode, signal: proc.signalCode };
+  }
+
   /** A turn's failure in words a person can act on. */
   private describeTurnError(session: ActiveAntigravitySession, error: unknown): Error {
     if (isAntigravityAuthError(error)) {
-      noteAntigravityAuthState('login_required', error instanceof Error ? error.message : null);
-      return signInRequiredError(null);
+      // Not a sign-out Aegis can vouch for (see noteAntigravityAuthRequired).
+      noteAntigravityAuthRequired(error instanceof Error ? error.message : null);
+      return authProblemError(null);
     }
     if (session.dead) {
       const how = session.dead.signal ? `signal ${session.dead.signal}` : `code ${session.dead.code ?? 'unknown'}`;
@@ -1746,6 +1856,7 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
     }
     if (session.modelLabels.size > 0 && !session.modelLabels.has(requested)) {
       session.rejectedModel = requested;
+      session.modelRejection = undefined;
       console.warn(`[Antigravity ACP] model "${requested}" is not offered by this session; keeping ${session.model}.`);
       return;
     }
@@ -1753,10 +1864,12 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
       await this.setConfigOption(session, 'model', requested);
       session.model ||= requested;
       session.rejectedModel = undefined;
+      session.modelRejection = undefined;
     } catch (error) {
       if (!(error instanceof AcpJsonRpcError)) throw error;
       // A model agy lists but will not take, or one the account lost.
       session.rejectedModel = requested;
+      session.modelRejection = error.rpcMessage;
       console.warn('[Antigravity ACP] could not switch model:', error.rpcMessage);
     }
   }
@@ -2196,9 +2309,12 @@ export class AntigravityAcpAdapter implements ProviderAdapter {
 
   private routeSessionUpdate(session: ActiveAntigravitySession, update: AntigravitySessionUpdate): void {
     switch (update.sessionUpdate) {
-      case 'agent_message_chunk':
-        this.emitAssistantDelta(session, extractTextContent(update.content));
+      case 'agent_message_chunk': {
+        const text = extractTextContent(update.content);
+        if (session.turn) session.turn.textTail = (session.turn.textTail + text).slice(-TURN_TEXT_TAIL_CHARS);
+        this.emitAssistantDelta(session, text);
         break;
+      }
       case 'agent_thought_chunk':
         this.emitThinkingDelta(session, extractTextContent(update.content));
         break;

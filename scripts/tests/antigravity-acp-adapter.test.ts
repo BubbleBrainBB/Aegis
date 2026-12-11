@@ -195,23 +195,35 @@ async function main(): Promise<void> {
     assert.deepEqual(calls.find((call) => call.method === 'session/new')?.params?.mcpServers, []);
   }
 
-  // ── CLI: signed out, no ACP, a bad override ──────────────────────────────
+  // ── CLI: agy asks for sign-in, no ACP, a bad override ────────────────────
+  // (antigravity-sign-in-and-models.test.ts has the cases: an outage, a
+  // renewal that failed for a moment, a cold start.)
+  cli.setAntigravityAuthRecheckTimes({ repeatAfterMs: 40 });
   await withEnv({ FAKE_AGY_AUTH_REQUIRED: '1' }, async () => {
     const status = await cli.getAntigravityRuntimeStatus(true);
     assert.equal(status.cliAvailable, true);
-    assert.equal(status.ready, false, 'a definitive sign-out blocks the agent');
-    assert.equal(status.authState, 'login_required');
-    assert.match(status.detail, /acp --login/);
-    assert.match(cli.formatAntigravityRuntimeBlockingMessage(status), /sign-in required\. Run: .* acp --login/);
+    assert.equal(status.authState, 'unknown', 'auth_required is also what agy answers when it cannot renew a sign-in');
+    assert.equal(status.ready, true, 'so it does not block the agent');
+    assert.equal(status.summary, 'Antigravity sign-in could not be verified.');
+    assert.match(status.detail, /acp --login/, 'the sign-in step is given, for the case it applies to');
     assert.deepEqual((await cli.getAntigravityModelConfig()).availableModels, []);
 
     const adapter = new AntigravityAcpAdapter();
     await assert.rejects(
       adapter.startSession({ provider: 'antigravity', threadId: 'signed-out', cwd, prompt: 'hello' }),
-      /Antigravity sign-in required\. Run: .* acp --login/
+      /Antigravity could not verify its sign-in just now\..* acp --login$/
     );
     assert.equal(adapter.hasSession('signed-out'), false);
+    assert.equal(methods().includes('session/prompt'), false, 'nothing was sent');
+
+    // An established sign-out blocks, with the command to run.
+    cli.noteAntigravityAuthState('login_required', 'Authentication required');
+    const signedOut = await cli.getAntigravityRuntimeStatus();
+    assert.equal(signedOut.ready, false);
+    assert.match(signedOut.detail, /acp --login/);
+    assert.match(cli.formatAntigravityRuntimeBlockingMessage(signedOut), /sign-in required\. Run: .* acp --login/);
   });
+  cli.setAntigravityAuthRecheckTimes();
   await withEnv({ FAKE_AGY_NO_ACP: '1' }, async () => {
     const status = await cli.getAntigravityRuntimeStatus(true);
     assert.equal(status.cliAvailable, true);

@@ -177,8 +177,30 @@ export function buildAntigravityLoginCommand(binaryPath: string | null): string 
 
 type AuthState = AntigravityRuntimeStatus['authState'];
 
-/** What the last ACP session open said about sign-in. */
-let lastAuth: { state: AuthState; detail: string | null } = { state: 'unknown', detail: null };
+/**
+ * What the last ACP session open said about sign-in. `unverified`: agy asked
+ * for sign-in, which Aegis cannot take for a sign-out (see
+ * noteAntigravityAuthRequired); the state is then `unknown`.
+ */
+let lastAuth: { state: AuthState; detail: string | null; unverified?: boolean } = { state: 'unknown', detail: null };
+
+/** How long Aegis waits before it asks a new agy process about a sign-in the last one denied. */
+const AUTH_RECHECK_DELAY_MS = 3_000;
+/** While the sign-in is unverified, how long before a status read asks agy again. */
+const AUTH_ASK_AGAIN_MS = 30_000;
+let authRecheckDelayMs = AUTH_RECHECK_DELAY_MS;
+let authAskAgainMs = AUTH_ASK_AGAIN_MS;
+
+/** The wait before the one repeat of a session open that agy answered with auth_required. */
+export function antigravityAuthRecheckDelayMs(): number {
+  return authRecheckDelayMs;
+}
+
+/** The waits are settings so tests need not sit them out; what is left out goes back to its default. */
+export function setAntigravityAuthRecheckTimes(times: { repeatAfterMs?: number; askAgainAfterMs?: number } = {}): void {
+  authRecheckDelayMs = Math.max(0, times.repeatAfterMs ?? AUTH_RECHECK_DELAY_MS);
+  authAskAgainMs = Math.max(0, times.askAgainAfterMs ?? AUTH_ASK_AGAIN_MS);
+}
 
 /** ACP's auth_required error (-32000), or an error that names a missing sign-in. */
 export function isAntigravityAuthError(error: unknown): boolean {
@@ -191,15 +213,50 @@ export function isAntigravityAuthError(error: unknown): boolean {
   return false;
 }
 
-/** Called by whoever opens an ACP session: the probe here and the adapter. */
+/**
+ * Called by whoever opens an ACP session, with `ready` when it opened.
+ * `login_required` blocks the agent and shows the sign-in steps; nothing sets
+ * it from an auth_required answer (see noteAntigravityAuthRequired). It is
+ * there for an answer of agy's that can only mean a sign-out, should one be
+ * found.
+ */
 export function noteAntigravityAuthState(state: 'ready' | 'login_required', detail: string | null = null): void {
-  const changed = lastAuth.state !== state;
+  const changed = lastAuth.state !== state || Boolean(lastAuth.unverified);
   lastAuth = { state, detail };
   if (changed) {
     statusCache = null;
     // A sign-in or sign-out changes which models the account offers.
     if (state === 'login_required') catalogCache = null;
   }
+}
+
+/**
+ * agy answered a session open or a prompt with auth_required. That is not
+ * proof of a sign-out: agy answers the same way when it could not reach
+ * Google to renew a sign-in that is still good. On agy 1.5.29, within minutes
+ * of the token's expiry and with the proxy dropping connections, its log said
+ * "token validation failed due to network error (token may still be valid)"
+ * and then "session requests fail with auth_required", and a terminal agy was
+ * signed in minutes later. How often agy says it does not settle it either
+ * (an outage lasts as long as it lasts), nor does it that no session has
+ * opened yet in this run (the app may have started during one). What agy
+ * answers when no one is signed in could not be read without signing out, so
+ * no difference between the two is known.
+ *
+ * So the sign-in is left unverified: the agent stays usable, what is known of
+ * the account is kept, the person is told both things it can be and what to
+ * do in each, and a later read asks agy again.
+ */
+export function noteAntigravityAuthRequired(detail: string | null): void {
+  // A sign-out already established stays one until a session opens.
+  if (lastAuth.state === 'login_required') return;
+  lastAuth = { state: 'unknown', detail, unverified: true };
+  statusCache = null;
+}
+
+/** A session open or turn that agy answered with auth_required, in words: what it can mean and what to do. */
+export function formatAntigravityAuthProblem(loginCommand: string): string {
+  return `Antigravity could not verify its sign-in just now. agy asks for sign-in both when no one is signed in and when it cannot reach Google to renew a sign-in, and Aegis cannot tell which. Send the message again in a moment; if agy asks for sign-in in a terminal too, run: ${loginCommand}`;
 }
 
 // ── Runtime status ─────────────────────────────────────────────────────────
@@ -211,6 +268,10 @@ let statusCache: { status: AntigravityRuntimeStatus; fetchedAt: number; override
 let statusInflight: Promise<AntigravityRuntimeStatus> | null = null;
 
 export function invalidateAntigravityCaches(): void {
+  // A read still under way answers for what was asked before: it is neither
+  // waited for nor believed from here on.
+  catalogEpoch += 1;
+  catalogInflight = null;
   statusCache = null;
   catalogCache = null;
   catalogFailure = null;
@@ -228,7 +289,9 @@ export function invalidateAntigravityCaches(): void {
 export async function getAntigravityRuntimeStatus(refresh = false): Promise<AntigravityRuntimeStatus> {
   if (refresh) invalidateAntigravityCaches();
   const override = cliPathOverride();
-  if (statusCache && statusCache.override === override && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
+  // An unverified sign-in is not answered from memory past the time agy is asked again.
+  const keptMs = lastAuth.unverified ? Math.min(STATUS_CACHE_TTL_MS, authAskAgainMs) : STATUS_CACHE_TTL_MS;
+  if (statusCache && statusCache.override === override && Date.now() - statusCache.fetchedAt < keptMs) {
     return statusCache.status;
   }
   if (statusInflight) {
@@ -300,7 +363,9 @@ async function computeAntigravityRuntimeStatus(override: string, definitive: boo
   // status is part of the report on every agent, so only a caller that asked
   // for a fresh answer (Settings) waits it out; the others get what is known
   // so far and the definitive answer on a later read.
-  const probe = getAntigravityModelConfig().catch(() => null);
+  // An unverified sign-in is asked about again on a later read, without
+  // waiting out the catalog that was kept through it.
+  const probe = getAntigravityModelConfig(lastAuth.unverified ? { maxAgeMs: authAskAgainMs } : {}).catch(() => null);
   if (definitive) {
     await probe;
   } else if (lastAuth.state === 'unknown') {
@@ -317,6 +382,8 @@ async function computeAntigravityRuntimeStatus(override: string, definitive: boo
   // Only a definitive sign-out blocks the provider; an inconclusive probe
   // leaves it usable and lets the real failure surface at turn time.
   const ready = authState !== 'login_required';
+  // agy asked for sign-in and that could not be told from a failed renewal.
+  const unverified = authState === 'unknown' && Boolean(lastAuth.unverified);
   return {
     ...base,
     ready,
@@ -326,13 +393,15 @@ async function computeAntigravityRuntimeStatus(override: string, definitive: boo
     acpAvailable: true,
     authState,
     loginCommand,
-    summary: ready ? 'Antigravity ACP is ready.' : 'Antigravity needs sign-in.',
+    summary: !ready ? 'Antigravity needs sign-in.' : unverified ? 'Antigravity sign-in could not be verified.' : 'Antigravity ACP is ready.',
     detail: ready
       ? authState === 'ready'
         ? 'Aegis can start Antigravity sessions through `agy acp`.'
         : catalogInflight
           ? 'Checking that agy is signed in.'
-          : `Aegis could not confirm the sign-in${lastAuth.detail ? ` (${lastAuth.detail})` : ''}. If a session fails, run ${loginCommand}.`
+          : unverified
+            ? `agy asked for sign-in. It answers the same way when no one is signed in and when it cannot reach Google to renew a sign-in, and Aegis cannot tell which. If agy works in your terminal, check again once the network is back; if it asks for sign-in there too, run \`${loginCommand}\`.`
+            : `Aegis could not confirm the sign-in${lastAuth.detail ? ` (${lastAuth.detail})` : ''}. If a session fails, run ${loginCommand}.`
       : `Run ${loginCommand} in a terminal to sign in with Google. agy keeps the credentials; Aegis never sees them.`,
   };
 }
@@ -381,6 +450,8 @@ const EMPTY_CATALOG: AntigravityModelConfig = {
 let catalogCache: { config: AntigravityModelConfig; fetchedAt: number; due?: boolean } | null = null;
 let catalogFailure: { at: number; config: AntigravityModelConfig; ttlMs: number } | null = null;
 let catalogInflight: Promise<AntigravityModelConfig> | null = null;
+/** Counts invalidations: a catalog read notes what it found only if none came while it ran. */
+let catalogEpoch = 0;
 const thoughtLevelsCache = new Map<string, Pick<AntigravityThoughtLevels, 'levels' | 'defaultLevel'> & { fetchedAt: number }>();
 
 function getRecord(value: unknown): Record<string, unknown> | null {
@@ -553,34 +624,57 @@ export const ANTIGRAVITY_ACP_CLIENT_INFO = { name: 'aegis', title: 'Aegis', vers
 
 const probeSession = new AntigravityProbeSession();
 
-async function fetchAntigravityModelConfig(): Promise<AntigravityModelConfig> {
-  try {
-    const fullAccess = await antigravitySupportsFullAccess();
-    // Always a new agy: this read replaces an answer that is absent or too old.
-    const config = await probeSession.run(async ({ initialized, session }) => {
-      const models = parseDevinAcpModelOptions(session?.configOptions);
-      if (models.defaultModel) {
-        thoughtLevelsCache.set(models.defaultModel, { ...parseDevinThoughtLevels(session?.configOptions), fetchedAt: Date.now() });
+/** One catalog read, always from a new agy: it replaces an answer that is absent or too old. */
+async function readAntigravityCatalog(fullAccess: boolean): Promise<AntigravityModelConfig> {
+  return probeSession.run(async ({ initialized, session }) => {
+    const models = parseDevinAcpModelOptions(session?.configOptions);
+    if (models.defaultModel) {
+      thoughtLevelsCache.set(models.defaultModel, { ...parseDevinThoughtLevels(session?.configOptions), fetchedAt: Date.now() });
+    }
+    const capabilities = getRecord(initialized?.agentCapabilities);
+    return {
+      ...models,
+      options: models.availableModels.map((model) => model.id),
+      ...parseAntigravityModes(session?.modes),
+      authMethods: parseAntigravityAuthMethods(initialized?.authMethods),
+      imagePrompts: getRecord(capabilities?.promptCapabilities)?.image === true,
+      agentVersion: getString(getRecord(initialized?.agentInfo)?.version) || null,
+      fullAccess,
+    };
+  }, { fresh: true });
+}
+
+async function fetchAntigravityModelConfig(epoch: number): Promise<AntigravityModelConfig> {
+  // What agy said when it asked for sign-in on the first read of this fetch.
+  let askedForSignIn: string | null = null;
+  for (;;) {
+    try {
+      const config = await readAntigravityCatalog(await antigravitySupportsFullAccess());
+      if (epoch === catalogEpoch) noteAntigravityAuthState('ready');
+      return config;
+    } catch (error) {
+      // Everything was invalidated meanwhile: this read's answer is not noted.
+      if (epoch !== catalogEpoch) return EMPTY_CATALOG;
+      const message = error instanceof Error ? error.message : String(error);
+      if (isAntigravityAuthError(error)) {
+        if (askedForSignIn === null) {
+          // One more read, from a new agy process, after a wait: a renewal
+          // that failed for a moment is over by then. Never more than one.
+          askedForSignIn = message;
+          await new Promise((resolve) => setTimeout(resolve, authRecheckDelayMs));
+          if (epoch !== catalogEpoch) return EMPTY_CATALOG;
+          continue;
+        }
+        noteAntigravityAuthRequired(message);
+      } else if (askedForSignIn !== null) {
+        // The repeat failed some other way: nothing more was learned about the sign-in.
+        noteAntigravityAuthRequired(askedForSignIn);
+      } else {
+        lastAuth = { state: lastAuth.state === 'login_required' ? 'login_required' : 'unknown', detail: message };
       }
-      const capabilities = getRecord(initialized?.agentCapabilities);
-      return {
-        ...models,
-        options: models.availableModels.map((model) => model.id),
-        ...parseAntigravityModes(session?.modes),
-        authMethods: parseAntigravityAuthMethods(initialized?.authMethods),
-        imagePrompts: getRecord(capabilities?.promptCapabilities)?.image === true,
-        agentVersion: getString(getRecord(initialized?.agentInfo)?.version) || null,
-        fullAccess,
-      };
-    }, { fresh: true });
-    noteAntigravityAuthState('ready');
-    return config;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (isAntigravityAuthError(error)) noteAntigravityAuthState('login_required', message);
-    else lastAuth = { state: lastAuth.state === 'login_required' ? 'login_required' : 'unknown', detail: message };
-    console.warn('[Antigravity] failed to read the ACP catalog:', message);
-    return EMPTY_CATALOG;
+      console.warn('[Antigravity] failed to read the ACP catalog:', message);
+      return EMPTY_CATALOG;
+    }
   }
 }
 
@@ -615,8 +709,10 @@ export async function getAntigravityModelConfig(request: AntigravityCatalogReque
   if (catalogInflight) {
     return catalogInflight;
   }
-  catalogInflight = fetchAntigravityModelConfig()
+  const epoch = catalogEpoch;
+  const read = fetchAntigravityModelConfig(epoch)
     .then((config) => {
+      if (epoch !== catalogEpoch) return config;
       if (config.availableModels.length > 0) {
         catalogCache = { config, fetchedAt: Date.now() };
         catalogFailure = null;
@@ -627,15 +723,17 @@ export async function getAntigravityModelConfig(request: AntigravityCatalogReque
         catalogFailure = {
           at: Date.now(),
           config,
-          ttlMs: config.modes.length > 0 ? CATALOG_OFFLINE_TTL_MS : CATALOG_FAILURE_TTL_MS,
+          // An unverified sign-in took two agy starts to arrive at: not again at once.
+          ttlMs: config.modes.length > 0 ? CATALOG_OFFLINE_TTL_MS : lastAuth.unverified ? authAskAgainMs : CATALOG_FAILURE_TTL_MS,
         };
       }
       return config;
     })
     .finally(() => {
-      catalogInflight = null;
+      if (catalogInflight === read) catalogInflight = null;
     });
-  return catalogInflight;
+  catalogInflight = read;
+  return read;
 }
 
 /** Whether the last full catalog read listed this session mode. */

@@ -28,7 +28,10 @@
  *
  * What a turn does is chosen by words in the prompt (WRITE, RUN, EDIT,
  * WHOLEFILE, WHOLEDIFF, BACKGROUND, THINK, SLOW, CRASH, EXIT_AFTER, REFUSE,
- * FAIL, PLAN, SWITCH_MODE, SWITCH_DEFAULT, TITLE); anything else is echoed. After BACKGROUND,
+ * FAIL, AUTH_LOST, NO_PLAN_MODEL, QUOTE_PLAN_MODEL, PLAN, SWITCH_MODE,
+ * SWITCH_DEFAULT, TITLE); anything else is echoed. AUTH_LOST fails the prompt
+ * with auth_required; NO_PLAN_MODEL is the offline answer from a process that
+ * lists its models; QUOTE_PLAN_MODEL is a real answer that quotes that note. After BACKGROUND,
  * WAKE_HOLD stops the work agy does by itself in the middle of a step,
  * WAKE_CRASH ends the process there, and WAKE_TWICE has it speak once more
  * after a pause. WAKE_NOW sends the first of that work in the same write as
@@ -38,6 +41,11 @@
  * WAKE_EDIT has agy edit a large file, whole-file diff and all. Environment:
  *   FAKE_AGY_LOG            jsonl file that receives every request
  *   FAKE_AGY_AUTH_REQUIRED  session/new and session/resume fail with ACP's auth_required
+ *   FAKE_AGY_AUTH_FLAKY     a file holding a number: that many session opens,
+ *                           counted across processes, fail with auth_required,
+ *                           and the ones after work. agy 1.5.29 answers so
+ *                           when it could not reach Google to renew a sign-in
+ *                           that is still good, and is fine once it can
  *   FAKE_AGY_FAIL_RESUME    session/resume fails (the session is gone)
  *   FAKE_AGY_NO_RESUME      advertise loadSession only (no session/resume)
  *   FAKE_AGY_NO_ACP         `acp --help` fails (a CLI too old for ACP)
@@ -47,8 +55,11 @@
  *   FAKE_AGY_NETWORK        a file read once when the server starts, as agy
  *                           settles what it offers when it starts: `degraded`
  *                           (it lists its models and leaves out Auto mode)
- *                           or `offline` (no models either). Absent or
- *                           anything else: online. Seen on agy 1.5.27, where
+ *                           or `offline` (no models either, none can be
+ *                           set, and a prompt comes back as agy's note about
+ *                           a missing plan model, in a turn that ends as an
+ *                           answered one with no tokens used: agy 1.5.29).
+ *                           Absent or anything else: online. Seen on agy 1.5.27, where
  *                           a process that started offline went on refusing
  *                           Auto after the network was back
  *   FAKE_AGY_SLOW_INIT      initialize answers after 400ms
@@ -62,6 +73,9 @@
  *                           of events instead of racing a timer
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+/** agy's answer to a prompt it has no model for. */
+const NO_PLAN_MODEL_NOTE = '\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n';
 
 const args = process.argv.slice(2);
 const LOG = process.env.FAKE_AGY_LOG;
@@ -436,6 +450,23 @@ async function prompt(id, params) {
     send({ id, error: { code: -32603, message: 'Model is overloaded, try again later' } });
     return;
   }
+  if (/\bAUTH_LOST\b/.test(text)) {
+    running = null;
+    send({ id, error: { code: -32000, message: 'Authentication required' } });
+    return;
+  }
+  if (NETWORK === 'offline' || /\bNO_PLAN_MODEL\b/.test(text)) {
+    // No model ran: the note is agy's own, and the turn uses no tokens.
+    say(NO_PLAN_MODEL_NOTE);
+    running = null;
+    send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 } } });
+    return;
+  }
+  if (/\bQUOTE_PLAN_MODEL\b/.test(text)) {
+    say(`agy prints this when it has no model:${NO_PLAN_MODEL_NOTE}`);
+    finish('end_turn');
+    return;
+  }
   if (/\bCRASH\b/.test(text)) {
     say('about to');
     console.error('panic: fake agy crashed');
@@ -746,6 +777,20 @@ async function prompt(id, params) {
   }
 }
 
+/** Whether this session open is one of the FAKE_AGY_AUTH_FLAKY failures still owed. */
+function takeFlakyAuth() {
+  const file = process.env.FAKE_AGY_AUTH_FLAKY;
+  if (!file) return false;
+  try {
+    const left = Number(readFileSync(file, 'utf8').trim());
+    if (!(left > 0)) return false;
+    writeFileSync(file, String(left - 1));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function handle(message) {
   const { id, method, params = {} } = message;
   if (method === undefined) {
@@ -780,7 +825,7 @@ async function handle(message) {
     case 'session/new':
     case 'session/resume':
     case 'session/load': {
-      if (process.env.FAKE_AGY_AUTH_REQUIRED === '1') {
+      if (process.env.FAKE_AGY_AUTH_REQUIRED === '1' || takeFlakyAuth()) {
         send({ id, error: { code: -32000, message: 'Authentication required' } });
         return;
       }
@@ -804,7 +849,8 @@ async function handle(message) {
       const state = sessions.get(params.sessionId);
       if (!state) return send({ id, error: { code: -32602, message: `Unknown session: ${params.sessionId}` } });
       if (params.configId === 'model') {
-        const model = MODELS.find((entry) => entry.value === params.value);
+        // Offline agy has no model to switch to (it fails to read its model config).
+        const model = NETWORK === 'offline' ? null : MODELS.find((entry) => entry.value === params.value);
         if (!model) return send({ id, error: { code: -32602, message: `Unknown model ID: ${params.value}` } });
         state.model = model.value;
         // A model switch resets the level to that model's default.
