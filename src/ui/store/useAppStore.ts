@@ -367,7 +367,7 @@ function shouldPreserveStreamingStateForMessage(
     message.parentToolUseId ||
     (message.type === 'user' && message.hostEcho) ||
     message.type === 'goal_completed' ||
-    (message.type === 'system' && message.subtype === 'background_task_ended')
+    (message.type === 'system' && (message.subtype === 'background_task_ended' || message.subtype === 'approval_review'))
   ) {
     return true;
   }

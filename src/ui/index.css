@@ -4898,7 +4898,22 @@ button.turn-status-line:disabled { opacity: 1; cursor: default; }
   line-height: 1.667;
 }
 .workstream-output-text { font-family: inherit; }
-.workstream-code { font-family: var(--font-mono, monospace); font-size: var(--code-font-size, 12px); }
+.workstream-code, .workstream-command { font-family: var(--font-mono, monospace); font-size: var(--code-font-size, 12px); }
+.workstream-command {
+  margin: 0;
+  padding: 0 8px 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.667;
+}
+.workstream-command:has(+ .workstream-code) {
+  border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+.workstream-command + .workstream-code {
+  margin-block: 8px;
+  padding-block: 0;
+  max-height: 7lh;
+}
 .workstream-code.workstream-raw-output { max-height: none; min-height: 0; padding: 16px; }
 .workstream-raw-trigger {
   display: flex;

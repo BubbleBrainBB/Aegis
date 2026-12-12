@@ -1,5 +1,5 @@
-import { getWorkstreamDeniedActionIds } from '../utils/workstream-stages';
-import { getLiveTraceSummary, getLiveTraceVisibleEntries } from '../utils/live-trace';
+import { getWorkstreamIssues, type WorkstreamIssue, type WorkstreamIssueKind } from '../utils/workstream-stages';
+import { getLiveTraceRows } from '../utils/live-trace';
 import { useTurnDiffContext } from './TurnDiffContext';
 import { TurnStatusLine } from './TurnStatusLine';
 import { useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
@@ -7,7 +7,7 @@ import { ChevronRight } from './icons';
 import type { ContentBlock, PermissionRequestPayload, ToolStatus, StreamMessage } from '../types';
 import { useAppReducedMotion } from '../hooks/useAppReducedMotion';
 import { AssistantWorkstream, compactGroupKeyFor, PinnedNoteIdsProvider, TurnWorkflowBoards, WorkflowBoardsOutsideProvider } from './AssistantWorkstream';
-import { pinnedTurnEntries } from '../utils/turn-pins';
+import { isWidgetEntry, isWorkflowEntry, pinnedTurnEntries } from '../utils/turn-pins';
 import {
   createBatchWorkstreamModel,
   type ToolResultBlock,
@@ -180,7 +180,7 @@ function WorkstreamDisclosureBody({
   const bodyRef = useRef<HTMLDivElement>(null);
   const { changeRecordsByToolUseId } = useTurnDiffContext();
   const setDetailChoice = useWorkstreamDisclosureActions();
-  const [navigation, setNavigation] = useState(0);
+  const [navigation, setNavigation] = useState<{ toolUseId: string; nonce?: number } | null>(null);
   // A finished turn folds down to its answer even if a step was opened while it ran.
   const [choice, setChoice] = useWorkstreamDisclosure('turn', defaultExpanded);
   const interrupted = model.entries.some((entry) =>
@@ -192,16 +192,11 @@ function WorkstreamDisclosureBody({
   // A running turn opens its folded trace under its own key, so the turn still folds when it ends.
   const liveFold = foldWhileRunning && isRunning && !stopped && !compactionOnly;
   const [liveOpen, setLiveOpen] = useWorkstreamDisclosure('live', false);
-  const liveVisibleEntries = useMemo(() => getLiveTraceVisibleEntries(model.entries), [model.entries]);
-  const liveSummary = useMemo(
-    () => (liveFold ? getLiveTraceSummary(model.entries, liveVisibleEntries, changeRecordsByToolUseId) : null),
-    [changeRecordsByToolUseId, liveFold, liveVisibleEntries, model.entries]
+  const liveRows = useMemo(
+    () => liveFold ? getLiveTraceRows(model.entries, changeRecordsByToolUseId) : null,
+    [liveFold, model.entries, changeRecordsByToolUseId]
   );
   const liveFolded = liveFold && !liveOpen;
-  const traceModel = useMemo(
-    () => (liveFolded ? { ...model, entries: liveVisibleEntries } : model),
-    [liveFolded, liveVisibleEntries, model]
-  );
   const setExpanded = (nextExpanded: boolean) => {
     setChoice(nextExpanded);
     if (liveFold) setLiveOpen(nextExpanded);
@@ -212,39 +207,24 @@ function WorkstreamDisclosureBody({
     () => new Set(canCollapse ? pinnedTurnEntries(model.entries).filter(entry => entry.type === 'note').map(entry => entry.id) : []),
     [canCollapse, model.entries]
   );
-  const deniedEntries = model.entries.filter(entry => getWorkstreamDeniedActionIds(entry).length > 0);
-  const deniedCount = new Set(deniedEntries.flatMap(getWorkstreamDeniedActionIds)).size;
-  const revealDenied = () => {
-    setExpanded(true);
-    const denied = deniedEntries[0];
-    if (!denied) return;
-    let groupStart = '';
-    for (const entry of model.entries) {
-      if (entry.type === 'note' || entry.type === 'thinking') groupStart = '';
-      else groupStart ||= entry.id;
-      if (entry.id === denied.id) break;
-    }
-    setDetailChoice?.(`group:${groupStart}`, true);
-    setDetailChoice?.(`stage:${denied.id}`, true);
-    setNavigation(previous => previous + 1);
+  const issues = useMemo(() => getWorkstreamIssues(
+    model.entries.filter(entry => !isWorkflowEntry(entry) && !isWidgetEntry(entry))
+  ), [model.entries]);
+  const lastTarget = useRef<Partial<Record<WorkstreamIssueKind, string>>>({});
+  const revealIssue = (kind: WorkstreamIssueKind) => {
+    const targets = [...new Set(issues.filter(issue => issue.kind === kind).map(issue => issue.entryId))];
+    const index = targets.findIndex(id => id === lastTarget.current[kind]);
+    const toolUseId = targets[index + 1] ?? targets[0];
+    if (!toolUseId) return;
+    lastTarget.current[kind] = toolUseId;
+    if (liveFold) setLiveOpen(true);
+    else setExpanded(true);
+    const groupKey = compactGroupKeyFor(model.entries, toolUseId);
+    if (groupKey) setDetailChoice?.(groupKey, true);
+    setDetailChoice?.(`stage:${toolUseId}`, true);
+    setNavigation({ toolUseId });
   };
-  useEffect(() => {
-    if (!navigation) return;
-    let frame = 0;
-    let attempts = 0;
-    const focusDenied = () => {
-      const target = bodyRef.current?.querySelector<HTMLElement>('[data-denied-action]');
-      if (target && !target.closest('[inert]') && target.getBoundingClientRect().height > 0) {
-        target.scrollIntoView({ block: 'center', behavior: 'instant' });
-        target.focus({ preventScroll: true });
-        if (document.activeElement === target) return;
-      }
-      // Nested disclosures may mount on later frames when the renderer is busy.
-      if (++attempts < 120) frame = requestAnimationFrame(focusDenied);
-    };
-    const timer = setTimeout(focusDenied, 320);
-    return () => { clearTimeout(timer); cancelAnimationFrame(frame); };
-  }, [navigation]);
+  const issueButtons = <IssueButtons issues={issues} onReveal={revealIssue} />;
   // Opening onto a tool call (a background task's outcome row): unfold the
   // turn and the step group that hold it, then bring its row into view and
   // focus it. Each request runs once: it is reported settled, and ChatPane
@@ -266,15 +246,27 @@ function WorkstreamDisclosureBody({
       const groupKey = compactGroupKeyFor(current.entries, toolUseId);
       if (groupKey) setDetail?.(groupKey, true);
     }
+    setNavigation(request);
+  }, [revealNonce]);
+
+  // Both shortcuts point at the same row. An issue opens its details and
+  // focuses the step itself; a background reveal points at its control.
+  useEffect(() => {
+    if (!navigation) return;
+    const { toolUseId, nonce } = navigation;
+    const issue = nonce === undefined;
     let frame = 0;
     let attempts = 0;
-    const settle = () => revealContext.current.onRevealSettled?.(revealNonce);
+    const settle = () => {
+      if (nonce !== undefined) revealContext.current.onRevealSettled?.(nonce);
+    };
     const point = () => {
-      const behavior = revealContext.current.reducedMotion ? 'instant' : 'smooth';
+      const behavior = issue || revealContext.current.reducedMotion ? 'instant' : 'smooth';
       const row = bodyRef.current?.querySelector<HTMLElement>(`[data-workstream-tool-ids~="${CSS.escape(toolUseId)}"]`);
       if (row && !row.closest('[inert]') && row.getBoundingClientRect().height > 0) {
         row.scrollIntoView({ block: 'center', behavior });
-        focusRevealedRow(row);
+        if (issue) row.focus({ preventScroll: true });
+        else focusRevealedRow(row);
         flashRow(row);
         settle();
         return;
@@ -289,9 +281,11 @@ function WorkstreamDisclosureBody({
       header?.focus({ preventScroll: true });
       settle();
     };
-    frame = requestAnimationFrame(point);
-    return () => cancelAnimationFrame(frame);
-  }, [revealNonce]);
+    // Center an issue after its nested disclosure finishes opening.
+    const timer = issue && !revealContext.current.reducedMotion ? setTimeout(point, 320) : undefined;
+    if (!timer) frame = requestAnimationFrame(point);
+    return () => { clearTimeout(timer); cancelAnimationFrame(frame); };
+  }, [navigation]);
   const flash = useRef<{ row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null);
   const flashRow = (row: HTMLElement) => {
     if (flash.current) {
@@ -338,16 +332,12 @@ function WorkstreamDisclosureBody({
         expanded={resolvedExpanded}
         model={model}
         onToggle={() => setExpanded(!resolvedExpanded)}
-        deniedCount={deniedCount}
-        onRevealDenied={revealDenied}
+        issueButtons={issueButtons}
       />}
-      {liveFold && liveSummary ? <LiveTraceToggle
-        expanded={liveOpen}
-        summary={liveSummary}
-        onToggle={() => setLiveOpen(!liveOpen)}
-      /> : null}
-      {/* Media from folded steps sits with them, above the note written after it. */}
-      {liveFolded && generatedMedia?.length ? <GeneratedMediaGallery items={generatedMedia} cwd={mediaCwd ?? null} /> : null}
+      {liveOpen && liveRows?.lastFold ? <div className="my-2 flex flex-wrap items-center gap-x-2">
+        <LiveTraceToggle expanded summary="Hide activity" onToggle={() => setLiveOpen(false)} />
+        {issueButtons}
+      </div> : null}
       {stopped && <div className="workstream-text my-2 text-[var(--text-muted)]" data-workstream-stopped>
         {stoppedDuration != null ? `You stopped after ${formatWorkstreamElapsed(stoppedDuration)}` : 'You stopped'}
         <div className="mt-2 w-full border-t border-[var(--border)]" />
@@ -358,10 +348,22 @@ function WorkstreamDisclosureBody({
         <WorkflowBoardsOutsideProvider value={canCollapse}>
           <PinnedNoteIdsProvider value={pinnedNoteIds}>
             <AssistantWorkstream
-              model={traceModel}
+              model={model}
+              foldedRows={liveFolded ? liveRows?.rows : undefined}
+              renderFold={fold => (
+                <div className="my-2 flex flex-wrap items-center gap-x-2">
+                  <LiveTraceToggle
+                    expanded={false}
+                    summary={fold.summary}
+                    onToggle={() => setLiveOpen(true)}
+                  />
+                  {/* Issue counts and navigation cover the whole turn, once. */}
+                  {fold === liveRows?.lastFold && issueButtons}
+                </div>
+              )}
               live={isRunning}
               statusOutside={liveFold}
-              generatedMedia={canCollapse || liveFolded ? undefined : generatedMedia}
+              generatedMedia={canCollapse ? undefined : generatedMedia}
               mediaCwd={mediaCwd}
             />
           </PinnedNoteIdsProvider>
@@ -378,25 +380,47 @@ function WorkstreamDisclosureBody({
 function LiveTraceToggle({ expanded, summary, onToggle }: { expanded: boolean; summary: string; onToggle: () => void }) {
   return (
     <button type="button" onClick={onToggle} aria-expanded={expanded} data-live-trace-toggle
-      className="workstream-text group my-2 flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
+      className="workstream-text group flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
       <span className="min-w-0 truncate">{summary}</span>
       <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
     </button>
   );
 }
 
+function IssueButtons({ issues, onReveal }: {
+  issues: WorkstreamIssue[];
+  onReveal: (kind: WorkstreamIssueKind) => void;
+}) {
+  // A failed step can be recovered within a successful turn. Keep it in the
+  // step group and command details, separate from the turn's own error.
+  const shortcuts = (['denied', 'timedOut'] as const)
+    .map(kind => ({ kind, count: issues.filter(issue => issue.kind === kind).length }))
+    .filter(({ count }) => count > 0);
+  if (!shortcuts.length) return null;
+  return <div className="ml-auto flex flex-wrap gap-x-2">
+    {shortcuts.map(({ kind, count }) => {
+      const label = kind === 'timedOut' ? 'timed out'
+        : count === 1 ? 'denied action' : 'denied actions';
+      return <button key={kind} type="button" onClick={() => onReveal(kind)}
+        data-workstream-issue={kind} data-denied-action-count={kind === 'denied' || undefined}
+        title={count > 1 ? 'Go to next matching step' : 'Go to step'}
+        className="workstream-text trace-meta-error hover:underline">
+        {count} {label}
+      </button>;
+    })}
+  </div>;
+}
+
 function WorkstreamToggle({
   expanded,
   model,
   onToggle,
-  deniedCount,
-  onRevealDenied,
+  issueButtons,
 }: {
   expanded: boolean;
   model: WorkstreamModel;
   onToggle: () => void;
-  deniedCount: number;
-  onRevealDenied: () => void;
+  issueButtons: React.ReactNode;
 }) {
   const duration = model.durationMs;
   const count = model.messageCount ?? model.entries.length;
@@ -405,19 +429,14 @@ function WorkstreamToggle({
     : `${count} previous message${count === 1 ? '' : 's'}`;
 
   return (
-    <div className="workstream-toggle-row my-2">
-      <div className="flex items-center gap-2">
+    <div className="workstream-toggle-row my-2 flex flex-wrap items-center gap-x-2">
       <button type="button" onClick={onToggle}
         className="workstream-text group flex min-w-0 items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
         aria-expanded={expanded}>
         <span className="min-w-0 truncate" data-workstream-duration>{label}</span>
         <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
       </button>
-      {deniedCount > 0 && <button type="button" onClick={onRevealDenied} className="workstream-text ml-auto text-[var(--text-muted)] hover:text-[var(--text-primary)]" data-denied-action-count>
-        {deniedCount} denied action{deniedCount === 1 ? '' : 's'}
-      </button>}
-      </div>
-      <div className="mt-2 w-full border-t border-[var(--border)]" data-workstream-divider />
+      {issueButtons}
     </div>
   );
 }

@@ -4,13 +4,15 @@ import { buildSubagentChangeSummary, buildTurnChangeContext, isPathInsideCwd } f
 import {
   formatWorkstreamStageSummary,
   getStageChangeRecords,
+  getWorkstreamIssues,
   getWorkstreamStepCommand,
   getWorkstreamStepLabel,
   summarizeWorkstreamEntries,
 } from '../../src/ui/utils/workstream-stages';
-import { getLiveTraceSummary, getLiveTraceVisibleEntries, getTurnActivity } from '../../src/ui/utils/live-trace';
+import { getLiveTraceRows, getLiveTraceVisibleEntries, getTurnActivity } from '../../src/ui/utils/live-trace';
 import type { StreamMessage } from '../../src/shared/types';
-import type { WorkstreamEntry } from '../../src/ui/utils/workstream';
+import { classifyToolUse } from '../../src/ui/utils/tool-summary';
+import { createBatchWorkstreamModel, type WorkstreamEntry } from '../../src/ui/utils/workstream';
 
 type ToolishEntry = Extract<WorkstreamEntry, { type: 'tool' | 'task' | 'memory' }>;
 
@@ -839,14 +841,22 @@ assert.deepEqual(
   ['note-2', 'approval-1'],
   'anything waiting on the user stays in view'
 );
-assert.equal(
-  getLiveTraceSummary(liveEntries, liveVisible),
-  'Explored 1 file and ran 1 command',
-  'the folded row summarizes finished steps; the running one belongs to the status line'
-);
-assert.equal(getLiveTraceSummary([latestNote], [latestNote]), null, 'nothing folded, no row');
+function liveOrder(entries: WorkstreamEntry[]) {
+  const { rows } = getLiveTraceRows(entries);
+  assert.deepEqual(rows.flatMap(row => row.type === 'liveFold' ? row.entries : [row]), entries,
+    'opening all live folds must reproduce the original order without omissions or duplication');
+  return rows.map(row => row.type === 'liveFold' ? row.summary : row.id);
+}
+assert.deepEqual(liveOrder(liveEntries), ['Explored 1 file and ran 1 command', 'note-2', 'Show activity'],
+  'the pending step after the note belongs to the status line, not the preceding command count');
+assert.deepEqual(liveOrder([latestNote]), ['note-2'], 'nothing folded, no toggle');
 const reasoning: WorkstreamEntry = { id: 'thought-1', type: 'thinking', summary: 'Plan', detail: 'Plan', state: 'completed' };
-assert.equal(getLiveTraceSummary([reasoning, describedShell], []), 'Reasoning', 'only reasoning folded reads as reasoning');
+assert.deepEqual(liveOrder([reasoning, describedShell]), ['Reasoning']);
+assert.deepEqual(liveOrder([earlierNote, describedRun]), ['note-1', 'Ran 1 command']);
+assert.deepEqual(liveOrder([describedRun, earlierNote]), ['Ran 1 command', 'note-1']);
+assert.deepEqual(liveOrder([earlierNote, describedRun, latestNote, liveEntries[2], waitingApproval, github]),
+  ['Ran 1 command', 'note-2', 'Ran 1 command', 'approval-1', 'Used GitHub']);
+assert.deepEqual(liveOrder([earlierNote, describedRun, liveEntries[2]]), ['note-1', 'Ran 2 commands']);
 
 const stepActivity = getTurnActivity(liveEntries);
 assert.equal(stepActivity.kind, 'step');
@@ -857,4 +867,45 @@ assert.equal(getTurnActivity([{ ...latestNote, state: 'streaming' }]).label, 'Wr
 const agentTask = (id: string): WorkstreamEntry => ({ ...toolEntry(id, 'Task', 'subagent', 'Explore', { description: 'Explore' }, 'pending'), type: 'task' });
 assert.equal(getTurnActivity([agentTask('agent-1'), agentTask('agent-2')]).label, 'Running 2 agents');
 
+
+for (const [command, kind, pending, done] of [
+  ['rg needle src', 'pattern_search', 'Searching for needle', 'Searched for needle'],
+  ["/bin/zsh -lc 'rg needle src | head -5'", 'pattern_search', 'Searching for needle', 'Searched for needle'],
+  ['/bin/bash -c "cat docs/README.md"', 'file_read', 'Reading README.md', 'Read README.md'],
+  ["usr/bin/sh -l -c 'ls lib'", 'command_execution', 'Listing lib', 'Listed lib'],
+  ["zsh -lc 'npm test'", 'command_execution', 'Running npm test', 'Ran npm test'],
+] as const) {
+  assert.equal(classifyToolUse('Bash', { command }), kind);
+  const shell = toolEntry('shell', 'Bash', kind, 'legacy label', { command }, 'pending', 'shell output');
+  assert.equal(getTurnActivity([shell]).label, pending);
+  const stage = summarizeWorkstreamEntries([{ ...shell, status: 'success' }])[0];
+  assert.equal(stage.title, done);
+  assert.equal(stage.commands[0].command, command);
+  assert.equal(stage.commands[0].output, 'shell output');
+}
+
+const legacy = createBatchWorkstreamModel({
+  messages: [{ type: 'assistant', uuid: 'old', message: { content:
+    ['normal', 'missing', 'failure', 'exit', 'decline', 'slow', 'stopped'].map(id => ({
+      type: 'tool_use' as const, id, name: 'Bash', input: { command: 'npm test' },
+    })),
+  } }],
+  toolStatusMap: new Map([['exit', 'success'], ['missing', 'pending']]),
+  toolResultsMap: new Map([
+    ['normal', { type: 'tool_result', tool_use_id: 'normal', content: 'error: denied or timed out' }],
+    ['failure', { type: 'tool_result', tool_use_id: 'failure', content: '', is_error: true }],
+    ['exit', { type: 'tool_result', tool_use_id: 'exit', content: '', execution: { exitCode: 2 } }],
+    ['decline', { type: 'tool_result', tool_use_id: 'decline', content: '', execution: { status: 'declined' } }],
+    ['slow', { type: 'tool_result', tool_use_id: 'slow', content: '', is_error: true,
+      execution: { approvalReviews: [{ id: 'approval', status: 'timedOut' }] } }],
+    ['stopped', { type: 'tool_result', tool_use_id: 'stopped', content: '', is_error: true,
+      execution: { status: 'interrupted', exitCode: 130 } }],
+  ]),
+  isSessionRunning: false,
+});
+assert.deepEqual(getWorkstreamIssues(legacy.entries).map(issue => [issue.kind, issue.entryId]), [
+  ['failed', 'failure'], ['failed', 'exit'], ['denied', 'decline'], ['timedOut', 'slow'],
+]);
+assert.deepEqual(getWorkstreamIssues([waitingApproval, describedShell, describedRun]), []);
+assert.match(getWorkstreamStepLabel(legacy.entries[5]), /^Timed out/);
 console.log('workstream stage verification passed');

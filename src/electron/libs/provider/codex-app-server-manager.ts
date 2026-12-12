@@ -2277,13 +2277,26 @@ export class CodexAppServerManager extends EventEmitter {
       return;
     }
 
+    const response = this.buildApprovalResponse(pending, result);
     this.writeMessage({
       jsonrpc: '2.0',
       id: pending.jsonRpcId,
-      result: this.buildApprovalResponse(pending, result),
+      result: response,
     });
 
     this.pendingApprovals.delete(requestId);
+    // An explicit decline can end the request before a command starts.
+    // Stop/dismiss and the protocol's cancel decision are not denials.
+    if (result.behavior === 'deny' && response.decision === 'decline' &&
+      /^item\/(commandExecution|fileChange)\/requestApproval$/i.test(pending.method)) {
+      this.emit('approval_review', {
+        threadId: pending.threadId,
+        params: {
+          reviewId: requestId, targetItemId: pending.params?.itemId,
+          review: { status: 'denied', reason: result.message },
+        },
+      });
+    }
     if (result.behavior !== 'allow' && pending.desktopHoldId) {
       this.releaseDesktopHolds((_hold, holdId) => holdId === pending.desktopHoldId);
     }
@@ -2964,6 +2977,12 @@ export class CodexAppServerManager extends EventEmitter {
         if (threadId && text) {
           this.emit('text_delta', { threadId, text });
         }
+        break;
+      }
+
+      case 'item/autoApprovalReview/completed': {
+        const threadId = this.findThreadByProviderThreadId(this.readString(params, 'threadId'));
+        if (threadId) this.emit('approval_review', { threadId, params });
         break;
       }
 

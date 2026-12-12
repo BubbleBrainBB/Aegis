@@ -2210,6 +2210,14 @@ export type StreamMessage =
       session_id: string;
       tasks: BackgroundTaskInfo[];
     })
+  | (StreamMessageBase & {
+      type: 'system';
+      subtype: 'approval_review';
+      uuid: string;
+      session_id: string;
+      targetItemId?: string;
+      review: ToolApprovalReview;
+    })
   // A Claude background task ended (completed, failed or stopped): a
   // transcript row, so the outcome shows whether or not the agent mentions it.
   | (StreamMessageBase & {
@@ -2391,15 +2399,32 @@ export interface UserMessage {
   content: ContentBlock[];
 }
 
+export interface ToolApprovalReview {
+  id: string;
+  status: 'denied' | 'timedOut';
+  reason?: string;
+}
+
+export type ToolCommandAction =
+  | { type: 'read'; command?: string; path?: string; name?: string }
+  | { type: 'search'; command?: string; query?: string; path?: string }
+  | { type: 'listFiles'; command?: string; path?: string }
+  | { type: 'unknown'; command: string };
+
 /** Native execution metadata retained with the transcript, independent of display text. */
 export interface ToolExecutionMetadata {
+  /** Native shell stdout/stderr. Missing on older records and non-shell tools. */
+  commandOutput?: 'text' | 'partial' | 'unavailable';
+  /** Only present on a history preview. Resolve against the current session and tool id. */
+  outputMessageId?: string;
   startedAt?: number;
   completedAt?: number;
   durationMs?: number;
   exitCode?: number;
-  status?: 'running' | 'completed' | 'interrupted' | 'failed' | 'declined';
+  status?: 'running' | 'completed' | 'interrupted' | 'failed' | 'declined' | 'timedOut';
   background?: boolean;
-  approvalReviews?: Array<{ id: string; status: 'denied' | 'timedOut'; reason?: string }>;
+  commandActions?: ToolCommandAction[];
+  approvalReviews?: ToolApprovalReview[];
 }
 
 export type ContentBlock =

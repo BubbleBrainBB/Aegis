@@ -4,6 +4,7 @@ import { isMainBotTaskActionToolName } from '../../shared/main-bot';
 import { opensTurn } from '../../shared/turn-boundary';
 import { deriveCompactionEntries, type CompactionEntry, type WorkstreamMessage } from './compaction';
 import { backgroundTaskEndedEntry, isBackgroundTaskEndedMessage, type BackgroundTaskEndedEntry } from './background-task-ended';
+import { mergeApprovalReviews } from '../../shared/tool-execution';
 import type { ToolExecutionMetadata } from '../../shared/types';
 import type {
   AskUserQuestionInput,
@@ -23,6 +24,8 @@ import {
 } from './message-content';
 import {
   classifyToolUse,
+  commandTitle,
+  getShellCommand,
   deriveReadableToolDisplay,
   formatReadableToolSummary,
   getToolSummary,
@@ -125,7 +128,8 @@ export type WorkstreamEntry =
       type: 'approval';
       summary: string;
       detail?: string;
-      state: 'waiting' | 'approved' | 'denied';
+      state: 'waiting' | 'approved' | 'denied' | 'timedOut';
+      reviewId?: string;
     }
   | {
       id: string;
@@ -156,6 +160,7 @@ export interface WorkstreamModel {
 }
 
 type TraceEntry =
+  | Extract<WorkstreamEntry, { type: 'approval' }>
   | CompactionEntry
   | BackgroundTaskEndedEntry
   | { type: 'thinking'; id: string; content: string; streaming?: boolean; interrupted?: boolean }
@@ -489,6 +494,17 @@ export function isSessionEffectivelyBusy(
   return status === 'running' || hasUnresolvedActiveTurnTasks(status, messages);
 }
 
+// Out-of-band reviews do not own the live text/thinking buffers.
+function lastTraceMessageIndex(messages: WorkstreamMessage[]): number {
+  let index = messages.length - 1;
+  while (index >= 0) {
+    const message = messages[index];
+    if (message.type !== 'system' || message.subtype !== 'approval_review') break;
+    index--;
+  }
+  return index;
+}
+
 export function extractTraceEntries(
   messages: WorkstreamMessage[],
   partials?: {
@@ -508,19 +524,31 @@ export function extractTraceEntries(
   const entries: TraceEntry[] = [];
   const trimmedPartialText = partials?.partialText?.trim() || '';
   const trimmedPartialThinking = partials?.partialThinking?.trim() || '';
-  const lastMsgIndex = messages.length - 1;
+  const lastMsgIndex = lastTraceMessageIndex(messages);
   let textPartialUsed = false;
   let thinkingPartialUsed = false;
   // Index, in `entries`, of the first tool entry contributed by the last
   // message — the natural insertion point for an unconsumed preamble partial.
   let lastMsgFirstToolEntryIndex: number | null = null;
 
+  // Reviews can precede their tool, arrive after its result, or be the only
+  // record of an action that never ran. Preserve the latter in timeline order.
+  const reviews = new Map<string, Extract<WorkstreamMessage, { subtype: 'approval_review' }>>();
   const compactions = deriveCompactionEntries(messages);
   for (let msgIdx = 0; msgIdx < messages.length; msgIdx += 1) {
     const msg = messages[msgIdx];
     const isLast = msgIdx === lastMsgIndex;
     const compaction = compactions.get(msgIdx);
     if (compaction) entries.push(compaction);
+    if (msg.type === 'system' && msg.subtype === 'approval_review') {
+      const { review } = msg;
+      if (!reviews.has(review.id)) entries.push({
+        type: 'approval', id: `review:${review.id}`, reviewId: review.id, state: review.status,
+        summary: review.status === 'timedOut' ? 'Approval timed out' : 'Action denied',
+        detail: review.reason,
+      });
+      reviews.set(review.id, msg);
+    }
     if (isBackgroundTaskEndedMessage(msg)) entries.push(backgroundTaskEndedEntry(msg));
     if (msg.type !== 'assistant') continue;
 
@@ -635,7 +663,19 @@ export function extractTraceEntries(
     }
   }
 
-  return entries;
+  if (!reviews.size) return entries;
+  const tools = new Map(entries.filter(entry => entry.type === 'tool').map(entry => [entry.id, entry]));
+  const attached = new Set<string>();
+  for (const { targetItemId, review } of reviews.values()) {
+    const target = targetItemId && tools.get(targetItemId);
+    if (!target) continue;
+    const execution = target.block.execution;
+    target.block = { ...target.block, execution: {
+      ...execution, approvalReviews: mergeApprovalReviews(target.id, execution?.approvalReviews, [review]),
+    } };
+    attached.add(review.id);
+  }
+  return entries.filter(entry => entry.type !== 'approval' || !entry.reviewId || !attached.has(entry.reviewId));
 }
 
 interface SubagentTraceContext {
@@ -722,6 +762,19 @@ function buildSubagentTrace(
   return { agentType, description, entries, toolCount, startedAt, durationMs };
 }
 
+function resolveToolStatus(
+  execution: ToolExecutionMetadata, result: ToolResultBlock | undefined,
+  rawStatus: ToolStatus | undefined, pendingFallbackStatus: ToolStatus
+): ToolStatus {
+  const { status, exitCode } = execution;
+  if (status === 'interrupted' || rawStatus === 'interrupted') return 'interrupted';
+  if (status === 'declined' || status === 'timedOut' || status === 'failed') return 'error';
+  if ((exitCode != null && exitCode !== 0) || result?.is_error || rawStatus === 'error') return 'error';
+  if (result || status === 'completed' || exitCode === 0) return 'success';
+  if (rawStatus === 'pending' || status === 'running') return pendingFallbackStatus;
+  return rawStatus || 'success';
+}
+
 function createEntryFromTrace(
   entry: TraceEntry,
   toolStatusMap: Map<string, ToolStatus>,
@@ -733,7 +786,7 @@ function createEntryFromTrace(
   if (entry.type === 'compaction') {
     return { ...entry, state: entry.state === 'inProgress' && pendingFallbackStatus !== 'pending' ? 'interrupted' : entry.state };
   }
-  if (entry.type === 'backgroundTaskEnded') return entry;
+  if (entry.type === 'backgroundTaskEnded' || entry.type === 'approval') return entry;
   if (entry.type === 'thinking') {
     return {
       id: entry.id,
@@ -757,18 +810,25 @@ function createEntryFromTrace(
   const block = entry.block;
   const result = toolResultsMap.get(block.id);
   const rawStatus = toolStatusMap.get(block.id);
-  const status = result?.execution?.status === 'interrupted' ? 'interrupted' :
-    rawStatus === 'pending' && !result
-      ? pendingFallbackStatus
-      : rawStatus || (result?.is_error ? 'error' : 'success');
-  const display = deriveReadableToolDisplay(block.name, block.input, status);
-  const summary = formatReadableToolSummary(display) || block.name;
-  const kind = classifyToolUse(block.name, block.input);
-  const execution = {
+  const approvalReviews = mergeApprovalReviews(block.id, block.execution?.approvalReviews, result?.execution?.approvalReviews);
+  const execution: ToolExecutionMetadata = {
     ...(entry.startedAt != null ? { startedAt: entry.startedAt } : {}),
     ...block.execution,
     ...result?.execution,
+    ...(approvalReviews.length ? { approvalReviews } : {}),
   };
+  // A rejected request may have no tool_result at all. Don't turn that
+  // historical step into a user stop, or label a review-only error as failed.
+  if (approvalReviews.length && (!execution.status || execution.status === 'running')
+    && execution.exitCode == null && (result?.is_error || (!result && pendingFallbackStatus === 'interrupted'))) {
+    execution.status = approvalReviews.at(-1)?.status === 'timedOut' ? 'timedOut' : 'declined';
+  }
+  const status = resolveToolStatus(execution, result, rawStatus, pendingFallbackStatus);
+  const kind = classifyToolUse(block.name, block.input);
+  const command = getShellCommand(block.input);
+  const summary = command && (kind === 'command_execution' || block.name.toLowerCase() === 'bash')
+    ? commandTitle(command, status, execution, block.input)
+    : formatReadableToolSummary(deriveReadableToolDisplay(block.name, block.input, status)) || block.name;
   const detail = result?.is_error ? getToolResultOutputContent(result) : undefined;
 
   if (block.name === 'AskUserQuestion') {
@@ -777,7 +837,7 @@ function createEntryFromTrace(
       type: 'approval',
       summary: getToolSummary(block.name, block.input) || summary,
       detail,
-      state: status === 'error' ? 'denied' : status === 'success' ? 'approved' : 'waiting',
+      state: execution.status === 'timedOut' ? 'timedOut' : status === 'error' ? 'denied' : status === 'success' ? 'approved' : 'waiting',
     };
   }
 
@@ -850,6 +910,7 @@ function deriveWorkstreamState(
     entries.some(
       (entry) =>
         entry.type === 'error' ||
+        (entry.type === 'approval' && (entry.state === 'denied' || entry.state === 'timedOut')) ||
         ((entry.type === 'tool' || entry.type === 'task' || entry.type === 'memory') &&
           entry.status === 'error')
     )
@@ -1024,7 +1085,7 @@ export function createBatchWorkstreamModel(params: {
   // The live partial belongs to the latest streaming message. If that message
   // already has tool calls but none have resolved yet, the partial is its
   // preamble and must render above those tools (not appended below them).
-  const lastMessage = orderedMessages[orderedMessages.length - 1];
+  const lastMessage = orderedMessages[lastTraceMessageIndex(orderedMessages)];
   const lastMessageToolUseIds = lastMessage
     ? getMessageContentBlocks(lastMessage)
         .map((block) => normalizeToolUseBlock(block)?.id)

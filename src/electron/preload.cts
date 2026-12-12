@@ -520,6 +520,9 @@ contextBridge.exposeInMainWorld('electron', {
     }
   },
 
+  readCommandOutput: (sessionId: string, messageId: string, toolUseId: string) =>
+    ipcRenderer.invoke('read-command-output', sessionId, messageId, toolUseId),
+
   loadOlderSessionHistory: (sessionId: string, cursor: string, limit?: number) => {
     return ipcRenderer.invoke('load-older-session-history', sessionId, cursor, limit);
   },

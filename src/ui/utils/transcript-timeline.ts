@@ -167,7 +167,8 @@ function getWorkGroupRunBoundaryKey(group: TimelineWorkGroup): string | null {
 
 function getTimelineItemRunBoundaryKey(item: TranscriptTimelineItem): string | undefined {
   if (item.type === 'work') {
-    if (item.group.messages.every(message => isCompactionMessage(message) && !message.agentId && !message.agentRunId)) return undefined;
+    if (item.group.messages.every(message => message.type === 'system' &&
+      (isCompactionMessage(message) || message.subtype === 'approval_review') && !message.agentId && !message.agentRunId)) return undefined;
     return getWorkGroupRunBoundaryKey(item.group) || 'assistant:mixed';
   }
 
@@ -917,7 +918,7 @@ export function deriveTranscriptTimelineItems(
       continue;
     }
 
-    if (isCompactionMessage(message)) {
+    if (isCompactionMessage(message) || (message.type === 'system' && message.subtype === 'approval_review')) {
       pendingWorkMessages.push(message);
       pendingWorkOriginalIndices.push(originalIndex);
       continue;

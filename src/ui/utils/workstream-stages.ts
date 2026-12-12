@@ -1,3 +1,4 @@
+import { commandTitle, getShellCommand } from './tool-summary';
 import type { ToolExecutionMetadata } from '../../shared/types';
 import { extractComputerUseAppName, parseMcpToolName } from '../../shared/computer-use';
 import type { ChangeOperation, ChangeRecord, ChangeRecordState } from './change-records';
@@ -104,15 +105,6 @@ function getToolPath(input: Record<string, unknown>): string | null {
   );
 }
 
-function getCommand(input: Record<string, unknown>): string | null {
-  return (
-    getString(input.command) ||
-    getString(input.cmd) ||
-    getString(input.shellCommand) ||
-    getString(input.shell_command)
-  );
-}
-
 function getPattern(input: Record<string, unknown>): string | null {
   return getString(input.pattern) || getString(input.query) || getString(input.glob);
 }
@@ -120,7 +112,7 @@ function getPattern(input: Record<string, unknown>): string | null {
 function classifyStageKind(entry: WorkstreamEntry, ignoreToolError = false): WorkstreamStageKind | null {
   if (entry.type === 'error') return 'error';
   if (entry.type === 'approval') {
-    return entry.state === 'denied' && !ignoreToolError ? 'error' : 'approval';
+    return (entry.state === 'denied' || entry.state === 'timedOut') && !ignoreToolError ? 'error' : 'approval';
   }
   if (entry.type === 'thinking' || entry.type === 'note' || entry.type === 'compaction' || entry.type === 'backgroundTaskEnded') return null;
 
@@ -130,14 +122,13 @@ function classifyStageKind(entry: WorkstreamEntry, ignoreToolError = false): Wor
   if (!ignoreToolError && entry.status === 'error') return 'error';
   if (entry.type === 'memory' || entry.kind === 'memory') return 'memory';
 
+  if (isShellExecution(entry)) return 'command';
   switch (entry.kind) {
     case 'file_read':
     case 'pattern_search':
       return 'explore';
     case 'file_change':
       return 'edit';
-    case 'command_execution':
-      return 'command';
     case 'web_search':
       return 'web';
     case 'approval':
@@ -155,7 +146,7 @@ function entryStatus(entry: WorkstreamEntry): WorkstreamStageStatus {
   if (entry.type === 'error') return 'error';
   if (entry.type === 'approval') {
     if (entry.state === 'waiting') return 'waiting';
-    if (entry.state === 'denied') return 'error';
+    if (entry.state === 'denied' || entry.state === 'timedOut') return 'error';
     return 'success';
   }
   if (entry.type === 'compaction') return entry.state === 'inProgress' ? 'pending' : entry.state === 'interrupted' ? 'interrupted' : 'success';
@@ -316,6 +307,8 @@ function getStageCommandOutput(entry: WorkstreamEntry): string {
   if (!('result' in entry)) return '';
   const rawContent = entry.result?.content;
   if (typeof rawContent === 'string') {
+    // Native stdout can itself be JSON with an "output" property.
+    if (entry.result?.execution?.commandOutput) return rawContent;
     try {
       const parsed = JSON.parse(rawContent) as unknown;
       if (isRecord(parsed) && typeof parsed.output === 'string') {
@@ -328,13 +321,19 @@ function getStageCommandOutput(entry: WorkstreamEntry): string {
   return getToolResultOutputContent(entry.result);
 }
 
+// A shell read/search is still a single executable command with its own
+// output, even when its semantic kind matches a native Read or Grep.
+export function isShellExecution(entry: WorkstreamEntry): boolean {
+  return 'kind' in entry && (entry.kind === 'command_execution' || entry.toolName.toLowerCase() === 'bash');
+}
+
 function buildStageCommands(entries: WorkstreamEntry[]): WorkstreamStageCommand[] {
   const commands: WorkstreamStageCommand[] = [];
   for (const entry of entries) {
     if (!('block' in entry)) continue;
-    if (entry.kind !== 'command_execution') continue;
+    if (!isShellExecution(entry)) continue;
     const input = getToolInputRecord(entry);
-    const command = getCommand(input) || entry.summary;
+    const command = getShellCommand(input) || entry.summary;
     const output = getStageCommandOutput(entry);
     commands.push({
       id: entry.block.id,
@@ -379,20 +378,9 @@ function buildEditTitle(files: WorkstreamStageFile[], entries: WorkstreamEntry[]
 function buildCommandTitle(commands: WorkstreamStageCommand[], entries: WorkstreamEntry[]): string {
   const command = commands.find(command => command.status === 'pending') ?? commands[0];
   if (!command) return `${aggregateStatus(entries) === 'pending' ? 'Running' : 'Ran'} ${plural(entries.length, 'command')}`;
-  const execution = command.execution;
-  // The agent's description reads better than a long command line; the line itself stays in the details.
-  const entry = entries.find(candidate => 'block' in candidate && candidate.block.id === command.id);
-  const description = entry ? getString(getToolInputRecord(entry).description)?.trim() : null;
-  if (description) {
-    if (execution?.status === 'declined') return `Denied: ${description}`;
-    return command.status === 'pending' && execution?.background ? `${description} (background)` : description;
-  }
-  const verb = command.status === 'pending' ? execution?.background ? 'Running in background' : 'Running'
-    : command.status === 'interrupted' ? 'Stopped'
-    : execution?.status === 'declined' ? 'Denied'
-    : command.status === 'error' ? 'Failed'
-    : execution?.background ? 'Finished background command' : 'Ran';
-  return `${verb} ${command.command}`;
+  const entry = entries.find(candidate => candidate.id === command.id);
+  if (!entry || !('status' in entry)) return command.summary;
+  return commandTitle(command.command, entry.status, command.execution, getToolInputRecord(entry));
 }
 
 /** Use supplied source identity; never infer an integration from output text. */
@@ -504,6 +492,7 @@ function shouldMergeStageEntries(
 ): boolean {
   if (!currentKind || currentKind !== nextKind) return false;
   if (nextKind === 'approval' || nextKind === 'error' || nextKind === 'command') return false;
+  if (nextKind !== 'task' && [lastEntry, nextEntry].some(entry => entry && 'execution' in entry && entry.execution?.approvalReviews?.length)) return false;
   if (nextKind === 'other') return Boolean(lastEntry && 'toolName' in lastEntry && 'toolName' in nextEntry
     && getWorkstreamToolSource(lastEntry) && lastEntry.toolName === nextEntry.toolName
     && JSON.stringify(lastEntry.block.input) === JSON.stringify(nextEntry.block.input));
@@ -554,12 +543,12 @@ export function summarizeWorkstreamEntries(
 /** What a step is doing, in the agent's own words (Bash `description`) when it gave them. */
 export function getWorkstreamStepLabel(entry: WorkstreamEntry): string {
   const description = getString(getToolInputRecord(entry).description);
-  if (description) return description.trim();
+  if (description && !isShellExecution(entry)) return description.trim();
   return summarizeWorkstreamEntries([entry])[0]?.title ?? entry.summary;
 }
 
 export function getWorkstreamStepCommand(entry: WorkstreamEntry): string | null {
-  return getCommand(getToolInputRecord(entry));
+  return getShellCommand(getToolInputRecord(entry));
 }
 
 export function getStageChangeRecords(stage: WorkstreamStage): ChangeRecord[] {
@@ -567,7 +556,7 @@ export function getStageChangeRecords(stage: WorkstreamStage): ChangeRecord[] {
 }
 
 export function getWorkstreamFailureCount(entries: WorkstreamEntry[]): number {
-  return entries.filter(entry => entryStatus(entry) === 'error' && getWorkstreamDeniedActionIds(entry).length === 0).length;
+  return getWorkstreamIssues(entries).filter(issue => issue.kind === 'failed').length;
 }
 
 export function getWorkstreamStageActivityKind(stage: WorkstreamStage): WorkstreamStageKind {
@@ -596,8 +585,7 @@ export function formatWorkstreamStageSummary(stages: WorkstreamStage[]): string 
     else if (kind === 'web') parts.push('searched the web');
     else if (kind === 'computer_use') parts.push('used the computer');
     else if (kind === 'approval') {
-      const count = new Set(matching.flatMap(stage => stage.entries.flatMap(getWorkstreamDeniedActionIds))).size;
-      if (count) parts.push(`had ${plural(count, 'denied action')}`);
+      parts.push(`reviewed ${plural(matching.length, 'action')}`);
     }
     else if (kind === 'memory') parts.push('used memory');
     else if (kind === 'task') parts.push('worked with agents');
@@ -613,10 +601,45 @@ export function formatWorkstreamStageSummary(stages: WorkstreamStage[]): string 
   return summary ? summary[0].toUpperCase() + summary.slice(1) : 'Completed work';
 }
 
-/** Failed executions and denied approvals are different events. Keep historical denials after retry. */
+export type WorkstreamIssueKind = 'failed' | 'denied' | 'timedOut';
+
+export interface WorkstreamIssue {
+  kind: WorkstreamIssueKind;
+  entryId: string;
+  id: string;
+}
+
+/** An approval may survive a successful retry. Count each review once, and
+ * only count a separate execution failure when there is evidence for it. */
+export function getWorkstreamIssues(entries: WorkstreamEntry[]): WorkstreamIssue[] {
+  const issues: WorkstreamIssue[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const add = (kind: WorkstreamIssueKind, id = entry.id) => {
+      const key = `${kind}:${id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      issues.push({ kind, id, entryId: entry.id });
+    };
+    if (entry.type === 'approval') {
+      if (entry.state === 'denied' || entry.state === 'timedOut') add(entry.state, entry.reviewId);
+      continue;
+    }
+    const execution = 'execution' in entry ? entry.execution : undefined;
+    const reviews = execution?.approvalReviews ?? [];
+    for (const review of reviews) add(review.status, review.id);
+    if (execution?.status === 'declined') {
+      if (!reviews.length) add('denied');
+    } else if (execution?.status === 'timedOut') {
+      if (!reviews.some(review => review.status === 'timedOut')) add('timedOut');
+    } else if (execution?.status !== 'interrupted' && entryStatus(entry) !== 'interrupted') {
+      if (execution?.status === 'failed' || (execution?.exitCode != null && execution.exitCode !== 0)
+        || (!reviews.length && entryStatus(entry) === 'error')) add('failed');
+    }
+  }
+  return issues;
+}
+
 export function getWorkstreamDeniedActionIds(entry: WorkstreamEntry): string[] {
-  if (entry.type === 'approval') return entry.state === 'denied' ? [entry.id] : [];
-  if (!('execution' in entry)) return [];
-  const reviews = entry.execution?.approvalReviews?.map(review => review.id) ?? [];
-  return reviews.length ? reviews : entry.execution?.status === 'declined' ? [entry.id] : [];
+  return getWorkstreamIssues([entry]).filter(issue => issue.kind === 'denied').map(issue => issue.id);
 }

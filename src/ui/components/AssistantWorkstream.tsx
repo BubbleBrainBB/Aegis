@@ -1,10 +1,11 @@
 import { CompactionActivity } from './CompactionActivity';
 import { BackgroundTaskEndedRow } from './BackgroundTaskEndedRow';
 import { useWorkstreamDisclosure } from './WorkstreamDisclosureState';
-import { ToolResultContent, ToolOutputPanel } from './ToolResultContent';
+import { CommandOutputPanel, ToolResultContent } from './ToolResultContent';
 import { WorkstreamActivityLabel, WorkstreamCollapse, WorkstreamScrollArea, WorkstreamElapsed } from './WorkstreamPrimitives';
 import { AttachmentPreviewGrid } from './AttachmentPreviewGrid';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { LiveTraceFold } from '../utils/live-trace';
 import { TraceChevron, TraceLine, TraceNest, TraceSpinner, type TraceTone } from './TraceLine';
 import {
   ArrowUpRight,
@@ -57,7 +58,8 @@ import { StructuredResponse } from './StructuredResponse';
 import type { ChangeRecord } from '../utils/change-records';
 import {
   getStageChangeRecords,
-  getWorkstreamDeniedActionIds,
+  getWorkstreamIssues,
+  isShellExecution,
   getWorkstreamFailureCount,
   getWorkstreamStageActivityKind,
   formatWorkstreamStageSummary,
@@ -66,6 +68,7 @@ import {
   type WorkstreamStageCommand,
   type WorkstreamStageFile,
 } from '../utils/workstream-stages';
+import { commandActionLabels } from '../utils/tool-summary';
 import { FileTypeIcon } from './FileTypeIcon';
 import { SubagentAvatar } from './SubagentAvatar';
 import { getSubagentPersona } from '../utils/subagent-persona';
@@ -88,6 +91,8 @@ import { isMediaGenerationTool, type GeneratedMediaItem } from '../utils/generat
 
 interface AssistantWorkstreamProps {
   model: WorkstreamModel;
+  foldedRows?: Array<WorkstreamEntry | LiveTraceFold>;
+  renderFold?: (fold: LiveTraceFold) => ReactNode;
   className?: string;
   generatedMedia?: GeneratedMediaItem[];
   mediaCwd?: string | null;
@@ -104,6 +109,8 @@ const MAX_DIFF_PREVIEW_LINES = 2_000;
 
 export function AssistantWorkstream({
   model,
+  foldedRows,
+  renderFold,
   className = '',
   generatedMedia,
   mediaCwd,
@@ -113,7 +120,8 @@ export function AssistantWorkstream({
   // Hooks must run in the same order every render — keep useMemo above any
   // conditional early return.
   const drafts = useLiveWidgetDrafts(live, model.entries);
-  const entryGroups = useMemo(() => groupEntries(model.entries), [model.entries]);
+  const rows = foldedRows ?? model.entries;
+  const entryGroups = useMemo(() => groupEntries(rows), [rows]);
   // A draft sits where its call will land (the end of the trace), under the
   // same key, so the call takes over its frame instead of drawing a new one.
   const groups = useMemo<EntryGroup[]>(
@@ -128,9 +136,10 @@ export function AssistantWorkstream({
     let lastCompact = -1;
     let lastMedia = -1;
     groups.forEach((group, index) => {
-      if (group.kind !== 'compact') return;
+      if (group.kind !== 'compact' && group.kind !== 'liveFold') return;
       lastCompact = index;
-      const hasReadyMediaTool = group.entries.some(
+      const entries = group.kind === 'compact' ? group.entries : group.entry.entries;
+      const hasReadyMediaTool = entries.some(
         (entry) =>
           entry.type === 'tool' &&
           entry.status !== 'pending' &&
@@ -157,7 +166,9 @@ export function AssistantWorkstream({
           : group.kind === 'draft' ? `widget:${group.draft.toolUseId}`
           : group.kind === 'widget' ? `widget:${group.entry.block.id}`
           : group.entry.id;
-        const body = group.kind === 'text' ? (
+        const body = group.kind === 'liveFold' ? (
+          <div key={groupKey}>{renderFold?.(group.entry)}</div>
+        ) : group.kind === 'text' ? (
           <TextSegment key={groupKey} entry={group.entry} />
         ) : group.kind === 'widget' ? (
           <TraceWidget key={groupKey} entry={group.entry} />
@@ -206,6 +217,7 @@ export function AssistantWorkstream({
 // ── Grouping ────────────────────────────────────────────────────────────────
 
 type EntryGroup =
+  | { kind: 'liveFold'; entry: LiveTraceFold }
   | { kind: 'compaction'; entry: Extract<WorkstreamEntry, { type: 'compaction' }> }
   | { kind: 'backgroundTaskEnded'; entry: Extract<WorkstreamEntry, { type: 'backgroundTaskEnded' }> }
   | { kind: 'text'; entry: Extract<WorkstreamEntry, { type: 'note' }> }
@@ -250,7 +262,7 @@ export function compactGroupKeyFor(entries: WorkstreamEntry[], entryId: string):
   return null;
 }
 
-function groupEntries(entries: WorkstreamEntry[]): EntryGroup[] {
+function groupEntries(entries: Array<WorkstreamEntry | LiveTraceFold>): EntryGroup[] {
   const groups: EntryGroup[] = [];
   let buffer: WorkstreamEntry[] = [];
 
@@ -262,7 +274,10 @@ function groupEntries(entries: WorkstreamEntry[]): EntryGroup[] {
   };
 
   for (const entry of entries) {
-    if (entry.type === 'compaction') {
+    if (entry.type === 'liveFold') {
+      flush();
+      groups.push({ kind: 'liveFold', entry });
+    } else if (entry.type === 'compaction') {
       flush();
       groups.push({ kind: 'compaction', entry });
     } else if (entry.type === 'backgroundTaskEnded') {
@@ -380,7 +395,7 @@ function FailureCount({ entries }: { entries: WorkstreamEntry[] }) {
 /** A lone command's non-zero exit code, shown in the line's meta instead of under the output. */
 function getStageMetaExitCode(stage: WorkstreamStage): number | null {
   const exitCode = stage.commands.length === 1 ? stage.commands[0].execution?.exitCode : null;
-  return exitCode != null && exitCode !== 0 ? exitCode : null;
+  return exitCode != null && exitCode !== 0 && getWorkstreamFailureCount(stage.entries) > 0 ? exitCode : null;
 }
 
 function StageRow({
@@ -398,7 +413,9 @@ function StageRow({
     stage.defaultExpanded
   );
 
-  const hasDetails = stage.entries.some(hasRawEntryDetail);
+  const issues = getWorkstreamIssues(stage.entries);
+  const hasDetails = stage.entries.some(entry => hasRawEntryDetail(entry) ||
+    ('execution' in entry && entry.execution?.approvalReviews?.length));
   const canExpand =
     stage.files.length > 0 ||
     stage.commands.length > 0 ||
@@ -406,9 +423,10 @@ function StageRow({
     (stage.kind === 'computer_use' && stage.entries.some(hasComputerUseStageDetail));
   const isPending = stage.status === 'pending';
   const execution = stage.commands[0]?.execution;
-  const denied = stage.entries.some(entry => getWorkstreamDeniedActionIds(entry).length > 0);
+  const denied = issues.some(issue => issue.kind === 'denied');
+  const timedOut = issues.some(issue => issue.kind === 'timedOut');
   const exitCode = getStageMetaExitCode(stage);
-  const failed = exitCode != null || getWorkstreamFailureCount(stage.entries) > 0;
+  const failed = issues.length > 0;
   const tone: TraceTone = stage.status === 'waiting' ? 'waiting' : isPending ? 'active' : failed ? 'error' : 'default';
 
   return (
@@ -417,6 +435,7 @@ function StageRow({
       data-computer-use-action={stage.kind === 'computer_use' || undefined}
       data-workstream-tool-ids={stage.entries.map((entry) => entry.id).join(' ')}
       data-denied-action={denied || undefined}
+      data-timed-out-action={timedOut || undefined}
       data-workstream-stage-open={(expanded && canExpand) || undefined}
       tabIndex={-1}
     >
@@ -433,6 +452,8 @@ function StageRow({
           {stage.kind === 'edit' ? (
             <DiffStatLabel additions={stage.addedLines} deletions={stage.removedLines} muted />
           ) : null}
+          {denied && <span className="trace-meta-error">Denied</span>}
+          {timedOut && <span className="trace-meta-error">Timed out</span>}
           {exitCode != null ? <span className="trace-meta-error">exit {exitCode}</span> : <FailureCount entries={stage.entries} />}
           {stage.status === 'interrupted' ? <span>Interrupted</span> : null}
         </>}
@@ -599,9 +620,9 @@ function StageFailureNotes({ entries }: { entries: WorkstreamEntry[] }) {
 }
 
 function isFailedNonCommandEntry(entry: WorkstreamEntry): boolean {
-  if ('kind' in entry && entry.kind === 'command_execution') return false;
+  if (isShellExecution(entry)) return false;
   if (entry.type === 'error') return true;
-  if (entry.type === 'approval') return entry.state === 'denied';
+  if (entry.type === 'approval') return entry.state === 'denied' || entry.state === 'timedOut';
   if (entry.type === 'tool' || entry.type === 'task' || entry.type === 'memory') {
     return entry.status === 'error';
   }
@@ -735,12 +756,18 @@ function StageFileRow({
 }
 
 function StageCommandsDetail({ commands, exitInMeta }: { commands: WorkstreamStageCommand[]; exitInMeta: boolean }) {
+  const sessionId = useContext(ImageStudioSessionContext);
   return (
     <div className="space-y-1">
       {commands.map((command) => (
         <div key={command.id}>
-          <ToolOutputPanel follow language="shell" isError={command.status === 'error'}
-            text={`$ ${command.command}${command.output ? `\n${command.output}` : ''}`} />
+          {(command.execution?.commandActions?.length ?? 0) > 1 && (
+            <div className="workstream-text mb-1 break-words text-[var(--text-secondary)]">
+              {commandActionLabels(command.command, command.status === 'pending' ? 'pending' : 'success', command.execution).join(' · ')}
+            </div>
+          )}
+          <CommandOutputPanel key={`${sessionId}:${command.execution?.outputMessageId ?? ''}`}
+            sessionId={sessionId} command={command} />
           {command.execution?.exitCode != null && !exitInMeta && <div className="workstream-text mt-1 text-[var(--text-muted)]">Exit code {command.execution.exitCode}</div>}
         </div>
       ))}
@@ -1024,6 +1051,7 @@ function SubagentLane({
   // the subagent's working trace lives there, not inline in the main trace.
   return (
     <TraceLine
+      data-workstream-tool-ids={entry.id}
       onClick={() => useAppStore.getState().openSubagentPanel(entry.block.id)}
       hint={safeTitle(stats.length > 0 ? `${description}\n${stats.join(' · ')}` : description)}
       className={standalone ? '' : 'px-2.5 py-1'}
@@ -1172,6 +1200,7 @@ function ApprovalRow({
       // The detail truncates with the summary; the meta keeps only the state word.
       title={<>{entry.summary}{entry.detail ? <span className="text-[var(--text-muted)]"> · {entry.detail}</span> : null}</>}
       meta={entry.state === 'denied' ? <span className="trace-meta-error">Denied</span>
+        : entry.state === 'timedOut' ? <span className="trace-meta-error">Timed out</span>
         : <span>{entry.state === 'approved' ? 'Approved' : 'Waiting'}</span>}
     />
   );
@@ -1492,5 +1521,7 @@ export type { ToolResultBlock, ToolUseBlock };
 /** A background task that ended mid-turn, at its place in the trace. */
 function BackgroundTaskEndedEntryRow({ entry }: { entry: Extract<WorkstreamEntry, { type: 'backgroundTaskEnded' }> }) {
   const sessionId = useContext(ImageStudioSessionContext);
-  return <BackgroundTaskEndedRow sessionId={sessionId} outcome={entry.outcome} />;
+  return <div data-workstream-tool-ids={entry.id} tabIndex={-1}>
+    <BackgroundTaskEndedRow sessionId={sessionId} outcome={entry.outcome} />
+  </div>;
 }

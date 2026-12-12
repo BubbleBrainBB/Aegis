@@ -295,6 +295,7 @@ declare global {
     writeProjectTextFileSync: (
       draft: { cwd: string; filePath: string; content: string }
     ) => void;
+    readCommandOutput: (sessionId: string, messageId: string, toolUseId: string) => Promise<string | null>;
     loadOlderSessionHistory: (sessionId: string, cursor: string, limit?: number) => Promise<import('./shared/types').SessionHistoryPayload>;
     loadSessionHistoryAround: (
       sessionId: string,

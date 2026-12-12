@@ -48,6 +48,7 @@ const followUpTitle = (input: unknown) => {
 };
 import { designToolDisplay } from './design-tool-display';
 import { pageToolDisplay } from './page-tool-display';
+import type { ToolExecutionMetadata } from '../../shared/types';
 import type { CanonicalToolKind, ToolStatus } from '../types';
 import {
   classifyComputerUseAction,
@@ -128,7 +129,7 @@ export function getToolSummary(name: string, input: unknown): string {
   switch (name.trim().toLowerCase()) {
     case 'Bash':
     case 'bash':
-      return getStringField(input, 'command') || '';
+      return getShellCommand(input) || '';
     case 'read':
     case 'read_image':
     case 'write':
@@ -281,7 +282,7 @@ function lastPathSegment(path: string): string {
   return parts[parts.length - 1] || cleaned;
 }
 
-const SHELL_WRAPPER_RE = /^(?:(?:[\w.-]+\/)+)?(?:bash|sh|zsh|fish|dash)\s+(?:-l\s+)?-l?c\s+(['"])([\s\S]*)\1\s*$/;
+const SHELL_WRAPPER_RE = /^\/?(?:[\w.-]+\/)*(?:bash|sh|zsh|fish|dash)\s+(?:-l\s+)?-l?c\s+(['"])([\s\S]*)\1\s*$/;
 
 function unwrapShellCommand(command: string): string {
   const trimmed = command.trim();
@@ -408,6 +409,43 @@ function describeBashCommand(command: string, status: ToolStatus): ReadableToolD
   };
 }
 
+export function getShellCommand(input: unknown): string | null {
+  return getStringField(input, 'command') || getStringField(input, 'cmd')
+    || getStringField(input, 'shellCommand') || getStringField(input, 'shell_command');
+}
+
+export function commandActionLabels(command: string, status: ToolStatus, execution?: ToolExecutionMetadata): string[] {
+  return execution?.commandActions?.map(action => {
+    if (action.type === 'read') return `${pickVerb(['Reading', 'Read'], status)} ${lastPathSegment(action.name || action.path || 'file')}`;
+    if (action.type === 'search' && (action.query || action.path)) {
+      const target = action.query ? `for ${truncate(action.query, 40)}` : `in ${action.path}`;
+      return `${pickVerb(['Searching', 'Searched'], status)} ${target}`;
+    }
+    if (action.type === 'listFiles') return `${pickVerb(['Listing', 'Listed'], status)} ${action.path || 'directory'}`;
+    return formatReadableToolSummary(describeBashCommand(action.command || command, status));
+  }) ?? [];
+}
+
+// Native actions describe parts of one shell call, not independent executions.
+export function commandTitle(
+  command: string, status: ToolStatus, execution: ToolExecutionMetadata | undefined, input: unknown
+): string {
+  const labels = commandActionLabels(command, status, execution);
+  const description = getStringField(input, 'description')?.trim() || getProviderDisplayTitle(input);
+  const display = describeBashCommand(command, status);
+  const label = labels.length ? truncate(labels.join(' · '), 120) : description || formatReadableToolSummary(display);
+  const timeout = execution?.status === 'timedOut' ||
+    (execution?.status === 'declined' && execution.approvalReviews?.some(review => review.status === 'timedOut'));
+  const prefix = status === 'interrupted' ? 'Stopped' : timeout ? 'Timed out'
+    : execution?.status === 'declined' ? 'Denied' : status === 'error' ? 'Failed' : '';
+  const plainCommand = !labels.length && !description && display.verb === pickVerb(DEFAULT_VERB, status);
+  if (prefix) return plainCommand ? `${prefix} ${display.target}` : `${prefix}: ${label}`;
+  if (!execution?.background) return label;
+  if (description && !labels.length) return status === 'pending' ? `${label} (background)` : label;
+  const background = status === 'pending' ? 'Running in background' : 'Finished background command';
+  return plainCommand ? `${background} ${display.target}` : `${background}: ${label}`;
+}
+
 // DeepSeek job ids are `<kind>-<hex>`; only shell jobs are commands, the rest
 // (workflows, terminal input) stay generic.
 function backgroundJobTarget(input: unknown): string {
@@ -474,7 +512,7 @@ export function deriveReadableToolDisplay(
   if (page) return page;
 
   if (name === 'Bash' || name === 'bash') {
-    const command = getStringField(input, 'command');
+    const command = getShellCommand(input);
     if (command) {
       return describeBashCommand(command, status);
     }
@@ -630,7 +668,7 @@ export function classifyToolUse(toolName: string, input: unknown): CanonicalTool
     return 'file_change';
   }
   if (normalized === 'bash') {
-    return detectBashKind(getStringField(input, 'command'));
+    return detectBashKind(getShellCommand(input));
   }
   if (normalized === 'grep' || normalized === 'glob') return 'pattern_search';
   if (normalized === 'websearch' || normalized === 'webfetch' || normalized === 'web_search' || normalized === 'web_fetch') return 'web_search';

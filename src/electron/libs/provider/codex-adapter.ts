@@ -1,5 +1,7 @@
 import { goalCanResume, type GoalAction, type GoalSettings, type ThreadGoal } from '../../../shared/session-goal';
 import { EventEmitter } from 'events';
+import { CommandOutputBuffer } from './command-output-buffer';
+import { mergeApprovalReviews, normalizeCommandActions } from '../../../shared/tool-execution';
 import { normalizeCodexFileChanges } from '../../../shared/codex-file-changes';
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
@@ -191,20 +193,27 @@ const GENERIC_CODEX_TOOL_NAMES = new Set([
 
 function codexExecutionMetadata(item: Record<string, unknown>, completed: boolean): import('../../../shared/types.js').ToolExecutionMetadata | undefined {
   const type = String(item.type || '').replaceAll('_', '').toLowerCase();
-  const approvalReviews: NonNullable<import('../../../shared/types.js').ToolExecutionMetadata['approvalReviews']> = [];
-  for (const review of Array.isArray(item.automaticApprovalReviews) ? item.automaticApprovalReviews : []) {
-    if (!isObject(review) || (review.status !== 'denied' && review.status !== 'timedOut')) continue;
-    approvalReviews.push({ id: String(review.id ?? `${item.id}:${approvalReviews.length}`), status: review.status,
-      ...(typeof review.reason === 'string' ? { reason: review.reason } : {}) });
+  const approvalReviews = mergeApprovalReviews(String(item.id), item.automaticApprovalReviews);
+  const timedOut = item.status === 'timedOut' || item.status === 'timed_out';
+  if (type !== 'commandexecution') {
+    if (!approvalReviews.length && !timedOut && item.status !== 'declined') return undefined;
+    return {
+      ...(approvalReviews.length ? { approvalReviews } : {}),
+      status: timedOut ? 'timedOut' : item.status === 'declined' ? 'declined' : undefined,
+    };
   }
-  if (type !== 'commandexecution') return approvalReviews.length ? { approvalReviews } : undefined;
+  const commandActions = normalizeCommandActions(item.commandActions ?? (isObject(item.input) ? item.input.commandActions : undefined));
   const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
   const status = String(item.status ?? '');
   return {
     ...(completed ? { completedAt: number(item.completedAtMs) ?? Date.now() } : { startedAt: number(item.startedAtMs) ?? Date.now() }),
     ...(number(item.durationMs) != null ? { durationMs: Math.max(0, number(item.durationMs)!) } : {}),
     ...(number(item.exitCode) != null ? { exitCode: number(item.exitCode) } : {}),
-    status: status === 'interrupted' ? 'interrupted' : status === 'declined' ? 'declined' : status === 'failed' || (typeof item.exitCode === 'number' && item.exitCode !== 0) ? 'failed' : completed ? 'completed' : 'running',
+    ...(commandActions.length ? { commandActions } : {}),
+    status: status === 'interrupted' ? 'interrupted'
+      : timedOut ? 'timedOut' : status === 'declined' ? 'declined'
+      : status === 'failed' || (typeof item.exitCode === 'number' && item.exitCode !== 0) ? 'failed'
+      : completed ? 'completed' : 'running',
     ...(typeof item.background === 'boolean' ? { background: item.background } : {}),
     ...(approvalReviews.length ? { approvalReviews } : {}),
   };
@@ -405,6 +414,9 @@ export class CodexAdapter implements ProviderAdapter {
   // Live tool output buffered per thread → tool id, flushed on a shared
   // 100ms cadence so high-frequency command output can't flood IPC.
   private toolOutputBuffers = new Map<string, Map<string, string>>();
+  // Separate from the small, regularly flushed UI buffer. Some completions
+  // omit aggregatedOutput altogether. Keep a bounded fallback until then.
+  private commandStreams = new Map<string, Map<string, CommandOutputBuffer>>();
   private toolOutputFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingComputerUseApprovals = new Map<string, McpToolApprovalElicitation>();
   private grantListener = (payload: {
@@ -485,7 +497,25 @@ export class CodexAdapter implements ProviderAdapter {
       this.enqueueStreamingTextDelta(threadId, text);
     });
 
+    on('approval_review', ({ threadId, params }) => {
+      if (!isObject(params.review) || !getString(params.reviewId)) return;
+      const [review] = mergeApprovalReviews(params.reviewId, [{ ...params.review, id: params.reviewId }]);
+      if (!review) return;
+      this.emit({ type: 'message', threadId, message: {
+        type: 'system', subtype: 'approval_review', uuid: uuidv4(), session_id: threadId,
+        targetItemId: getString(params.targetItemId) || undefined, review,
+      } });
+    });
+
     on('tool_output_delta', ({ threadId, itemId, delta }) => {
+      let streams = this.commandStreams.get(threadId);
+      if (!streams) {
+        streams = new Map();
+        this.commandStreams.set(threadId, streams);
+      }
+      const stream = streams.get(itemId) ?? new CommandOutputBuffer();
+      stream.append(delta);
+      streams.set(itemId, stream);
       this.enqueueToolOutputDelta(threadId, itemId, delta);
     });
 
@@ -613,8 +643,25 @@ export class CodexAdapter implements ProviderAdapter {
 
     on('tool_result', ({ threadId, params }) => {
       const p = params as Record<string, unknown>;
-      const { item, toolUseId, rawContent } = this.extractToolResultInfo(threadId, p);
-      const isError = Boolean(item.isError ?? item.error ?? p.isError) || item.status === 'failed' || item.status === 'declined' || (typeof item.exitCode === 'number' && item.exitCode !== 0);
+      const { item, toolUseId, rawContent: result } = this.extractToolResultInfo(threadId, p);
+      const stream = this.commandStreams.get(threadId)?.get(toolUseId);
+      this.commandStreams.get(threadId)?.delete(toolUseId);
+      const fallback = !result ? stream?.read() : undefined;
+      stream?.close();
+      const execution = codexExecutionMetadata(item, true);
+      let rawContent = result ?? 'Done';
+      if (execution && String(item.type).replaceAll('_', '').toLowerCase() === 'commandexecution'
+        && (result == null || typeof result === 'string')) {
+        rawContent = fallback?.text ?? result ?? '';
+        if (item.outputTruncated === true || fallback?.partial) {
+          execution.commandOutput = rawContent ? 'partial' : 'unavailable';
+        } else if (!rawContent && (item.outputDeferred === true || p.outputDeferred === true)) {
+          execution.commandOutput = 'unavailable';
+        } else {
+          execution.commandOutput = 'text';
+        }
+      }
+      const isError = Boolean(item.isError ?? item.error ?? p.isError) || item.status === 'failed' || item.status === 'declined' || item.status === 'timedOut' || item.status === 'timed_out' || (typeof item.exitCode === 'number' && item.exitCode !== 0);
 
       if (toolUseId && !this.markEmitted(this.emittedToolResults, threadId, toolUseId)) {
         return;
@@ -670,7 +717,7 @@ export class CodexAdapter implements ProviderAdapter {
               content,
               ...(displayContent ? { displayContent } : {}),
               is_error: isError,
-              execution: codexExecutionMetadata(item, true),
+              execution,
               ...(persisted.mediaRefs.length > 0 ? { mediaRefs: persisted.mediaRefs } : {}),
             },
           ],
@@ -1308,6 +1355,8 @@ export class CodexAdapter implements ProviderAdapter {
     this.emittedToolCalls.delete(threadId);
     this.emittedToolResults.delete(threadId);
     this.pendingToolCallIds.delete(threadId);
+    this.commandStreams.get(threadId)?.forEach(stream => stream.close());
+    this.commandStreams.delete(threadId);
   }
 
   private handleImageGeneration(
@@ -2199,7 +2248,7 @@ export class CodexAdapter implements ProviderAdapter {
       // Codex's own grants; the gateway's belong to sessions this adapter does not run.
       computerUseGrants.revokeOwner('codex', 'stop-all');
       await this.stopRuntimeProcesses();
-      for (const threadId of this.streamingText.keys()) {
+      for (const threadId of new Set([...this.streamingText.keys(), ...this.commandStreams.keys()])) {
         this.clearStreamingState(threadId);
       }
       this.sessions.clear();
@@ -2528,7 +2577,7 @@ export class CodexAdapter implements ProviderAdapter {
     await this.enqueueExclusiveShutdown(async () => {
       computerUseGrants.revokeOwner('codex', 'auth-recovery');
       await this.stopRuntimeProcesses();
-      for (const threadId of this.streamingText.keys()) {
+      for (const threadId of new Set([...this.streamingText.keys(), ...this.commandStreams.keys()])) {
         this.clearStreamingState(threadId);
       }
       this.sessions.clear();
@@ -2835,8 +2884,7 @@ export class CodexAdapter implements ProviderAdapter {
       nested?.content ??
       params.output ??
       params.result ??
-      params.content ??
-      'Done';
+      params.content;
 
     // Completion may contain the final diff even when item/started had none.
     // Persist it on the result rather than emitting a duplicate tool_use.

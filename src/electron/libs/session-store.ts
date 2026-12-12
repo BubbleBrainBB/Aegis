@@ -11,6 +11,7 @@ import {
 import Database from 'better-sqlite3';
 import { app } from 'electron';
 import { createHash } from 'crypto';
+import { readFile } from 'fs/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -81,6 +82,7 @@ type ExternalizedMessagePointer = {
   __aegisStorage: 'external-message-payload-v1';
   artifactKind: typeof MESSAGE_PAYLOAD_ARTIFACT_KIND;
   artifactPath: string;
+  commandPreview?: Extract<StreamMessage, { type: 'user' }>;
 };
 
 type MessageArtifactPersistenceRecord = {
@@ -1005,10 +1007,28 @@ function shouldExternalizeMessagePayload(message: StreamMessage, rawData: string
   return Buffer.byteLength(rawData, 'utf8') >= EXTERNALIZED_MESSAGE_THRESHOLD_BYTES;
 }
 
+// Only defer a single plain command result. Never replace the authoritative
+// transcript (history copies, exports and context reconstruction need it).
+function commandPreview(message: StreamMessage): ExternalizedMessagePointer['commandPreview'] {
+  if (message.type !== 'user' || message.message.content.length !== 1 || !message.uuid) return;
+  const block = message.message.content[0];
+  if (block.type !== 'tool_result' || block.execution?.commandOutput !== 'text'
+    || block.content.length <= 120_000 || block.displayContent || block.images || block.mediaRefs) return;
+  return {
+    ...message,
+    message: { content: [{
+      ...block,
+      content: block.content.slice(-2048),
+      execution: { ...block.execution, outputMessageId: message.uuid },
+    }] },
+  };
+}
+
 function externalizeMessagePayload(
   sessionId: string,
   messageId: string,
-  rawData: string
+  rawData: string,
+  message: StreamMessage
 ): { storedData: string; artifact: MessageArtifactPersistenceRecord } {
   const filePath = getMessageArtifactPath(sessionId, messageId);
   writeFileSync(filePath, rawData, 'utf8');
@@ -1019,6 +1039,7 @@ function externalizeMessagePayload(
     __aegisStorage: 'external-message-payload-v1',
     artifactKind: MESSAGE_PAYLOAD_ARTIFACT_KIND,
     artifactPath: filePath,
+    commandPreview: commandPreview(message),
   };
 
   return {
@@ -1033,10 +1054,10 @@ function externalizeMessagePayload(
   };
 }
 
-function readStoredMessagePayload(data: string, createdAt: number): StreamMessage {
+function readStoredMessagePayload(data: string, createdAt: number, previewCommands = false): StreamMessage {
   const parsed = JSON.parse(data) as StreamMessage | ExternalizedMessagePointer;
   const materialized = isExternalizedMessagePointer(parsed)
-    ? (JSON.parse(readFileSync(parsed.artifactPath, 'utf8')) as StreamMessage)
+    ? (previewCommands && parsed.commandPreview) || (JSON.parse(readFileSync(parsed.artifactPath, 'utf8')) as StreamMessage)
     : (parsed as StreamMessage);
 
   if (typeof (materialized as StreamMessage & { createdAt?: number }).createdAt !== 'number') {
@@ -1075,7 +1096,7 @@ function buildMessagePersistenceRecord(
   const id = (message as { uuid?: string }).uuid || uuidv4();
   const rawData = JSON.stringify(message);
   const externalized = shouldExternalizeMessagePayload(message, rawData)
-    ? externalizeMessagePayload(sessionId, id, rawData)
+    ? externalizeMessagePayload(sessionId, id, rawData, message)
     : null;
 
   return {
@@ -1334,7 +1355,7 @@ function backfillExternalizedMessagePayloads(): void {
           continue;
         }
 
-        const externalized = externalizeMessagePayload(row.session_id, row.id, row.data);
+        const externalized = externalizeMessagePayload(row.session_id, row.id, row.data, parsed);
         updateStmt.run(externalized.storedData, row.id);
         upsertMessagePayloadArtifact(row.session_id, row.id, externalized.artifact);
       } catch {
@@ -2764,6 +2785,32 @@ export function getStoredMessage(sessionId: string, id: string): StreamMessage |
   return row ? readStoredMessagePayload(row.data, row.created_at) : null;
 }
 
+/** Only the stored command referenced by this preview can be read, never a path supplied by the renderer. */
+export async function readCommandOutput(sessionId: string, messageId: string, toolUseId: string): Promise<string | null> {
+  const row = getDb().prepare(`
+    SELECT m.data, a.sha256 FROM messages m
+    JOIN artifacts a ON a.session_id = m.session_id AND a.message_id = m.id AND a.kind = ?
+    WHERE m.session_id = ? AND m.id = ?
+  `).get(MESSAGE_PAYLOAD_ARTIFACT_KIND, sessionId, messageId) as { data: string; sha256: string } | undefined;
+  if (!row) return null;
+  const pointer: unknown = JSON.parse(row.data);
+  if (!isExternalizedMessagePointer(pointer) || pointer.commandPreview?.uuid !== messageId) return null;
+  const preview = pointer.commandPreview.message.content[0];
+  if (preview?.type !== 'tool_result' || preview.tool_use_id !== toolUseId) return null;
+  let raw: string;
+  try {
+    raw = await readFile(pointer.artifactPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (createHash('sha256').update(raw).digest('hex') !== row.sha256) throw new Error('Command output could not be verified');
+  const message: StreamMessage = JSON.parse(raw);
+  if (message.type !== 'user' || message.uuid !== messageId) return null;
+  const block = message.message.content[0];
+  return block?.type === 'tool_result' && block.tool_use_id === toolUseId ? block.content : null;
+}
+
 /** Resolve once on completion, then persist the reply UUID with the goal result. */
 export function findGoalCompletionAnswer(sessionId: string, startedAt: number, completedAt: number): string | undefined {
   const rows = getDb().prepare(`
@@ -3127,9 +3174,9 @@ export function getLatestUserPrompts(sessionId: string, limit = 20): Array<Extra
   });
 }
 
-function decodeStoredMessageRow(row: { data: string; created_at: number }): StreamMessage {
+function decodeStoredMessageRow(row: { data: string; created_at: number }, previewCommands = false): StreamMessage {
   try {
-    return readStoredMessagePayload(row.data, row.created_at);
+    return readStoredMessagePayload(row.data, row.created_at, previewCommands);
   } catch (error) {
     return buildUnavailableStoredMessage(
       row.created_at,
@@ -3139,13 +3186,13 @@ function decodeStoredMessageRow(row: { data: string; created_at: number }): Stre
 }
 
 /** The conversation as transcript, agents and copies see it: accounting-only usage records are not part of it. */
-export function getSessionHistory(sessionId: string): StreamMessage[] {
+export function getSessionHistory(sessionId: string, previewCommands = false): StreamMessage[] {
   const stmt = getDb().prepare(`
     SELECT data, created_at FROM messages WHERE session_id = ? AND message_type IS NOT 'usage_record'
     ORDER BY COALESCE(sort_key, created_at) ASC, created_at ASC, rowid ASC
   `);
   const rows = stmt.all(sessionId) as { data: string; created_at: number }[];
-  return rows.map(decodeStoredMessageRow);
+  return rows.map(row => decodeStoredMessageRow(row, previewCommands));
 }
 
 /**
@@ -3186,7 +3233,8 @@ export function getSessionHistoryByTypes(
 export function getRenderableMessagesPageFast(
   sessionId: string,
   limit: number,
-  endOffset?: number
+  endOffset?: number,
+  previewCommands = false
 ): { messages: StreamMessage[]; cursor: string | null; hasMore: boolean } | null {
   const counts = getDb().prepare(`
     SELECT
@@ -3225,7 +3273,7 @@ export function getRenderableMessagesPageFast(
   const reversed: StreamMessage[] = [];
   let remaining = safeLimit;
   for (const row of stmt.iterate(sessionId, skipFromEnd) as IterableIterator<{ data: string; created_at: number }>) {
-    const message = decodeStoredMessageRow(row);
+    const message = decodeStoredMessageRow(row, previewCommands);
     reversed.push(message);
     if (!(message as { parentToolUseId?: string | null }).parentToolUseId) {
       remaining -= 1;

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { WorkstreamStageCommand } from '../utils/workstream-stages';
 import * as Dialog from './ui/dialog';
 import { Code2, Copy, X } from './icons';
 import { parseToolOutput } from '../utils/tool-result-content';
@@ -48,7 +49,56 @@ export function ToolResultContent({ content, raw, pending = false, isError = fal
   );
 }
 
-export function ToolOutputPanel({ text, language, isError = false, follow = false }: { text: string; language: string; isError?: boolean; follow?: boolean }) {
+// Mounted only inside the expanded stage. Keep the tail in place during a
+// read or a retry, and discard late replies when switching commands.
+export function CommandOutputPanel({ sessionId, command }: {
+  sessionId: string | null; command: WorkstreamStageCommand;
+}) {
+  const messageId = command.execution?.outputMessageId;
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<{ text: string } | 'missing' | 'failed'>();
+  useEffect(() => {
+    if (!messageId || !sessionId) return;
+    let active = true;
+    void (async () => {
+      try {
+        const text = await window.electron.readCommandOutput(sessionId, messageId, command.id);
+        if (active) setLoaded(text == null ? 'missing' : { text });
+      } catch {
+        if (active) setLoaded('failed');
+      }
+    })();
+    return () => { active = false; };
+  }, [sessionId, messageId, command.id, attempt]);
+
+  const text = typeof loaded === 'object' ? loaded.text : command.output;
+  const state = command.execution?.commandOutput;
+  // Only explicit old truncation markers count. Length, an empty stdout,
+  // and a nonzero exit code say nothing about whether the output is intact.
+  const partial = loaded === 'missing' || state === 'partial' ||
+    (!state && command.status !== 'pending' && (/^\[output truncated\]\r?\n/.test(text) ||
+      /\n\[Output truncated by Aegis: [\d,]+ characters hidden\]\s*$/.test(text)));
+  const notice = loaded === 'failed' ? <>
+    Could not load output.
+    <button type="button" className="ml-2 underline" onClick={() => {
+      setLoaded(undefined);
+      setAttempt(n => n + 1);
+    }}>Retry</button>
+  </> : partial ? 'Only a fragment of this output was saved.'
+    : state === 'unavailable' || (messageId && !sessionId) ? 'Full output is unavailable.'
+    : messageId && !loaded ? 'Loading output…' : null;
+
+  return (
+    <div className={`workstream-output-panel ${command.status === 'error' ? 'text-[var(--error)]' : 'text-[var(--text-secondary)]'}`}>
+      <div className="workstream-output-heading">shell</div>
+      <pre className="workstream-command">$ {command.command}</pre>
+      {text && <OutputText text={text} follow language="shell" />}
+      {notice && <div role="status" className="workstream-text px-2 py-1 text-[var(--text-muted)]">{notice}</div>}
+    </div>
+  );
+}
+
+function OutputText({ text, language, follow }: { text: string; language: string; follow: boolean }) {
   const outputRef = useRef<HTMLPreElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
@@ -56,9 +106,19 @@ export function ToolOutputPanel({ text, language, isError = false, follow = fals
     if (follow && following.current && element) element.scrollTop = element.scrollHeight;
   }, [text, follow]);
   return (
+    <pre ref={outputRef} onScroll={event => {
+      const element = event.currentTarget;
+      following.current = element.scrollHeight - element.clientHeight - element.scrollTop < 24;
+    }} className={language === 'plaintext' ? 'workstream-output-text' : 'workstream-code'}>{text}</pre>
+  );
+}
+
+export function ToolOutputPanel({ text, language, isError = false, follow = false }: { text: string; language: string; isError?: boolean; follow?: boolean }) {
+  const preview = text.length > 120_000 ? `${text.slice(0, 120_000)}\n… Preview truncated; full content is available in raw output.` : text;
+  return (
     <div className={`workstream-output-panel ${isError ? 'text-[var(--error)]' : 'text-[var(--text-secondary)]'}`}>
       <div className="workstream-output-heading">{language}</div>
-      <pre ref={outputRef} onScroll={event => { const element = event.currentTarget; following.current = element.scrollHeight - element.clientHeight - element.scrollTop < 24; }} className={language === 'plaintext' ? 'workstream-output-text' : 'workstream-code'}>{text.length > 120_000 ? `${text.slice(0, 120_000)}\n… Preview truncated; full content is available in raw output.` : text}</pre>
+      <OutputText text={preview} language={language} follow={follow} />
     </div>
   );
 }

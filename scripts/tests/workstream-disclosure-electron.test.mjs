@@ -138,9 +138,12 @@ function App(){
  if(states) return <main>
    <section id="stopped"><WorkstreamDisclosure model={model([tool('stopped','interrupted')],false)} isRunning={false}/></section>
    <section id="waiting"><WorkstreamDisclosure model={model([tool('done'),{id:'permission',type:'approval',summary:'Waiting for approval',detail:'Allow reading the selected directory',state:'waiting'}])} isRunning/></section>
-   <section id="error"><WorkstreamDisclosure model={model([tool('ok'),tool('failed','error')])} isRunning/></section>
-   <section id="shell"><WorkstreamDisclosure model={model([{...tool('shell',shellDone?'success':'pending'),toolName:'Bash',kind:'command_execution',summary:shellDone?'Ran npm test':'Running npm test',block:{type:'tool_use',id:'shell',name:'Bash',input:{command:'npm test'}},execution:{startedAt:Date.now()-5000,...(shellDone?{durationMs:5100,exitCode:0}:{})},liveOutput:'Running test suite…'}],!shellDone,shellDone?6000:undefined)} isRunning={!shellDone} resetKey="shell"/></section>
-   <section id="denied"><WorkstreamDisclosure model={model([tool('before-denial'),{id:'deny',type:'approval',summary:'Action denied',detail:'Reading outside the selected folder was denied',state:'denied'}],false,7000)} isRunning={false}/></section>
+   <section id="error"><WorkstreamDisclosure model={model([tool('ok'),tool('failed','error')])} isRunning foldWhileRunning/></section>
+   <section id="shell"><WorkstreamDisclosure model={model([{...tool('shell',shellDone?'success':'pending'),toolName:'Bash',kind:'command_execution',summary:shellDone?'Ran npm test':'Running npm test',block:{type:'tool_use',id:'shell',name:'Bash',input:{command:'npm test'}},execution:{startedAt:Date.now()-5000,...(shellDone?{durationMs:5100,exitCode:0}:{})},liveOutput:'Running test suite…',
+     ...(shellDone?{result:{type:'tool_result',tool_use_id:'shell',content:'test log line\\n'.repeat(10000)+'last result'}}:{})}],!shellDone,shellDone?6000:undefined)} isRunning={!shellDone} resetKey="shell"/></section>
+   <section id="denied"><WorkstreamDisclosure model={model([tool('before-denial','error'),
+    {id:'deny',type:'approval',summary:'Action denied',detail:'Reading outside the selected folder was denied',state:'denied'},
+    {id:'timeout',type:'approval',summary:'Approval timed out',state:'timedOut'}],false,7000)} isRunning={false}/></section>
  </main>;
  return <main style={{maxWidth:780,padding:'24px 32px',margin:'auto',background:'var(--bg-primary)',color:'var(--text-primary)'}}>
   <section id="cadence"><WorkstreamActivityLabel active={labelActive}>{label}</WorkstreamActivityLabel></section>
@@ -179,7 +182,7 @@ app.whenReady().then(async()=>{
   await js('qa.label("Read 2 files",false)');await delay(60);
   assert.equal(await js('document.querySelector("#cadence").textContent'),'Read 2 files','completed summary bypasses the hold');
   assert.equal(await expanded('#completed'),'false');
-  assert(await js('document.querySelector("#completed [data-workstream-divider]").getBoundingClientRect().top >= document.querySelector("#completed .workstream-toggle-row button").getBoundingClientRect().bottom'),'divider sits below Worked for');
+  assert.equal(await js('document.querySelector("#completed [data-workstream-divider]")'),null,'no divider between Worked for and the answer');
   assert.equal(await js('document.querySelector("#completed [data-workstream-duration]").textContent'),'Worked for 44s');
   assert.equal(await js('document.querySelector("#mcp [data-workstream-duration]").textContent'),'1 previous message','unknown duration never uses Date.now');
   assert.equal(await js('document.querySelectorAll("#thinking .workstream-toggle-row").length'),0,'running trace has no whole-turn collapse');
@@ -239,8 +242,11 @@ app.whenReady().then(async()=>{
   await js('qa.states()');await delay(320);
   assert.equal(await js('document.querySelectorAll("#stopped .workstream-toggle-row").length'),0,'stopped work is not presented as a completed collapsed turn');
   assert.equal(await js('document.querySelector("#waiting [data-workstream-group]").getAttribute("aria-expanded")'),'true','approval group opens by default');
+  assert(!(await js('document.querySelector("#error").innerText')).includes('1 failed'),'live outer fold omits step failures');
+  await click('#error [data-live-trace-toggle]');
   assert.equal(await js('document.querySelector("#error [data-workstream-group]").getAttribute("aria-expanded")'),'false','error group stays collapsed while the agent is working');
-  assert.equal(await js('document.querySelector("#error [data-workstream-group]").textContent'),'Thinking1 failed','collapsed group retains its activity and failure count');
+  assert.equal(await js('document.querySelector("#error [data-workstream-group] .workstream-activity-label").firstChild.textContent'),'Thinking','inner group retains the activity label');
+  assert.equal(await js('document.querySelector("#error [data-workstream-group] .trace-meta-error").textContent'),'1 failed','inner group retains the step failure count');
   await click('#error [data-workstream-group]');
   assert.equal(await js('document.querySelector("#error [data-workstream-stage=\\"stage:error:failed\\"] > button").getAttribute("aria-expanded")'),'false','failed tool details stay collapsed');
   assert((await js('document.querySelector("#error [data-workstream-stage=\\"stage:error:failed\\"] > button").textContent')).endsWith('1 failed'));
@@ -265,6 +271,17 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("#shell [data-workstream-stage] > button").getAttribute("aria-expanded")'),'true','command completion preserves the open detail');
   assert((await js('document.querySelector("#shell").innerText')).includes('Exit code 0'));
   assert((await js('document.querySelector("#shell [data-workstream-elapsed]").textContent')).includes('5s'));
+  const checkShell = () => {
+    const cmd = document.querySelector('#shell .workstream-command');
+    const log = document.querySelector('#shell .workstream-code');
+    log.scrollTop = 0;
+    const top = cmd.getBoundingClientRect().top;
+    log.scrollTop = log.scrollHeight;
+    return cmd.textContent === '$ npm test' && cmd.getBoundingClientRect().top === top &&
+      log.scrollTop > 0 && log.textContent.length > 120000 && log.textContent.endsWith('last result');
+  };
+  assert(await js('('+checkShell.toString()+')()'), 'full shell output scrolls on its own with the command still above it');
+  assert.deepEqual(await js('Array.from(document.querySelectorAll("#denied .workstream-toggle-row [data-workstream-issue]"), b=>b.dataset.workstreamIssue)'),['denied','timedOut'],'completed outer fold keeps denial and timeout shortcuts only');
   await click('#denied [data-denied-action-count]');await delay(350);
   assert.equal(await expanded('#denied'),'true');
   assert((await js('document.querySelector("#denied").innerText')).includes('Reading outside the selected folder was denied'));

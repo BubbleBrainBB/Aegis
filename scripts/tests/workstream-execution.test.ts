@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createBatchWorkstreamModel } from '../../src/ui/utils/workstream';
 import { normalizeToolResultBlock } from '../../src/ui/utils/message-content';
-import { getWorkstreamDeniedActionIds, summarizeWorkstreamEntries } from '../../src/ui/utils/workstream-stages';
+import { deriveTranscriptTimelineItems } from '../../src/ui/utils/transcript-timeline';
+import { getTurnActivity } from '../../src/ui/utils/live-trace';
+import { getWorkstreamDeniedActionIds, getWorkstreamIssues, summarizeWorkstreamEntries } from '../../src/ui/utils/workstream-stages';
 import type { StreamMessage, ContentBlock } from '../../src/shared/types';
 const require = createRequire(import.meta.url);
 const { CodexAppServerManager } = require('../../dist-electron/electron/libs/provider/codex-app-server-manager');
@@ -52,3 +54,99 @@ assert.match(stages[2].title, /^Stopped/);
 assert.match(stages[3].title, /^Denied/);
 assert.deepEqual(model.entries.flatMap(getWorkstreamDeniedActionIds), ['review-1']);
 console.log('workstream execution: native events, persisted metadata, independent commands, interruption and denial passed');
+
+messages.length = 0;
+const command = "/bin/zsh -lc 'cat src/a.ts && rg needle && ls lib'";
+const actions = [
+  { type: 'read', path: 'src/a.ts', command: 'cat src/a.ts' },
+  { type: 'search', query: 'needle', command: 'rg needle' },
+  { type: 'listFiles', path: 'lib', command: 'ls lib' },
+];
+const call = (id: string, fields = {}) => ({ id, type: 'commandExecution', command, ...fields });
+const review = (reviewId: string, status: string, targetItemId?: string) => manager.handleNotification({
+  method: 'item/autoApprovalReview/completed',
+  params: { threadId: 'native', reviewId, targetItemId, review: { status, rationale: 'Policy review' } },
+});
+function replay(live: boolean) {
+  const transcript: StreamMessage[] = JSON.parse(JSON.stringify(messages));
+  const timeline = deriveTranscriptTimelineItems([
+    { type: 'user_prompt', prompt: 'Inspect files' }, ...transcript,
+    ...(!live ? [{ type: 'assistant' as const, uuid: 'answer', message: { content: [{ type: 'text' as const, text: 'Done' }] } }] : []),
+  ], { sessionRunning: live, activeTurnStartIndex: 0 });
+  const work = timeline.filter(item => item.type === 'work');
+  assert.equal(work.length, 1);
+  assert.equal(work[0].active, live);
+  if (!live) assert.equal(work[0].canCollapse, true);
+  const toolResultsMap = new Map<string, Extract<ContentBlock, { type: 'tool_result' }>>();
+  const toolStatusMap = new Map<string, ToolStatus>();
+  for (const message of transcript) {
+    if (message.type !== 'assistant' && message.type !== 'user') continue;
+    for (const block of message.message.content) {
+      if (block.type === 'tool_use') toolStatusMap.set(block.id, 'pending');
+      const result = normalizeToolResultBlock(block);
+      if (!result) continue;
+      toolResultsMap.set(result.tool_use_id, result);
+      toolStatusMap.set(result.tool_use_id, result.is_error ? 'error' : 'success');
+    }
+  }
+  return createBatchWorkstreamModel({ messages: work[0].group.messages, toolStatusMap, toolResultsMap, isSessionRunning: live });
+}
+notify('item/started', call('multi', { commandActions: actions }));
+const running = replay(true);
+assert.equal(getTurnActivity(running.entries).label, 'Reading a.ts · Searching for needle · Listing lib');
+assert.equal(summarizeWorkstreamEntries(running.entries)[0].title, getTurnActivity(running.entries).label);
+notify('item/completed', call('multi', { exitCode: 3, aggregatedOutput: 'one result', commandActions: [] }));
+review('slow', 'timedOut', 'late');
+notify('item/completed', call('late', { status: 'declined', automaticApprovalReviews: [{ reviewId: 'slow', status: 'timedOut' }] }));
+review('slow', 'timedOut', 'late');
+notify('item/started', call('retry'));
+notify('item/completed', call('retry', { commandActions: [{ type: 'search', query: 'native' }], exitCode: 0 }));
+review('permit', 'approved', 'retry');
+review('previous', 'denied', 'retry');
+review('orphan', 'denied');
+notify('item/completed', call('timed', { status: 'timedOut' }));
+notify('item/completed', call('cancelled', { status: 'interrupted', exitCode: 130 }));
+notify('item/completed', call('second-failure', { status: 'failed' }));
+for (const live of [true, false]) {
+  const trace = replay(live);
+  const rows = summarizeWorkstreamEntries(trace.entries);
+  const multi = rows[0];
+  assert.equal(multi.title.includes('needle'), true);
+  assert.equal(multi.commands.length, 1);
+  assert.equal(multi.commands[0].command, command);
+  assert.equal(multi.commands[0].output, 'one result');
+  assert.equal(multi.commands[0].execution?.exitCode, 3);
+  assert.equal(multi.commands[0].execution?.commandActions?.length, 3);
+  assert.equal(rows[1].commands[0].execution?.approvalReviews?.[0].reason, 'Policy review');
+  assert.match(rows[1].title, /^Timed out/);
+  assert.equal(rows[2].title, 'Searched for native');
+  assert.deepEqual(getWorkstreamIssues(trace.entries).map(({ kind, entryId }) => [kind, entryId]), [
+    ['failed', 'multi'], ['timedOut', 'late'], ['denied', 'retry'], ['denied', 'review:orphan'],
+    ['timedOut', 'timed'], ['failed', 'second-failure'],
+  ]);
+}
+console.log('workstream execution: streaming, timeline replay, shared actions, review routing and issue targets passed');
+
+// Exercise the actual permission response path, with no process or transport.
+async function checkPermissionResponses() {
+  messages.length = 0;
+  const decisions: string[] = [];
+  manager.writeMessage = (frame: { result: { decision: string } }) => decisions.push(frame.result.decision);
+  for (const [id, behavior, availableDecisions] of [
+    ['manual', 'deny', ['accept', 'decline']],
+    ['cancel', 'deny', ['accept', 'cancel']],
+    ['allowed', 'allow', ['accept', 'decline']],
+  ] as const) {
+    manager.pendingApprovals.set(id, {
+      threadId: 'trace-test', jsonRpcId: id, method: 'item/commandExecution/requestApproval',
+      params: { itemId: 'manual-command', availableDecisions },
+    });
+    await manager.respondToApproval(id, { behavior }, 'trace-test');
+  }
+  assert.deepEqual(decisions, ['decline', 'cancel', 'accept']);
+  assert.deepEqual(getWorkstreamIssues(replay(true).entries).map(issue => issue.entryId), ['review:manual']);
+  notify('item/completed', call('manual-command', { status: 'declined' }));
+  assert.deepEqual(getWorkstreamIssues(replay(false).entries), [{ kind: 'denied', id: 'manual', entryId: 'manual-command' }]);
+  console.log('workstream execution: explicit decline, cancel, allow and subsequent declined tool passed');
+}
+void checkPermissionResponses().catch(error => { console.error(error); process.exitCode = 1; });

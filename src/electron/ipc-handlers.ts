@@ -7437,6 +7437,11 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     return sessions.searchChatMessages(query, limit);
   });
 
+  ipcMainHandle('read-command-output', async (_event, sessionId: string, messageId: string, toolUseId: string) => {
+    if (![sessionId, messageId, toolUseId].every(id => typeof id === 'string' && id.length > 0)) return null;
+    return sessions.readCommandOutput(sessionId, messageId, toolUseId);
+  });
+
   ipcMainHandle('load-older-session-history', async (_event, sessionId: string, cursor: string, limit?: number) => {
     if (isRemoteSessionId(sessionId)) return loadOlderRemoteHistory(sessionId, cursor);
     const session = sessions.getSession(sessionId);

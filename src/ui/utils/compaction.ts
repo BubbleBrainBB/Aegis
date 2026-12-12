@@ -4,7 +4,8 @@ import type { BackgroundTaskEndedMessage } from './background-task-ended';
 export type CompactionMessage = Extract<StreamMessage, {
   type: 'system'; subtype: 'compact_status' | 'compact_boundary';
 }>;
-export type WorkstreamMessage = Extract<StreamMessage, { type: 'assistant' }> | CompactionMessage | BackgroundTaskEndedMessage;
+export type WorkstreamMessage = Extract<StreamMessage, { type: 'assistant' }> | CompactionMessage | BackgroundTaskEndedMessage
+  | Extract<StreamMessage, { type: 'system'; subtype: 'approval_review' }>;
 export interface CompactionEntry {
   id: string;
   type: 'compaction';

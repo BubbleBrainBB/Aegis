@@ -52,18 +52,46 @@ export function getLiveTraceVisibleEntries(entries: WorkstreamEntry[]): Workstre
   );
 }
 
-/**
- * The folded row's label: what the folded steps did. A step still running is
- * the status line's, so it is left out. Null when nothing is folded.
- */
-export function getLiveTraceSummary(
-  entries: WorkstreamEntry[],
-  visible: WorkstreamEntry[],
+export interface LiveTraceFold {
+  type: 'liveFold';
+  id: string;
+  entries: WorkstreamEntry[];
+  summary: string;
+}
+
+/** Collapse only consecutive hidden entries. A visible note, approval or
+ * widget is a chronological boundary, even when both sides contain tools. */
+export function getLiveTraceRows(entries: WorkstreamEntry[], changeRecordsByToolUseId?: Map<string, ChangeRecord[]>) {
+  const visible = new Set(getLiveTraceVisibleEntries(entries));
+  const rows: Array<WorkstreamEntry | LiveTraceFold> = [];
+  let lastFold: LiveTraceFold | undefined;
+  let hidden: WorkstreamEntry[] = [];
+  const flush = () => {
+    if (!hidden.length) return;
+    lastFold = {
+      type: 'liveFold', id: `fold:${hidden[0].id}`, entries: hidden,
+      summary: summarizeFold(hidden, changeRecordsByToolUseId),
+    };
+    rows.push(lastFold);
+    hidden = [];
+  };
+  for (const entry of entries) {
+    if (visible.has(entry)) {
+      flush();
+      rows.push(entry);
+    } else {
+      hidden.push(entry);
+    }
+  }
+  flush();
+  return { rows, lastFold };
+}
+
+/** A step still running belongs to the status line. */
+function summarizeFold(
+  folded: WorkstreamEntry[],
   changeRecordsByToolUseId?: Map<string, ChangeRecord[]>
-): string | null {
-  const shown = new Set(visible);
-  const folded = entries.filter((entry) => !shown.has(entry));
-  if (folded.length === 0) return null;
+): string {
   const settled = folded.filter((entry) => !('status' in entry) || entry.status !== 'pending');
   const stages = summarizeWorkstreamEntries(settled, { changeRecordsByToolUseId });
   if (stages.length > 0) return formatWorkstreamStageSummary(stages);
