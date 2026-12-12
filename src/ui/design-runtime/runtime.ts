@@ -595,7 +595,14 @@ function element(n: TElement, scope: Scope, ctx: RenderContext, key: string): Re
     if (ctx.inComponent && name === "data-aegis-node-id") continue;
     setProp(props, n.tag, name, p ? join(p, scope) : raw);
   }
+  // A bound style replaces the written one, except what was set by hand on
+  // the canvas (`!important`): a local edit stays whatever the logic computes.
+  const written = props.style as Record<string, unknown> | undefined;
   for (const [name, value] of n.binds) setProp(props, n.tag, name, value(scope));
+  if (written && props.style !== written) {
+    const local = Object.entries(written).filter(([, v]) => typeof v === "string" && IMPORTANT.test(v));
+    if (local.length) props.style = { ...(props.style as Record<string, unknown>), ...Object.fromEntries(local) };
+  }
   if (ctx.instance !== undefined && !ctx.inComponent) props["data-aegis-instance"] = ctx.instance;
   if (ctx.rootId) {
     props["data-aegis-node-id"] = ctx.rootId;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  carryLayerIds,
   normalizeDesignLayers,
   readDesignLayers,
   editDesignLayer,
@@ -143,8 +144,29 @@ assert.throws(
   assert.throws(() => insertDesignLayer(table, "tr", 1, { tag: "p", text: "New" }), /can't be added here/);
   assert.equal(readDesignLayers(insertDesignLayer(table, "td", 1, { tag: "span", text: "ok" }).html).length, 1, "a cell takes content");
 }
+{
+  // A layer's own words beside other layers: `<p>Label <span>hint</span></p>`.
+  const label = '<p data-aegis-node-id="label">\n  Demo <span data-aegis-node-id="hint">Play only</span></p><div data-aegis-node-id="box"><b data-aegis-node-id="k">Key</b> value <i data-aegis-node-id="v">x</i> more</div><ul data-aegis-node-id="list"><li data-aegis-node-id="li">One</li></ul>';
+  const find = (h: string, id: string) => flat(readDesignLayers(h)).find((n) => n.id === id)!;
+  assert.equal(find(label, "label").textEditable, false, "still not a plain text layer");
+  assert.equal(find(label, "label").ownText, "Demo");
+  assert.equal(find(label, "hint").ownText, undefined, "a plain text layer is edited whole, as before");
+  assert.equal(find(label, "hint").textEditable, true);
+  assert.equal(find(label, "box").ownText, undefined, "two runs of own text are not one text to edit");
+  assert.equal(find(label, "list").ownText, undefined, "a container without words of its own stays a container");
+  const edited = editDesignLayer(label, "label", { type: "own-text", value: "Try <it>\nnow" });
+  assert(edited.includes('<p data-aegis-node-id="label">\n  Try &lt;it&gt; now <span data-aegis-node-id="hint">Play only</span></p>'), "the words change, the space around them and the layer beside them stay: " + edited);
+  assert.deepEqual(flat(readDesignLayers(edited)).map((n) => n.id), flat(readDesignLayers(label)).map((n) => n.id), "no layer id changes");
+  const cleared = editDesignLayer(label, "label", { type: "own-text", value: "  " });
+  assert(cleared.includes('<p data-aegis-node-id="label"><span data-aegis-node-id="hint">Play only</span></p>'), "emptied words leave the other layers");
+  assert.throws(() => editDesignLayer(label, "box", { type: "own-text", value: "x" }), /no single text/);
+  assert.throws(() => editDesignLayer(label, "list", { type: "own-text", value: "x" }), /no single text/);
+  assert.throws(() => editDesignLayer(label, "label", { type: "text", value: "x" }), /group/, "a whole-text edit still refuses to drop child layers");
+  const lockedLabel = editDesignLayer(label, "label", { type: "locked", value: true });
+  assert.throws(() => editDesignLayer(lockedLabel, "label", { type: "own-text", value: "x" }), /Unlock/);
+}
 console.log(
-  "Design layers: hierarchy, identity, text safety, properties, locks, subtree duplication, ordering, moving, inserting and removal passed",
+  "Design layers: hierarchy, identity, text safety, properties, locks, subtree duplication, ordering, moving, inserting, removal and own text passed",
 );
 
 // Auto layout: infer the arrangement, set it on a container, or wrap a layer in one.
@@ -183,10 +205,35 @@ console.log(
   const smaller = replaceLayerHtml(page, "h", '<h1 style="font-size: 36px">Notes</h1>');
   assert.match(smaller, /<h1 style="font-size: 36px" data-aegis-node-id="h">Notes<\/h1><p data-aegis-node-id="p">/);
   const nested = replaceLayerHtml(page, "h", '<div class="hero"><h1>Notes</h1><span>New</span></div>');
-  assert.match(nested, /<div class="hero" data-aegis-node-id="h"><h1 data-aegis-node-id="aegis-layer-\d+">Notes<\/h1>/, "new children get ids");
+  assert.match(nested, /<div class="hero" data-aegis-node-id="h"><h1 data-aegis-node-id="aegis-layer-h[a-z0-9]{8}">Notes<\/h1>/, "new children get ids of their own");
   assert.throws(() => replaceLayerHtml(page, "h", "<h1>A</h1><h2>B</h2>"), /exactly one element/);
   assert.throws(() => replaceLayerHtml(page, "h", "just text"), /exactly one element/);
   assert.throws(() => replaceLayerHtml('<p data-aegis-node-id="p"><span data-aegis-node-id="s">x</span></p>', "s", "<div>block</div>"), /can't go here/);
   assert.throws(() => readLayerHtml(page, "missing"), /no longer exists/);
   console.log("Design layers: reading and replacing one layer's markup passed");
+}
+
+// Markup that comes without ids: layers keep the ids they had where that can be told.
+{
+  const saved = '<main data-aegis-node-id="m"><h1 data-aegis-node-id="t">Title</h1><button data-aegis-node-id="buy">Buy</button><button data-aegis-node-id="no">Cancel</button></main>';
+  const idsOf = (html: string) => Object.fromEntries([...html.matchAll(/<(\w+)[^>]*data-aegis-node-id="([^"]*)"[^>]*>([^<]*)/g)].map((m) => [m[2], `${m[1]}:${m[3]}`]));
+  // The same tree: the layer in the same place is the same layer, whatever changed on it.
+  const again = carryLayerIds(saved, "<main><h1>Title</h1><button>Buy now</button><button>Cancel</button></main>", ["buy"]);
+  assert.deepEqual(idsOf(again), { m: "main:", t: "h1:Title", buy: "button:Buy now", no: "button:Cancel" });
+  // Two layers that changed places: each id goes with its layer.
+  const swapped = carryLayerIds(saved, "<main><h1>Title</h1><button>Cancel</button><button>Buy</button></main>", ["buy"]);
+  assert.deepEqual([idsOf(swapped).buy, idsOf(swapped).no], ["button:Buy", "button:Cancel"]);
+  // Another tree: only an anchored layer that reads exactly like one layer here gets its id; nothing else is guessed.
+  const shifted = carryLayerIds(saved, "<main><header>New</header><h1>Title</h1><button>Buy</button><button>Cancel</button></main>", ["buy"]);
+  assert.deepEqual(idsOf(shifted), { buy: "button:Buy" });
+  const reworded = carryLayerIds(saved, "<main><header>New</header><h1>Title</h1><button>Purchase</button><button>Cancel</button></main>", ["buy"]);
+  assert.deepEqual(idsOf(reworded), {});
+  assert.equal(/data-aegis-node-id="buy"/.test(normalizeDesignLayers(reworded, ["buy"])), false, "an id that found no layer is given to none");
+  // A layer that came with an id keeps it, an id the write uses is not given twice, and the
+  // anchored id is not put on a layer that reads like another one.
+  const named = carryLayerIds(saved, '<main><h1>Title</h1><button data-aegis-node-id="no">Buy</button><button>Cancel</button></main>', ["buy"]);
+  assert.deepEqual([idsOf(named).no, idsOf(named).buy, idsOf(named).t], ["button:Buy", undefined, "h1:Title"]);
+  // Where the same tree is no proof (a board with hand edits on record), only the reading counts.
+  assert.deepEqual(idsOf(carryLayerIds(saved, "<main><h1>Title</h1><button>Buy now</button><button>Cancel</button></main>", ["buy"], false)), {});
+  console.log("Design layers: ids carried over markup that comes without them passed");
 }

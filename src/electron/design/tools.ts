@@ -130,6 +130,7 @@ const operation = z
     width: z.number().int().optional(),
     height: z.number().int().optional(),
     fitToContent: z.enum(FIT_AXES).optional(),
+    overwriteHandEdits: z.boolean().optional(),
   })
   .strict();
 
@@ -156,6 +157,7 @@ const compactOperation = z.object({
   width: z.number().optional(),
   height: z.number().optional(),
   fitToContent: z.enum(FIT_AXES).optional(),
+  overwriteHandEdits: z.boolean().optional(),
 });
 
 const string = { type: 'string' };
@@ -219,14 +221,22 @@ const specs: DesignToolSpec[] = [
       const repo = getDesignRepository();
       if (!a.documentId) return repo.list(sessionId);
       const d = repo.read(sessionId, a.documentId);
+      // Boards whose HTML goes out with this read: the agent now knows their hand edits.
+      const handed = a.boardId ? d.boards.filter((b) => b.id === a.boardId) : d.boards.length === 1 ? d.boards : [];
+      repo.noteShown(sessionId, handed);
       const existingStyle = !a.boardId ? extractExistingStyle(d) : null;
       const flowSummary = !a.boardId ? extractDocumentFlows(d) : null;
       const tokenDrift = !a.boardId ? detectTokenDrift(d) : [];
       return {
         ...d,
-        boards: a.boardId
-          ? d.boards.filter((b) => b.id === a.boardId)
-          : d.boards.map(({ html, ...b }) => ({ ...b, html: d.boards.length === 1 ? html : undefined })),
+        boards: (a.boardId ? d.boards.filter((b) => b.id === a.boardId) : d.boards).map(({ html, handEdits, ...b }) => {
+          const byHand = repo.handEditsOf(d.id, { ...b, html, handEdits });
+          return {
+            ...b,
+            html: a.boardId || d.boards.length === 1 ? html : undefined,
+            ...(byHand.length ? { editedByHand: byHand } : {}),
+          };
+        }),
         ...(existingStyle ? { existingStyle } : {}),
         ...(flowSummary?.links.length ? { flows: flowSummary } : {}),
         ...(tokenDrift.length ? { tokenDrift } : {}),
@@ -235,7 +245,7 @@ const specs: DesignToolSpec[] = [
   },
   {
     name: DESIGN_UPDATE_TOOL,
-    description: 'Atomically update a design on the Aegis design canvas; this is how a design continues. Use the open design from <design_context> unless the user names another. Operations: add{name?,html,js?,props?,x?,y?,width?,height?,pageId?,fitToContent?}; patch{boardId,expectedRevision,find,replace} replaces one exact unique nonempty HTML substring (use for comments and local changes, preserve node ids and unrelated markup); content{boardId,expectedRevision,html,js?,props?,fitToContent?} replaces the entire board (only for broad redesigns); logic{boardId,expectedRevision,js} replaces the board’s logic (empty string removes it); logic_patch{boardId,expectedRevision,find,replace} one exact unique replacement inside the logic; props{boardId,expectedRevision,props} sets the props definition (null removes it). js is the logic source, class Board extends AegisBoard {…}; props maps names to {type,default} with optional $preview values; placement{boardId,expectedRevision,name?,x?,y?,width?,height?,pageId?,fitToContent?}; duplicate/remove{boardId,expectedRevision}; title{title,expectedRevision}; system{system,expectedRevision} sets the design system every board loads ("project", a built-in style id, "none", or null for the default); canvas{expectedRevision,pages?,marks?} atomically replaces provided page/annotation arrays (read and preserve existing entries); sync_tokens{sourceBoardId,targetBoardIds?,tokens?} propagates :root CSS custom properties from sourceBoardId across target boards atomically. Pass fitToContent ("height" for scrolling pages, "width" or "both" for standalone cards/components) to automatically measure rendered content in Chromium and fit the board size instead of guessing height. Use a short descriptive name for each screen (up to 120 characters); omitted or empty names default to Artboard N. Page IDs group boards independently of screen names; missing pageId belongs to the first page. Use pageId from design_context for new boards. Read the current layout before placing boards. Without x/y, a new board goes 80 units beyond the right edge of the current page’s boards and aligns to their smallest y (an empty page starts at 0,0). Visible boards and selected boards in design_context are separate: off-screen boards still exist. patch/content/logic/logic_patch/props/duplicate/remove use the board’s contentRevision, placement its placementRevision, title/system/canvas the document revision. After REVISION_CONFLICT, read, merge and retry.',
+    description: 'Atomically update a design on the Aegis design canvas; this is how a design continues. Use the open design from <design_context> unless the user names another. Operations: add{name?,html,js?,props?,x?,y?,width?,height?,pageId?,fitToContent?}; patch{boardId,expectedRevision,find,replace} replaces one exact unique nonempty HTML substring (use for comments and local changes, preserve node ids and unrelated markup); content{boardId,expectedRevision,html,js?,props?,fitToContent?} replaces the entire board (only for broad redesigns); logic{boardId,expectedRevision,js} replaces the board’s logic (empty string removes it); logic_patch{boardId,expectedRevision,find,replace} one exact unique replacement inside the logic; props{boardId,expectedRevision,props} sets the props definition (null removes it). js is the logic source, class Board extends AegisBoard {…}; props maps names to {type,default} with optional $preview values; placement{boardId,expectedRevision,name?,x?,y?,width?,height?,pageId?,fitToContent?}; duplicate/remove{boardId,expectedRevision}; title{title,expectedRevision}; system{system,expectedRevision} sets the design system every board loads ("project", a built-in style id, "none", or null for the default); canvas{expectedRevision,pages?,marks?} atomically replaces provided page/annotation arrays (read and preserve existing entries); sync_tokens{sourceBoardId,targetBoardIds?,tokens?} propagates :root CSS custom properties from sourceBoardId across target boards atomically. Pass fitToContent ("height" for scrolling pages, "width" or "both" for standalone cards/components) to automatically measure rendered content in Chromium and fit the board size instead of guessing height. Use a short descriptive name for each screen (up to 120 characters); omitted or empty names default to Artboard N. Page IDs group boards independently of screen names; missing pageId belongs to the first page. Use pageId from design_context for new boards. Read the current layout before placing boards. Without x/y, a new board goes 80 units beyond the right edge of the current page’s boards and aligns to their smallest y (an empty page starts at 0,0). Visible boards and selected boards in design_context are separate: off-screen boards still exist. patch/content/logic/logic_patch/props/duplicate/remove use the board’s contentRevision, placement its placementRevision, title/system/canvas the document revision. After REVISION_CONFLICT, read, merge and retry. A board the user changed by hand must be read (design_read with its boardId) before a content operation replaces it: knowing its revision is not enough (HAND_EDITS_UNREAD). A content operation that would still undo those changes saves nothing and names them (HAND_EDITS_OVERWRITE); keep them, or pass overwriteHandEdits: true on the operation only when the user asked for that. patch never needs either.',
     compactDescription:
       'Update a design on the Aegis Design Canvas (one call at a time; raw HTML/CSS with literal < and >, preserve data-aegis-node-id, data-aegis-layer-name, and locked layers). Operations: add{name?,html,js?,props?,x?,y?,width?,height?,pageId?,fitToContent?}; patch{boardId,expectedRevision,find,replace} (unique substring); content{boardId,expectedRevision,html,js?,props?,fitToContent?}; logic{boardId,expectedRevision,js}; logic_patch{boardId,expectedRevision,find,replace}; props{boardId,expectedRevision,props}; placement{boardId,expectedRevision,name?,x?,y?,width?,height?,pageId?,fitToContent?}; duplicate/remove{boardId,expectedRevision}; title{title,expectedRevision}; system{system,expectedRevision}; canvas{expectedRevision,pages?,marks?}; sync_tokens{sourceBoardId,targetBoardIds?,tokens?}. fitToContent fits a board to its rendered content. Pass contentRevision, placementRevision, or document revision as expectedRevision. Preview each board before adding the next.',
     readOnly: false,
@@ -275,6 +285,7 @@ const specs: DesignToolSpec[] = [
           props: { type: ['object', 'null'], description: 'Props definition: {"name":{"type":"string","default":"…"},"$preview":{…}}.' },
           x: { type: 'number' }, y: { type: 'number' }, width: { type: 'integer' }, height: { type: 'integer' },
           fitToContent: { type: 'string', enum: [...FIT_AXES], description: 'Measure rendered content in Chromium and fit board size: "height" for scrolling pages, "width" or "both" for cards/components.' },
+          overwriteHandEdits: { type: 'boolean', description: 'content only: save a whole-board write that undoes changes the user made by hand. Set it only when the user asked for exactly that, after a HAND_EDITS_OVERWRITE refusal named them.' },
         }, ['type']),
       },
     }, ['documentId', 'operationId', 'operations']),
@@ -294,6 +305,11 @@ const specs: DesignToolSpec[] = [
           if (typeof value === 'string' && looksEscapedMarkup(value)) {
             throw new Error(`operations[${i}].${key} is HTML-escaped (${value.match(/&lt;[^&]{0,24}&gt;?/)?.[0] ?? '&lt;…'}): it would show on the board as code. Nothing was saved. Send the markup itself with literal < and > characters; tool arguments are JSON and need no HTML entities.`);
           }
+        }
+        // Only a whole-board write can undo hand edits; on any other operation the flag means nothing.
+        if (op && 'overwriteHandEdits' in op && op.type !== 'content') {
+          const { overwriteHandEdits: _unused, ...rest } = op;
+          op = rest;
         }
         if (op?.fitToContent !== undefined) {
           const axes = op.fitToContent as FitAxes;
@@ -337,6 +353,8 @@ const specs: DesignToolSpec[] = [
       const pureFitIndices = new Set(fitRequests.filter((f) => f.purePlacement).map((f) => f.opIndex));
       const syncNotes: string[] = [];
       const expandedOps: Record<string, any>[] = [];
+      /** Writes made here from the boards as saved (token sync), not by the agent from its own markup. */
+      const fromSaved = new Set<number>();
       const hasSyncOp = cleanedOps.some((op) => op.type === 'sync_tokens');
       const needsDigestCheck = fitRequests.length > 0 || hasSyncOp;
       const callPayloadDigest = needsDigestCheck
@@ -364,7 +382,7 @@ const specs: DesignToolSpec[] = [
         const pendingReminder = pendingPreviewNote(pending);
         return {
           ...replayed,
-          boards: replayed.boards.map(({ html, ...b }) => b),
+          boards: replayed.boards.map(({ html, handEdits, ...b }) => b),
           renderStatus: 'not_checked',
           ...(pending.length ? { pendingPreview: pending } : {}),
           next: pendingReminder ?? 'Call design_preview to inspect the changed board.',
@@ -416,6 +434,7 @@ const specs: DesignToolSpec[] = [
             syncTargetSeen.add(target.id);
             const res = syncBoardTokens(target.html, tokenMap);
             if (res.html !== target.html) {
+              fromSaved.add(expandedOps.length);
               expandedOps.push({
                 type: 'content',
                 boardId: target.id,
@@ -446,7 +465,7 @@ const specs: DesignToolSpec[] = [
         const pendingReminder = pendingPreviewNote(pending);
         return {
           ...replayed,
-          boards: replayed.boards.map(({ html, ...b }) => b),
+          boards: replayed.boards.map(({ html, handEdits, ...b }) => b),
           renderStatus: 'not_checked',
           ...(pending.length ? { pendingPreview: pending } : {}),
           next: pendingReminder ?? 'Call design_preview to inspect the changed board.',
@@ -476,6 +495,7 @@ const specs: DesignToolSpec[] = [
             signal,
             agentAuthor(sessionId),
             promptSource(sessionId),
+            { fromSaved },
           )
         : headDoc;
 
@@ -586,6 +606,12 @@ const specs: DesignToolSpec[] = [
 
       const pack = packForDesign(d);
       const notes: string[] = [...syncNotes, ...fitNotes];
+      for (const o of repo.handEditOutcome(sessionId, String(a.operationId))) {
+        const list = (items: string[]) => (items.length > 8 ? `${items.slice(0, 8).join('; ')}; and ${items.length - 8} more` : items.join('; '));
+        if (o.kept.length) notes.push(`"${o.boardName}": kept what the user changed by hand, which this write carried in an old form (${list(o.kept)}). To change one of these because the user asked, patch that layer's inline style, text or attribute itself.`);
+        if (o.replaced.length) notes.push(`"${o.boardName}": this write gave new values to things the user had set by hand (${list(o.replaced)}).`);
+        if (o.lost.length) notes.push(`"${o.boardName}": saved over hand edits as you declared (${list(o.lost)}). The version history says so and the user can undo it; tell the user what was replaced.`);
+      }
       for (const id of contentTouchedIds) {
         const board = d.boards.find((b) => b.id === id);
         if (board) {
@@ -600,7 +626,7 @@ const specs: DesignToolSpec[] = [
 
       return {
         ...d,
-        boards: d.boards.map(({ html, ...b }) => b),
+        boards: d.boards.map(({ html, handEdits, ...b }) => b),
         renderStatus: 'not_checked',
         ...(notes.length ? { notes } : {}),
         ...(pending.length ? { pendingPreview: pending } : {}),

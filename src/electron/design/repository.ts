@@ -19,9 +19,19 @@ import type {
   DesignUpdate,
 } from "../../shared/design-types";
 import { summarizeOperations } from "../../shared/design-history";
+import { carryLayerIds, normalizeDesignLayers, settleRepeatedIds } from "../../shared/design-layers";
 import { validateDesignMarks, MAX_DESIGN_MARKS } from "../../shared/design-marks";
 import { sanitizeDesignHtml } from "./html";
 import { patchDesignLogic, setDesignLogic, setDesignProps } from "../../shared/design-component";
+import {
+  describeHandEdits,
+  explicitLayerIds,
+  forgetHandEdits,
+  mergeHandEdits,
+  recordHandEdits,
+  settleHandEdits,
+  type HandEditMerge,
+} from "../../shared/design-hand-edits";
 import { expandDesignIcons } from "./icons";
 
 const boardName = z.string().transform(normalizeBoardName);
@@ -37,11 +47,35 @@ const marksSchema = z.array(z.unknown()).max(MAX_DESIGN_MARKS).transform(validat
  * A board's HTML from a whole-board write: the template, with logic and
  * props set when given (they replace any blocks the template carried).
  */
-function componentHtml(html: string, js?: string, props?: Record<string, unknown>): string {
-  let out = sanitizeDesignHtml(expandDesignIcons(html));
+function componentHtml(html: string, js?: string, props?: Record<string, unknown>, ids?: LayerIdRules): string {
+  return componentMarkup(html, js, props, ids).html;
+}
+/**
+ * A whole-board write's HTML, and the layer ids it names itself (`named`: on its
+ * own elements, after an id given to several of them is settled).
+ */
+function componentMarkup(html: string, js?: string, props?: Record<string, unknown>, ids?: LayerIdRules): { html: string; named: Set<string> } {
+  const reservedLayerIds = ids && [...ids.anchored, ...ids.reserved];
+  let bare = sanitizeDesignHtml(expandDesignIcons(html), { normalizeLayers: false });
+  if (ids) bare = settleRepeatedIds(ids.saved, bare);
+  const named = explicitLayerIds(bare);
+  // Layers that came without an id get the one they had, where that can be told, before the rest are numbered.
+  if (ids?.anchored.length) bare = carryLayerIds(ids.saved, bare, ids.anchored, ids.byPlace);
+  let out = normalizeDesignLayers(bare, reservedLayerIds);
   if (js !== undefined) out = setDesignLogic(out, js);
   if (props !== undefined) out = setDesignProps(out, props);
-  return js !== undefined || props !== undefined ? sanitizeDesignHtml(out) : out;
+  return { html: js !== undefined || props !== undefined ? sanitizeDesignHtml(out, { reservedLayerIds }) : out, named };
+}
+/** How an agent's markup gets its layer ids on a board whose ids something points at. */
+interface LayerIdRules {
+  /** the board as saved */
+  saved: string;
+  /** ids comments are on: they stay on their layer or on none */
+  anchored: string[];
+  /** ids a layer that comes without one is never numbered onto */
+  reserved: string[];
+  /** whether the same tree means the same layers (not on a board with hand edits on record, where a layer is only itself by name) */
+  byPlace: boolean;
 }
 
 const ASSET_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]);
@@ -82,6 +116,7 @@ const operations = z
           html: z.string(),
           js: z.string().max(200_000).optional(),
           props: z.record(z.string(), z.unknown()).optional(),
+          overwriteHandEdits: z.boolean().optional(),
         })
         .strict(),
       z.object({
@@ -288,9 +323,28 @@ const conflict = () => {
   );
 };
 
+/** How many earlier contents of a board are looked at: to work out an old board's hand edits, and to tell old values from new ones. */
+const HAND_EDIT_HISTORY = 200;
+/** How an agent's write met the hand edits on one board. */
+export interface HandEditOutcome extends Omit<HandEditMerge, "html" | "forget" | "unmoved"> {
+  boardId: string;
+  boardName: string;
+}
+const few = (items: string[], limit = 8) =>
+  items.length > limit ? `${items.slice(0, limit).join("; ")}; and ${items.length - limit} more` : items.join("; ");
+
 /** SQLite owns both immutable snapshots and content: one atomic commit. */
 export class DesignRepository {
   private db: Database.Database;
+  /**
+   * The content revision of each board whose HTML a chat's agent was last
+   * given (`session board` → revision): what it has seen of the hand edits.
+   */
+  private shown = new Map<string, number>();
+  /** What each recent agent write did with hand edits, by `session operation`. */
+  private handOutcomes = new Map<string, HandEditOutcome[]>();
+  /** Hand edits worked out from a board's history, for the content revision they were worked out at. */
+  private traced = new Map<string, { revision: number; ledger: DesignBoard["handEdits"] }>();
   /**
    * Designs the user opened in a chat's panel or dock this run: that chat's
    * agent may work on them too (the panel tells it which one is open).
@@ -973,14 +1027,177 @@ export class DesignRepository {
       return false;
     }
   }
+  /** An agent was handed these boards' HTML: it has seen their hand edits. */
+  noteShown(sessionId: string, boards: Pick<DesignBoard, "id" | "contentRevision">[]) {
+    for (const b of boards) this.shown.set(`${sessionId} ${b.id}`, b.contentRevision);
+    if (this.shown.size > 4000) for (const key of [...this.shown.keys()].slice(0, 1000)) this.shown.delete(key);
+  }
+  /** What an agent's write kept, replaced or could not carry over of the boards' hand edits. */
+  handEditOutcome(sessionId: string, operationId: string): HandEditOutcome[] {
+    return this.handOutcomes.get(`${sessionId} ${operationId}`) ?? [];
+  }
+  /**
+   * A whole-board write by an agent, held against the board's hand edits.
+   *
+   * Two things stop it, and then nothing of the update is saved. The agent
+   * has not been given the board as it is now: knowing its revision number is
+   * not having read it, and a write made from earlier markup undoes what the
+   * user did since. And, having read it, the write would still undo hand
+   * edits on record, unless the operation says that is what the user asked
+   * for (`overwrite`). Hand-set values a named layer carries in their old
+   * form are put back either way.
+   *
+   * `fromSaved`: the app made this write from the board as saved (token sync),
+   * so there is nothing the agent needed to read.
+   */
+  private overHandEdits(
+    key: { sessionId: string; documentId: string; operationId: string },
+    b: DesignBoard,
+    incoming: string,
+    named: Set<string>,
+    state: { seen: boolean; overwrite: boolean; fromSaved: boolean },
+  ): string {
+    const ledger = this.handEditsFor(key.documentId, b);
+    if (!ledger || (!Object.keys(ledger.layers).length && !ledger.removed?.length)) return incoming;
+    b.handEdits = ledger;
+    if (!state.seen && !state.fromSaved)
+      throw new Error(
+        `HAND_EDITS_UNREAD: the user changed "${b.name}" by hand (${few(describeHandEdits(b.html, ledger), 6)}) and you have not read the board since. Nothing was saved. Read it with design_read (boardId ${b.id}) and make the change on what it returns, keeping its data-aegis-node-id attributes. For a small change use a patch operation instead of resending the board.`,
+      );
+    const merged = mergeHandEdits(b.html, incoming, ledger, named, () => this.earlierContent(key.documentId, b));
+    if (merged.lost.length && !state.overwrite)
+      throw new Error(
+        `HAND_EDITS_OVERWRITE: this write would undo what the user changed by hand on "${b.name}": ${few(merged.lost)}. Nothing was saved. Keep these as design_read returns them (with their data-aegis-node-id), or change one with a patch operation. Only if the user asked for exactly this, send the operation again with overwriteHandEdits: true.`,
+      );
+    if (merged.kept.length || merged.replaced.length || merged.lost.length) {
+      const outcomeKey = `${key.sessionId} ${key.operationId}`;
+      const { html: _html, forget: _forget, unmoved: _unmoved, ...outcome } = merged;
+      this.handOutcomes.set(outcomeKey, [...(this.handOutcomes.get(outcomeKey) ?? []), { boardId: b.id, boardName: b.name, ...outcome }]);
+      if (this.handOutcomes.size > 200) this.handOutcomes.delete(this.handOutcomes.keys().next().value!);
+    }
+    // Saved on purpose over hand edits: what it undid is off the record (a write naming no layers undid all of it).
+    if (merged.lost.length)
+      b.handEdits = forgetHandEdits(ledger, merged.forget, !named.size, merged.unmoved) ?? { layers: {}, ...(ledger.origin ? { origin: ledger.origin } : {}) };
+    return merged.html === incoming ? incoming : sanitizeDesignHtml(merged.html);
+  }
+  /**
+   * A board's hand edits. A board last saved before they were recorded has
+   * no record on it (a board saved since always has one, if only an empty
+   * one): they are worked out from its recent versions, each save by the user
+   * recorded and each write by an agent settled, as it would have been at the
+   * time.
+   */
+  private handEditsFor(documentId: string, b: DesignBoard): DesignBoard["handEdits"] {
+    if (b.handEdits) return b.handEdits;
+    const known = this.traced.get(b.id);
+    if (known?.revision === b.contentRevision) return known.ledger;
+    const rows = this.db
+      .prepare("SELECT snapshot, author, summary FROM design_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1000")
+      .all(documentId) as { snapshot: string; author: string | null; summary: string | null }[];
+    // The versions that changed this board (or carry its record), oldest first: versions of
+    // other boards, the title or the canvas do not use up the window.
+    type Step = { o: Pick<DesignBoard, "id" | "handEdits"> & { contentHash: string }; row: (typeof rows)[number] };
+    let steps: Step[] = [];
+    for (const row of rows.reverse()) {
+      const o = (JSON.parse(row.snapshot).boards as Step["o"][]).find((x) => x.id === b.id);
+      if (o && (o.handEdits || o.contentHash !== steps.at(-1)?.o.contentHash)) steps.push({ o, row });
+    }
+    steps = steps.slice(-(HAND_EDIT_HISTORY + 1));
+    const read = this.db.prepare("SELECT html FROM design_content WHERE hash=?");
+    const htmlOf = (hash: string) => (read.get(hash) as { html: string } | undefined)?.html;
+    let ledger: DesignBoard["handEdits"];
+    let last: string | undefined;
+    // What the record was at each content the board has had: going back to one (undo, restore) goes back to its record.
+    const at = new Map<string, DesignBoard["handEdits"]>();
+    for (const { o, row } of steps) {
+      if (o.handEdits) ledger = o.handEdits;
+      else if (last && o.contentHash !== last) {
+        const byUser = !!row.author && JSON.parse(row.author).kind === "user";
+        // Undo, redo and restore put a whole earlier board back, record and all; the same
+        // content reached by editing (typing a text back) is a hand edit like any other.
+        if (at.has(o.contentHash) && (!byUser || /^(?:Undo|Redo) · |^Restored /.test(row.summary ?? ""))) ledger = at.get(o.contentHash);
+        else {
+          const [before, after] = [htmlOf(last), htmlOf(o.contentHash)];
+          if (before && after) ledger = byUser ? recordHandEdits(ledger, before, after) : settleHandEdits(ledger, before, after);
+        }
+      }
+      last = o.contentHash;
+      at.set(last, ledger);
+    }
+    this.traced.set(b.id, { revision: b.contentRevision, ledger });
+    if (this.traced.size > 500) this.traced.delete(this.traced.keys().next().value!);
+    return ledger;
+  }
+  /** What a board held in its recent versions, newest first (the current one left out). */
+  private earlierContent(documentId: string, b: DesignBoard, limit = HAND_EDIT_HISTORY): string[] {
+    const rows = this.db
+      .prepare("SELECT snapshot FROM design_revisions WHERE document_id=? ORDER BY revision DESC LIMIT 1000")
+      .all(documentId) as { snapshot: string }[];
+    // A copy's past is also what the boards it was copied from held.
+    const ids = new Set([b.id, ...(b.handEdits?.origin ?? [])]);
+    const hashes = new Set<string>();
+    for (const row of rows) {
+      for (const o of JSON.parse(row.snapshot).boards as { id: string; contentHash: string }[]) if (ids.has(o.id)) hashes.add(o.contentHash);
+      if (hashes.size > limit) break;
+    }
+    const read = this.db.prepare("SELECT html FROM design_content WHERE hash=?");
+    return [...hashes].map((h) => (read.get(h) as { html: string } | undefined)?.html).filter((html): html is string => !!html && html !== b.html);
+  }
+  /** The board's hand edits in words (for an agent reading it). */
+  handEditsOf(documentId: string, board: DesignBoard): string[] {
+    return describeHandEdits(board.html, this.handEditsFor(documentId, board));
+  }
   update(
     sessionId: string,
     input: DesignUpdate,
     signal?: AbortSignal,
     author: DesignAuthor = DEFAULT_AGENT_AUTHOR,
     request?: string | DesignRequest,
+    /** `fromSaved`: operations (by index) the app made from the boards as saved, not the agent from its own markup. */
+    options: { fromSaved?: ReadonlySet<number> } = {},
   ) {
     const ops = operations.parse(input.operations);
+    const byAgent = author.kind === "agent";
+    /** A board's content moves on. An agent that had read the board knows what it wrote over it (once the write is saved). */
+    const revise = (b: DesignBoard, html: string) => {
+      const key = `${sessionId} ${b.id}`;
+      if (byAgent && (seenAfter.get(key) ?? this.shown.get(key)) === b.contentRevision) seenAfter.set(key, b.contentRevision + 1);
+      b.html = html;
+      b.contentRevision++;
+    };
+    /** Board markup changed: hand edits are recorded for the user, settled for an agent. */
+    const write = (b: DesignBoard, html: string) => {
+      const known = this.handEditsFor(input.documentId, b);
+      const ledger = byAgent ? settleHandEdits(known, b.html, html) : recordHandEdits(known, b.html, html);
+      // Always a record, so a board saved here is never worked out from history again.
+      const origin = b.handEdits?.origin;
+      b.handEdits = { ...(ledger ?? { layers: {} }), ...(origin ? { origin } : {}) };
+      revise(b, html);
+    };
+    /**
+     * How an agent's markup gets its layer ids on this board, or undefined when nothing
+     * points at the board's ids and it is numbered as it comes.
+     *
+     * Comments point at layers by id: those ids stay on their layer or on none. On a board
+     * with hand edits on record, no layer that comes without an id is numbered onto an id
+     * the board or the record uses either (a layer the user deleted included): a layer of
+     * the write is then one of those only by naming it.
+     */
+    const idRules = (d: DesignDocument, b: DesignBoard): LayerIdRules | undefined => {
+      if (!byAgent) return undefined;
+      const anchored = [...new Set(d.comments.filter((c) => c.boardId === b.id).flatMap((c) => [c.anchor.nodeId, ...(c.anchor.nodeIds ?? [])]))].filter(
+        (id): id is string => !!id,
+      );
+      const ledger = this.handEditsFor(input.documentId, b);
+      const recorded = !!ledger && (Object.keys(ledger.layers).length > 0 || !!ledger.removed?.length);
+      if (!recorded && !anchored.length) return undefined;
+      const reserved = recorded ? [...explicitLayerIds(b.html), ...Object.keys(ledger!.layers), ...(ledger!.removed ?? [])] : [];
+      return { saved: b.html, anchored, reserved, byPlace: !recorded };
+    };
+    /** What the agent will have seen of each board if this write is saved; nothing if it is not. */
+    const seenAfter = new Map<string, number>();
+    const seenNow = (b: DesignBoard) => (seenAfter.get(`${sessionId} ${b.id}`) ?? this.shown.get(`${sessionId} ${b.id}`)) === b.contentRevision;
+    const outcomeKey = `${sessionId} ${input.operationId}`;
     const asked = typeof request === "string" ? { prompt: request } : request;
     const meta: DesignWriteMeta = {
       author,
@@ -989,7 +1206,7 @@ export class DesignRepository {
       prompt: asked?.prompt,
       requestId: asked?.id,
     };
-    return this.mutate(
+    const save = () => this.mutate(
       sessionId,
       input.operationId,
       { documentId: input.documentId, operations: input.operations, summary: input.summary, commentId: input.commentId },
@@ -997,7 +1214,9 @@ export class DesignRepository {
       () => {
         const d = this.read(sessionId, input.documentId);
         if (!meta.summary?.trim()) meta.summary = summarizeOperations(ops, d);
-        for (const op of ops) {
+        this.handOutcomes.delete(outcomeKey);
+        seenAfter.clear();
+        for (const [index, op] of ops.entries()) {
           if (op.type === "canvas") {
             if (d.revision !== op.expectedRevision) conflict();
             if (op.pages !== undefined) d.pages = op.pages;
@@ -1047,28 +1266,31 @@ export class DesignRepository {
           )
             conflict();
           if (op.type === "content") {
-            b.html = componentHtml(op.html, op.js, op.props);
-            b.contentRevision++;
+            const { html, named } = componentMarkup(op.html, op.js, op.props, idRules(d, b));
+            write(
+              b,
+              byAgent
+                ? this.overHandEdits({ sessionId, documentId: input.documentId, operationId: input.operationId }, b, html, named, {
+                    seen: seenNow(b),
+                    overwrite: op.overwriteHandEdits === true,
+                    fromSaved: options.fromSaved?.has(index) === true,
+                  })
+                : html,
+            );
           }
-          if (op.type === "logic") {
-            b.html = sanitizeDesignHtml(setDesignLogic(b.html, op.js));
-            b.contentRevision++;
-          }
-          if (op.type === "logic_patch") {
-            b.html = sanitizeDesignHtml(patchDesignLogic(b.html, op.find, op.replace));
-            b.contentRevision++;
-          }
-          if (op.type === "props") {
-            b.html = sanitizeDesignHtml(setDesignProps(b.html, op.props));
-            b.contentRevision++;
-          }
+          if (op.type === "logic") revise(b, sanitizeDesignHtml(setDesignLogic(b.html, op.js)));
+          if (op.type === "logic_patch") revise(b, sanitizeDesignHtml(patchDesignLogic(b.html, op.find, op.replace)));
+          if (op.type === "props") revise(b, sanitizeDesignHtml(setDesignProps(b.html, op.props)));
           if (op.type === "patch") {
             const at = b.html.indexOf(op.find);
             if (at < 0) throw new Error("PATCH_NOT_FOUND: read the board and use its exact current HTML.");
             if (b.html.indexOf(op.find, at + 1) >= 0)
               throw new Error("PATCH_AMBIGUOUS: include more surrounding HTML for a unique match.");
-            b.html = sanitizeDesignHtml(expandDesignIcons(b.html.slice(0, at) + op.replace + b.html.slice(at + op.find.length)));
-            b.contentRevision++;
+            const rules = idRules(d, b);
+            let patched = sanitizeDesignHtml(expandDesignIcons(b.html.slice(0, at) + op.replace + b.html.slice(at + op.find.length)), { normalizeLayers: false });
+            // A layer's markup copied in by the patch: the layer that was there keeps its id.
+            if (rules) patched = settleRepeatedIds(b.html, patched);
+            write(b, normalizeDesignLayers(patched, rules && [...rules.anchored, ...rules.reserved]));
           }
           if (op.type === "placement") {
             const { type, boardId, expectedRevision, ...patch } = op;
@@ -1081,6 +1303,8 @@ export class DesignRepository {
           if (op.type === "duplicate")
             d.boards.push({
               ...b,
+              // A copy has no versions of its own: it takes the record, and remembers whose past is its own.
+              handEdits: { ...(this.handEditsFor(input.documentId, b) ?? { layers: {} }), origin: [b.id, ...(b.handEdits?.origin ?? [])].slice(0, 8) },
               id: `brd_${randomUUID()}`,
               name: copyBoardName(b.name, d.boards),
               x: b.x + b.width + 80,
@@ -1088,10 +1312,23 @@ export class DesignRepository {
               placementRevision: 1,
             });
         }
+        // History says so when a write went over hand edits it could not keep.
+        const dropped = this.handEditOutcome(sessionId, input.operationId).reduce((n, o) => n + o.lost.length, 0);
+        if (dropped) meta.summary = `${(meta.summary ?? "").trim().slice(0, 130)} · ${dropped} hand edit${dropped === 1 ? "" : "s"} not kept`;
         return d;
       },
       signal,
     );
+    let saved: DesignDocument;
+    try {
+      saved = save();
+    } catch (error) {
+      // Rolled back: the write told nobody anything.
+      this.handOutcomes.delete(outcomeKey);
+      throw error;
+    }
+    for (const [key, revision] of seenAfter) this.shown.set(key, revision);
+    return saved;
   }
   history(sessionId: string, documentId: string): DesignRevisionInfo[] {
     this.owner(sessionId, documentId);

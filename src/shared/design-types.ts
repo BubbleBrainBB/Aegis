@@ -1,3 +1,4 @@
+import type { BoardHandEdits } from "./design-hand-edits";
 import type { DesignMark } from "./design-marks";
 
 export interface DesignPage {
@@ -21,12 +22,16 @@ export interface DesignBoard {
   html: string;
   /** Missing or stale membership belongs to the first page (legacy documents). */
   pageId?: string;
+  /** What the user changed by hand since an agent last set it, so a whole-board write keeps it. */
+  handEdits?: BoardHandEdits;
 }
 export interface DesignAnchor {
   nodeId?: string;
   computedStyles?: Record<string, string>;
   text?: string;
   rect?: { x: number; y: number; width: number; height: number };
+  /** Where the layer's own text sits, when the layer also holds other layers (canvas only, never stored). */
+  textRect?: { x: number; y: number; width: number; height: number };
   /** Where the comment was clicked, relative to the layer's top-left. */
   offset?: { x: number; y: number };
   /** An area comment: `rect` is the region, `nodeIds` the layers inside it. */
@@ -161,7 +166,16 @@ export type DesignOperation =
       pageId?: string;
     }
   | { type: "patch"; boardId: string; expectedRevision: number; find: string; replace: string }
-  | { type: "content"; boardId: string; expectedRevision: number; html: string; js?: string; props?: Record<string, unknown> }
+  | {
+      type: "content";
+      boardId: string;
+      expectedRevision: number;
+      html: string;
+      js?: string;
+      props?: Record<string, unknown>;
+      /** An agent's write that undoes hand edits on record, sent that way because the user asked for it. */
+      overwriteHandEdits?: boolean;
+    }
   | { type: "logic"; boardId: string; expectedRevision: number; js: string }
   | { type: "logic_patch"; boardId: string; expectedRevision: number; find: string; replace: string }
   | { type: "props"; boardId: string; expectedRevision: number; props: Record<string, unknown> | null }

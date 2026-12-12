@@ -80,7 +80,7 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   await js('(()=>{const e=document.querySelector(".design-inline-text");e.textContent="Free to start";e.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))})()');
   await until(() => doc().revision === rev0 + 1, "text saved");
   const html = home().html;
-  assert(/<\/p>\s*<p data-aegis-node-id="aegis-layer-\d+">Free to start<\/p>\s*<button/.test(html), "new paragraph between the intro and the button: " + html.slice(Math.max(0, html.indexOf("Free to start") - 300), html.indexOf("Free to start") + 200));
+  assert(/<\/p>\s*<p data-aegis-node-id="aegis-layer-[a-z0-9]+">Free to start<\/p>\s*<button/.test(html), "new paragraph between the intro and the button: " + html.slice(Math.max(0, html.indexOf("Free to start") - 300), html.indexOf("Free to start") + 200));
   await until(() => js('(Object.values(qa.design.getState().selections).find(Boolean)?.label??"").split(" · ")[0].startsWith("p")'), "new text selected");
   assert.equal(repo.history(sessionId, documentId)[0].summary, "Added text to Home");
 

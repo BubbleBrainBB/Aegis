@@ -21,6 +21,8 @@ const attrs = new Set(
 export interface SanitizeDesignHtmlOptions {
   /** Whether to ensure every board element has a data-aegis-node-id. Default true. */
   normalizeLayers?: boolean;
+  /** Layer ids an element that comes without one must not be given (they are another layer's). */
+  reservedLayerIds?: Iterable<string>;
 }
 export function looksEscapedMarkup(html: string): boolean {
   const escaped = (html.match(/&lt;\/?[a-z][a-z0-9-]*(?:\s|&gt;|\/)/gi) ?? []).length;
@@ -83,5 +85,5 @@ export function sanitizeDesignHtml(html: string, options: SanitizeDesignHtmlOpti
   }
   clean(doc);
   const serialized = serialize(doc);
-  return options.normalizeLayers === false ? serialized : normalizeDesignLayers(serialized);
+  return options.normalizeLayers === false ? serialized : normalizeDesignLayers(serialized, options.reservedLayerIds);
 }
