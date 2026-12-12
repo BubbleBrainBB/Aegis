@@ -13,6 +13,7 @@ import { BotAvatar } from '../bots/BotAvatar';
 import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
 import { taskTab } from '../../utils/right-utility-tabs';
+import { taskNumberLabel } from '../../utils/task-mentions';
 import { openTaskBeside } from '../../utils/task-state';
 import { Loader2 } from '../icons';
 import { TaskStateIcon } from '../TaskStatusMenu';
@@ -32,11 +33,30 @@ export function MainBotTaskStateIcon({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * A task's fixed number after its title in the bot's conversation, in the
+ * quieter text of a detail: the title stays the name, and may be cut short
+ * before the number is. Draws nothing for a task without a number here.
+ */
+export function MainBotTaskNumber({ label }: { label: string | null }) {
+  if (!label) return null;
+  return (
+    <>
+      {/* Not drawn between the items of a row; it keeps title and number apart where the text is read or copied. */}
+      {' '}
+      <span className="flex-shrink-0 font-normal tabular-nums text-[var(--text-muted)]" data-main-bot-task-number>
+        {label}
+      </span>
+    </>
+  );
+}
+
+/**
  * A Markdown `aegis://sessions/<id>` link. In the main bot's conversation a
  * recognized task link carries the task's state icon, displays its live
  * `session.title` (falling back to `children` when empty) so labels stay in
- * sync with the sidebar and renames, and opens the task beside the chat.
- * Elsewhere, or when the task is missing, it stays a plain session link.
+ * sync with the sidebar and renames, then the task's number, and opens the
+ * task beside the chat. Elsewhere, or when the task is missing, it stays a
+ * plain session link.
  */
 export function MarkdownSessionLink({
   href,
@@ -54,6 +74,10 @@ export function MarkdownSessionLink({
     const session = state.sessions[sessionId];
     return session ? (session.title?.trim() ?? '') : null;
   });
+  const linkedTaskNumber = useAppStore((state) => {
+    if (!chatSessionId || state.mainBotSessionId !== chatSessionId) return null;
+    return taskNumberLabel(state.sessions[sessionId]);
+  });
 
   if (linkedTaskTitle !== null) {
     return (
@@ -61,7 +85,7 @@ export function MarkdownSessionLink({
         href={href}
         className="md-app-link md-task-link"
         data-main-bot-task-link={sessionId}
-        title={linkedTaskTitle || undefined}
+        title={[linkedTaskTitle, linkedTaskNumber].filter(Boolean).join(' ') || undefined}
         onClick={(event) => {
           event.preventDefault();
           openTaskBeside(sessionId, event);
@@ -69,6 +93,7 @@ export function MarkdownSessionLink({
       >
         <span className="md-task-link-icon"><MainBotTaskStateIcon sessionId={sessionId} /></span>
         <span className="md-link-label">{linkedTaskTitle || children}</span>
+        <MainBotTaskNumber label={linkedTaskNumber} />
       </a>
     );
   }
@@ -106,9 +131,10 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
     return named ? (state.bots.find((entry) => entry.name.toLowerCase() === named) ?? null) : null;
   });
   const title = session?.title || result.title || field(input, 'title') || 'a task';
+  const number = taskNumberLabel(session);
   const starting = !sessionId;
   const standing = starting ? 'Starting' : label;
-  const facts = [standing, bot?.name, result.agent, result.project, result.device].filter(Boolean).join(' · ');
+  const facts = [number, standing, bot?.name, result.agent, result.project, result.device].filter(Boolean).join(' · ');
   return (
     <button
       type="button"
@@ -119,7 +145,7 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
       onClick={(event) => openTaskBeside(sessionId, event)}
       disabled={!session}
       title={facts}
-      aria-label={`${title} · ${standing}`}
+      aria-label={`${[title, number].filter(Boolean).join(' ')} · ${standing}`}
       aria-pressed={showing}
       data-main-bot-task={sessionId || 'starting'}
     >
@@ -129,6 +155,7 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
         <MainBotTaskStateIcon sessionId={sessionId} />
       )}
       <span className="min-w-0 truncate text-[var(--text-primary)]">{title}</span>
+      <MainBotTaskNumber label={number} />
       {needsYou ? (
         <span className="flex-shrink-0 text-[12px] font-medium text-[var(--warning)]" data-main-bot-task-needs-you>{NEEDS_YOU_LABEL}</span>
       ) : bot ? (

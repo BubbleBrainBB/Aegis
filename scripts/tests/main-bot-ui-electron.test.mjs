@@ -8,7 +8,9 @@ import { createServer } from 'vite';
 // conversation is not a task in the Active list, a task it started draws as a
 // chip with the task's state icon and its agent that opens it beside the
 // conversation (here or on another Mac), a message or a stop is one line, and
-// a link to a task in the bot's reply carries the state icon too. A task
+// a link to a task in the bot's reply carries the state icon too. Each of
+// them names a task of this device with its number after the title (#12), which
+// a long title is cut short before. A task
 // that waits on the person says so in words on its chip and its row, and a
 // workflow one of the bot's tasks prepared is started or called off from a
 // card in the conversation.
@@ -42,15 +44,19 @@ const now=Date.now();const min=60000;
 const remote='rh-aaaaaaaaaaaa-s1';
 const linked='11111111-1111-4111-8111-111111111111';
 const botTask='33333333-3333-4333-8333-333333333333';
+const longTask='44444444-4444-4444-8444-444444444444';
+const longTitle='Rework the onboarding flow so that the first-run panel, the default runtime setup and the agent picker all agree on one layout';
 const rows=[
  ['main','Aegis',{status:'idle',isChat:true,provider:'bubble'},0],
- ['t1','Fix black screen after rotation',{status:'running'},2],
- ['t2','Bump Electron to 39',{status:'idle',permissionRequests:[{toolUseId:'p1',toolName:'Bash',input:{command:'npm i'}}]},18],
- ['t3','Write release notes',{status:'completed'},30],
- [remote,'Run the nightly regression',{status:'running',device:{id:'aaaaaaaaaaaa',name:'Mac mini',online:true}},6],
- [linked,'Ship the docs',{status:'completed'},40],
- [botTask,'Fix archived task',{status:'completed'},45],
- ['t4','Bump the Bubble SDK',{status:'completed',runtimeNotice:'completed'},3],
+ ['t1','Fix black screen after rotation',{status:'running',number:12},2],
+ ['t2','Update the shell to 39',{status:'idle',permissionRequests:[{toolUseId:'p1',toolName:'Bash',input:{command:'npm i'}}]},18],
+ ['t3','Write release notes',{status:'completed',number:30},30],
+ // A task on another device: the number that device gave it is not one of this device's, and is not shown.
+ [remote,'Run the nightly regression',{status:'running',number:12,device:{id:'aaaaaaaaaaaa',name:'Remote host',online:true}},6],
+ [linked,'Ship the docs',{status:'completed',number:41},40],
+ [botTask,'Fix archived task',{status:'completed',number:45},45],
+ ['t4','Update the runtime SDK',{status:'completed',runtimeNotice:'completed',number:9},3],
+ [longTask,longTitle,{status:'completed',number:128},55],
  ['t5','Tidy the changelog',{status:'completed',runtimeNotice:'completed'},50],
 ];
 const member=(key,role,agent,provider,extra={})=>({key,role,agent,provider,model:null,modelLabel:null,focus:null,source:'user',permissionMode:null,permissionModeIsDefault:false,readOnlyMechanism:role==='implementer'?null:'confinedSandbox',degraded:[],unverified:false,currentSessionId:null,...extra});
@@ -69,7 +75,7 @@ const liveRetryModel={state:'running',title:'Working',summary:'Working',toolCoun
  {id:'th1',type:'thinking',summary:'Retrying with #id',detail:'Retrying',state:'completed'},
  {id:'ms1',type:'task',toolName:'message_task',kind:'subagent',summary:'Sent to #12',status:'success',sourceMessageUuid:'step-2',block:{type:'tool_use',id:'ms1',name:'message_task',input:{task:'#12',message:'hi'}},result:{type:'tool_result',tool_use_id:'ms1',content:JSON.stringify({id:'#12',sessionId:linked,title:'Ship the docs'}),is_error:false}},
 ]};
-const started=(sessionId,title,extra={})=>JSON.stringify({sessionId,title,agent:'Claude',device:'MacBook',project:'coworker',...extra});
+const started=(sessionId,title,extra={})=>JSON.stringify({sessionId,title,agent:'Agent',device:'Laptop',project:'coworker',...extra});
 // As the bot's conversation mounts them: held back while the bot's own turn runs.
 // A trace that renders nothing at first and gets entries later (the end of a turn) keeps the same hooks.
 function GrowingTrace(){const [model,setModel]=React.useState({...liveRetryModel,state:'completed',entries:[]});window.qa.growTrace=()=>setModel({...liveRetryModel,state:'completed'});return <AssistantWorkstream model={model}/>}
@@ -80,11 +86,11 @@ function Harness(){
  <main style={{flex:1,padding:'20px 28px',overflow:'auto'}}>
   <div data-qa="rows" style={{maxWidth:560}}>
    <MainBotTaskChip input={{title:'Fix black screen after rotation',prompt:'x'}} resultText={started('t1','Fix black screen after rotation')}/>
-   <MainBotTaskChip input={{title:'Bump Electron to 39',prompt:'x'}} resultText={started('t2','Bump Electron to 39')}/>
+   <MainBotTaskChip input={{title:'Update the shell to 39',prompt:'x'}} resultText={started('t2','Update the shell to 39')}/>
    <MainBotTaskChip input={{title:'Write release notes',prompt:'x'}} resultText={started('t3','Write release notes')}/>
    <MainBotTaskChip input={{title:'Nightly',prompt:'x'}} resultText={started(remote,'Nightly',{agent:'Codex',device:'Mac mini',project:'server'})}/>
    <MainBotTaskChip input={{title:'Tidy the docs',prompt:'x'}} resultText={null}/>
-   <MainBotTaskChip input={{title:'Bump the Bubble SDK',prompt:'x'}} resultText={started('t4','Bump the Bubble SDK')}/>
+   <MainBotTaskChip input={{title:'Update the runtime SDK',prompt:'x'}} resultText={started('t4','Update the runtime SDK')}/>
    <MainBotTaskLine toolName="start_task" input={{title:'Fix black screen after rotation',prompt:'x'}} resultText={started('t1','Fix black screen after rotation')} failed={false} pending={false}/>
    <MainBotTaskLine toolName="start_task" input={{title:'Tidy the docs',prompt:'x'}} resultText={null} failed={false} pending={true}/>
    <MainBotTaskLine toolName="start_task" input={{title:'Deploy',prompt:'x'}} resultText="Mac mini is offline, so nothing can start there now." failed={true} pending={false}/>
@@ -100,7 +106,7 @@ function Harness(){
   </div>
   <div data-qa="live-retry" style={{maxWidth:560}}><AssistantWorkstream model={liveRetryModel} live/></div>
   <div data-qa="growing-trace" style={{maxWidth:560}}><GrowingTrace/></div>
-  <div data-qa="waits" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'Bump the Bubble SDK',message:'Have Codex review it'}} resultText={started('t4','Bump the Bubble SDK')} failed={false} pending={false}/></div>
+  <div data-qa="waits" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'Update the runtime SDK',message:'Request a review'}} resultText={started('t4','Update the runtime SDK')} failed={false} pending={false}/></div>
   <div data-qa="cards" style={{maxWidth:560}}><Cards/></div>
   <Toaster/>
   <div data-qa="returned" style={{maxWidth:560}}>
@@ -113,12 +119,22 @@ function Harness(){
   <div data-qa="fresh-auto" style={{maxWidth:560}}><MessageCard sessionId="main" message={{type:'system',subtype:'context_refreshed',uuid:'fresh-2',session_id:'main',trigger:'auto',createdAt:now}}/></div>
   <div data-qa="fresh" style={{maxWidth:560}}><MessageCard sessionId="main" message={{type:'system',subtype:'context_refreshed',uuid:'fresh-1',session_id:'main',createdAt:now}}/></div>
   <div data-qa="here" style={{maxWidth:560}}><MessageCard sessionId="main" message={{type:'user_prompt',prompt:'Follow-up task: Fix empty file names',workflowPrompt:'follow-up',createdAt:now}}/></div>
+  <div data-qa="long" style={{width:360}}>
+   <div data-long="chip"><MainBotTaskChip input={{title:'Rework',prompt:'x'}} resultText={started(longTask,longTitle)}/></div>
+   <div data-long="link" className="markdown-content"><DesignLinkSessionContext.Provider value="main"><StructuredResponse content={'[A task that is gone](aegis://sessions/22222222-2222-4222-8222-222222222222) ['+'the rework](aegis://sessions/'+longTask+')'} streaming={false}/></DesignLinkSessionContext.Provider></div>
+   <div data-long="status"><MainBotTaskLine toolName="set_task_status" input={{task:'#128',status:'completed'}} resultText={JSON.stringify({sessionId:longTask,title:longTitle,status:'completed'})} failed={false} pending={false}/></div>
+   <div data-long="stop"><MainBotTaskLine toolName="stop_task" input={{task:'#128'}} resultText={started(longTask,longTitle)} failed={false} pending={false}/></div>
+   <div data-long="message"><MainBotTaskLine toolName="message_task" input={{task:'#128',message:'hi'}} resultText={started(longTask,longTitle)} failed={false} pending={false}/></div>
+   <div data-long="unknown"><MainBotTaskLine toolName="stop_task" input={{task:'#777'}} resultText="There is no task #777 on this device." failed={true} pending={false}/></div>
+   <div data-long="remote"><MainBotTaskLine toolName="stop_task" input={{task:remote}} resultText={started(remote,'Run the nightly regression')} failed={false} pending={false}/></div>
+  </div>
  </main></div></Tooltip.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 `;
 const main = `
 const {app,BrowserWindow,ipcMain}=require('electron');
+const longTitle=${JSON.stringify('Rework the onboarding flow so that the first-run panel, the default runtime setup and the agent picker all agree on one layout')};
 const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');
 app.setPath('userData',path.join(__dirname,'profile'));fs.mkdirSync(app.getPath('userData'),{recursive:true});
 const root=process.env.QA_ROOT;
@@ -151,21 +167,27 @@ app.whenReady().then(async()=>{
   // A started task: a chip with the state icon My Tasks shows, the title and the agent; what it runs on is in the tooltip.
   const rows=await js('[...document.querySelectorAll("button[data-main-bot-task]")].map(e=>({id:e.dataset.mainBotTask,text:e.textContent,title:e.title,icon:(e.querySelector("[role=img]")||{getAttribute:()=>null}).getAttribute("aria-label"),disabled:e.disabled}))');
   assert.deepEqual(rows.map(r=>[r.id,r.text,r.icon,r.disabled]),[
-   ['t1','Fix black screen after rotationClaude','Running',false],
-   ['t2','Bump Electron to 39Needs you','Needs input',false],
-   ['t3','Write release notesClaude','Completed',false],
+   ['t1','Fix black screen after rotation #12Agent','Running',false],
+   ['t2','Update the shell to 39Needs you','Needs input',false],
+   ['t3','Write release notes #30Agent','Completed',false],
    ['rh-aaaaaaaaaaaa-s1','Run the nightly regressionCodex','Running',false],
    ['starting','Tidy the docs','Starting',true],
-   ['t4','Bump the Bubble SDKNeeds you','Needs input',false],
+   ['t4','Update the runtime SDK #9Needs you','Needs input',false],
+   ['44444444-4444-4444-8444-444444444444',longTitle+' #128Agent','Completed',false],
   ]);
+  // The number a task of this device is named by follows its title, on the chip and for a reader of it; a task
+  // without one, one on another device and one still starting show none.
+  assert.deepEqual(await js('[...document.querySelectorAll("button[data-main-bot-task]")].map(e=>(e.querySelector("[data-main-bot-task-number]")||{}).textContent||null)'),['#12',null,'#30',null,null,'#9','#128']);
+  assert.equal(await js('document.querySelector("button[data-main-bot-task=t1]").getAttribute("aria-label")'),'Fix black screen after rotation #12 · Running');
+  assert.equal(await js('document.querySelector("button[data-main-bot-task=t2]").getAttribute("aria-label")'),'Update the shell to 39 · Needs input');
   // A task that waits on the person says so in words, in place of the agent on its chip and of the age on its row;
   // one whose prepared workflow waits to be started is such a task.
   assert.deepEqual(await js('["t1","t2","t4"].map(id=>{const row=document.querySelector("[data-active-tasks] [data-session-id="+id+"]");return [(row.querySelector("[data-task-needs-you]")||{}).textContent||null,!!row.querySelector("[data-task-age]"),row.dataset.taskState]})'),
    [[null,true,'running'],['Needs you',false,'needs-input'],['Needs you',false,'needs-input']]);
   assert.equal(await js('document.querySelector("[data-qa=waits] [data-main-bot-task-mark]").dataset.mainBotTaskMark'),'warning','a line to it carries the mark too');
-  assert.equal(rows[0].title,'Running · Claude · coworker · MacBook');
-  assert.equal(rows[1].title,'Needs input · Claude · coworker · MacBook');
-  assert.equal(rows[2].title,'Completed · Claude · coworker · MacBook');
+  assert.equal(rows[0].title,'#12 · Running · Agent · coworker · Laptop');
+  assert.equal(rows[1].title,'Needs input · Agent · coworker · Laptop');
+  assert.equal(rows[2].title,'#30 · Completed · Agent · coworker · Laptop');
   assert.equal(rows[3].title,'Running · Codex · server · Mac mini');
   assert.equal(rows[4].title,'Starting');
   // The chip is all a start draws: no line in the trace for it, started or still starting. A start that failed says why.
@@ -174,7 +196,8 @@ app.whenReady().then(async()=>{
 
   // A message reads as the main bot writing to the task: its face and name, "sent to", and the task (no bot does this one). A stop is one line of the trace.
   const lines=await js('[...document.querySelectorAll("[data-qa=rows] [data-main-bot-task-line]")].map(e=>e.textContent)');
-  assert.deepEqual(lines,['Aegissent toFix black screen after rotation','Stopped Fix black screen after rotation','Aegiscould not send toNope'+await js('(document.querySelector("[data-main-bot-message-error]")||{}).textContent||""')]);
+  assert.deepEqual(lines,['Aegissent toFix black screen after rotation #12','Stopped Fix black screen after rotation #12','Aegiscould not send toNope'+await js('(document.querySelector("[data-main-bot-message-error]")||{}).textContent||""')]);
+  assert.equal(await js('document.querySelector("[data-main-bot-task-line=message] button").getAttribute("aria-label")'),'Aegis sent to Fix black screen after rotation #12');
   assert.equal(await js('document.querySelector("[data-main-bot-task-line=message] [data-bot-avatar]").dataset.botAvatar'),'circle:black','the face of the main bot leads the line');
   assert.equal(await js('getComputedStyle(document.querySelector("[data-main-bot-task-line=message]")).alignItems'),'center','centered between the turns');
   assert.ok((await js('(document.querySelector("[data-main-bot-message-error]")||{}).textContent||""')).length>0,'a message that could not be sent says why');
@@ -182,7 +205,7 @@ app.whenReady().then(async()=>{
   // while keeping task title—not bot name—in the error text), strips model-only hints, and degrades malformed URIs.
   const failedLinkRows=await js('[...document.querySelectorAll("[data-qa=failed-link] [data-main-bot-task-line=message]")].map(e=>({row:e.firstElementChild.textContent,err:e.querySelector("[data-main-bot-message-error]").textContent}))');
   assert.deepEqual(failedLinkRows,[
-   {row:'Aegiscould not send toShip the docs',err:'There is no task "Ship the docs".'},
+   {row:'Aegiscould not send toShip the docs #41',err:'There is no task "Ship the docs".'},
    {row:'Aegiscould not send toa task',err:'That task could not be found.'},
    {row:'Aegiscould not send toHano',err:'There is no task "Fix archived task".'},
    {row:'Aegiscould not send toa task',err:'That task could not be found.'},
@@ -194,11 +217,11 @@ app.whenReady().then(async()=>{
   );
   // A live workstream suppresses superseded retries even across a thinking group split and omits them from FailureCount.
   const liveRetry=await js('({lines:[...document.querySelectorAll("[data-qa=live-retry] [data-main-bot-task-line=message]")].map(e=>e.textContent),failedBadges:document.querySelectorAll("[data-qa=live-retry] .trace-meta-error").length})');
-  assert.deepEqual(liveRetry,{lines:['Aegissent toShip the docs'],failedBadges:0});
+  assert.deepEqual(liveRetry,{lines:['Aegissent toShip the docs #41'],failedBadges:0});
 
   assert.equal(await js('document.querySelector("[data-qa=growing-trace]").childElementCount'),0,'an empty trace draws nothing');
   await js('window.qa.growTrace()');await delay(200);
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=growing-trace] [data-main-bot-task-line=message]")].map(e=>e.textContent)'),['Aegissent toShip the docs'],'the trace draws once it has entries');
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=growing-trace] [data-main-bot-task-line=message]")].map(e=>e.textContent)'),['Aegissent toShip the docs #41'],'the trace draws once it has entries');
 
   // A line to a task that is still working carries the same mark as its row; a stop does not.
   assert.equal(await js('(document.querySelector("[data-main-bot-task-line=message] [data-main-bot-task-mark]")||{dataset:{}}).dataset.mainBotTaskMark'),'working');
@@ -210,7 +233,21 @@ app.whenReady().then(async()=>{
 
   // A link to a task in the bot's reply carries the task's state icon; the same link elsewhere is a plain one.
   assert.equal(await js('document.querySelector("[data-qa=link] a[data-main-bot-task-link] [role=img]").getAttribute("aria-label")'),'Completed');
-  assert.equal(await js('document.querySelector("[data-qa=link] a").textContent'),'Ship the docs');
+  // It names the task by its title, then its number in the quieter text of a detail; a hover underlines the title alone.
+  assert.equal(await js('document.querySelector("[data-qa=link] a").textContent'),'Ship the docs #41');
+  assert.equal(await js('document.querySelector("[data-qa=link] a").title'),'Ship the docs #41');
+  assert.equal(await js('document.querySelector("[data-qa=link] a .md-link-label").textContent'),'Ship the docs');
+  assert.deepEqual(await js('(()=>{const a=document.querySelector("[data-qa=link] a");const n=a.querySelector("[data-main-bot-task-number]");const probe=document.createElement("span");probe.style.color="var(--text-muted)";a.parentElement.appendChild(probe);const muted=getComputedStyle(probe).color;probe.remove();return [getComputedStyle(n).color===muted,getComputedStyle(n).color===getComputedStyle(a.querySelector(".md-link-label")).color,getComputedStyle(n).fontWeight]})()'),[true,false,'400']);
+  assert.equal(await js('!!document.querySelector("[data-qa=plain-link] [data-main-bot-task-number]")'),false,'no number on the plain link of another conversation');
+  // A long title is cut short before its number is: on the chip, in a link and on a line of the trace the number stays whole, inside the column.
+  const long=await js('(()=>{const box=document.querySelector("[data-qa=long]").getBoundingClientRect();const of=(name,titleSel)=>{const root=document.querySelector("[data-long="+name+"]");const n=root.querySelector("[data-main-bot-task-number]");const t=root.querySelector(titleSel);const r=n.getBoundingClientRect();return [n.textContent,r.width>0&&r.right<=box.right+0.5&&n.scrollWidth<=n.clientWidth+1,t.scrollWidth>t.clientWidth]};return {chip:of("chip","button > span.truncate"),link:of("link","a[data-main-bot-task-link] .md-link-label"),status:of("status",".trace-line-title"),stop:of("stop",".trace-line-title"),message:of("message","span.truncate")}})()');
+  assert.deepEqual(long,{chip:['#128',true,true],link:['#128',true,true],status:['#128',true,true],stop:['#128',true,true],message:['#128',true,true]});
+  assert.equal(await js('document.querySelector("[data-long=status] [data-main-bot-task-line]").textContent'),'Marked '+longTitle+' #128Completed');
+  // A link to a task that is not known here keeps the words it was written with, and a task named by a number
+  // that is not a task of this device, or one on another device, gets no number after it.
+  assert.equal(await js('document.querySelectorAll("[data-long=link] a").length+":"+document.querySelectorAll("[data-long=link] [data-main-bot-task-number]").length'),'2:1');
+  assert.equal(await js('document.querySelector("[data-long=unknown] [data-main-bot-task-line]").textContent'),'Could not stop #777');
+  assert.equal(await js('document.querySelector("[data-long=remote] [data-main-bot-task-line]").textContent'),'Stopped Run the nightly regression');
   assert.equal(await js('!!document.querySelector("[data-qa=plain-link] a")&&!document.querySelector("[data-qa=plain-link] a[data-main-bot-task-link]")'),true,'no task link outside the bot');
 
   // A chip opens its task beside the conversation, also one on another Mac: the view stays where it is.
@@ -261,7 +298,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(decided,[['t4',{id:'w1',revision:2},true]]);
   await js('window.qa.workflows.getState().upsert({...window.qa.workflows.getState().runs.w1,status:"running",revision:3});0');await delay(200);
   assert.deepEqual(await card(),[]);
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=cards] [data-main-bot-task-line]")].map(e=>[e.dataset.mainBotTaskLine,e.textContent])'),[['workflow','Started the workflow of Bump the Bubble SDK']]);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=cards] [data-main-bot-task-line]")].map(e=>[e.dataset.mainBotTaskLine,e.textContent])'),[['workflow','Started the workflow of Update the runtime SDK #9']]);
   assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=t4]").dataset.taskState'),'running');
   assert.equal(await js('document.querySelector("[data-qa=cards] [data-main-bot-task-mark]").dataset.mainBotTaskMark'),'working','the line shows the workflow at work');
   await screenshot('4-workflow-started');

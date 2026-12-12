@@ -25,6 +25,15 @@ export function formatTaskNumber(number: number): string {
 }
 
 /**
+ * The number a task is shown with beside its title (`#128`), or null when it
+ * has none to show: numbers are per device, so a task on another device carries none
+ * here even when that device numbered it.
+ */
+export function taskNumberLabel(task: { number?: number; device?: unknown } | null | undefined): string | null {
+  return task && !task.device && task.number ? formatTaskNumber(task.number) : null;
+}
+
+/**
  * The `#query` the cursor sits at the end of. The `#` may follow any text
  * written without spaces (Chinese) but not a word, path, entity or file
  * mention it is part of (`C#`, `page#top`, `&#39;`, `@#notes`).

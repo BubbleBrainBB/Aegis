@@ -19,10 +19,12 @@ import { BotAvatar } from '../bots/BotAvatar';
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../store/useWorkflowStore';
 import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
+import { taskNumberLabel } from '../../utils/task-mentions';
 import { openTaskBeside } from '../../utils/task-state';
 import type { ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Eye, LoaderCircle, Play, Square } from '../icons';
 import { TraceLine } from '../TraceLine';
+import { MainBotTaskNumber } from './MainBotTaskChip';
 import { MainBotWaitLine } from './MainBotWaits';
 
 type Tone = 'none' | 'working' | 'warning' | 'danger';
@@ -126,6 +128,9 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
   });
   const sessionId = result.sessionId || session?.id || parsedRef.sessionId;
   const title = session?.title || result.title || field(input, 'title') || parsedRef.fallbackTitle || 'a task';
+  // The task's own number, after its title; not a second time when the number is all there is to name it by.
+  const ownNumber = taskNumberLabel(session);
+  const number = ownNumber && ownNumber !== title ? ownNumber : null;
   const workflowWaits = useWorkflowWaitingSessions().has(sessionId);
   // A workflow it started works on after its own turn has ended.
   const workflowRuns = useWorkflowRunningSessions().has(sessionId);
@@ -158,7 +163,7 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
   }
 
   if (kind === 'message') {
-    return <MessageLine title={title} sessionId={sessionId} canOpen={!failed && Boolean(session)} pending={pending} failed={failed} reason={failed ? resultText : null} mark={mark} standing={session ? state.label : null} />;
+    return <MessageLine title={title} number={number} sessionId={sessionId} canOpen={!failed && Boolean(session)} pending={pending} failed={failed} reason={failed ? resultText : null} mark={mark} standing={session ? state.label : null} />;
   }
 
   // The status the person had it set to: done, or back for their review.
@@ -176,7 +181,15 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
               {pending ? 'Marking' : failed ? 'Could not mark' : 'Marked'} <span className="text-[var(--text-secondary)]">{title}</span>
             </>
           }
-          meta={failed ? undefined : <span data-main-bot-task-status={status ?? undefined}>{label}</span>}
+          // The number sits with the facts after the title, so a long title is cut short before it is.
+          meta={
+            number || !failed ? (
+              <>
+                <MainBotTaskNumber label={number} />
+                {failed ? null : <span data-main-bot-task-status={status ?? undefined}>{label}</span>}
+              </>
+            ) : undefined
+          }
           tone={failed ? 'error' : 'default'}
           hint={failed && resultText ? resultText : undefined}
           onClick={canOpenTask ? (event: { metaKey: boolean; ctrlKey: boolean }) => openTaskBeside(sessionId, event) : undefined}
@@ -205,7 +218,14 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
             {verb} <span className="text-[var(--text-secondary)]">{title}</span>
           </>
         }
-        meta={failed || pending || stop ? undefined : mark}
+        meta={
+          number || !(failed || pending || stop) ? (
+            <>
+              <MainBotTaskNumber label={number} />
+              {failed || pending || stop ? null : mark}
+            </>
+          ) : undefined
+        }
         tone={failed ? 'error' : 'default'}
         hint={failed && resultText ? resultText : !failed && !pending && !stop && session ? state.label : undefined}
         onClick={canOpen ? (event: { metaKey: boolean; ctrlKey: boolean }) => openTaskBeside(sessionId, event) : undefined}
@@ -221,6 +241,7 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
  */
 function MessageLine({
   title,
+  number,
   sessionId,
   canOpen,
   pending,
@@ -230,6 +251,8 @@ function MessageLine({
   standing,
 }: {
   title: string;
+  /** The task's number (`#128`), when it has one on this device. */
+  number: string | null;
   sessionId: string;
   canOpen: boolean;
   pending: boolean;
@@ -244,6 +267,7 @@ function MessageLine({
   });
   const verb = pending ? 'sending to' : failed ? 'could not send to' : 'sent to';
   const to = bot ? bot.name : title;
+  const named = [title, number].filter(Boolean).join(' ');
   // A session link names the task, never the bot that owns it.
   const displayError = failed ? formatMainBotMessageError(reason, sessionId ? title : null) : null;
   const row = (
@@ -253,10 +277,11 @@ function MessageLine({
       <span className={cn('flex-shrink-0', failed ? 'text-[var(--error)]' : undefined)} data-main-bot-message-verb>{verb}</span>
       {bot ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={14} /> : null}
       <span className="min-w-0 truncate text-[var(--text-secondary)]" data-main-bot-message-to={bot ? bot.id : undefined}>{to}</span>
+      {bot ? null : <MainBotTaskNumber label={number} />}
       {failed || pending ? null : mark}
     </>
   );
-  const facts = [bot ? title : null, !failed && !pending ? standing : null, failed ? reason : null].filter(Boolean).join(' · ');
+  const facts = [bot ? named : null, !failed && !pending ? standing : null, failed ? reason : null].filter(Boolean).join(' · ');
   const className = 'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] leading-[18px] text-[var(--text-muted)]';
   return (
     <div className="my-2 flex flex-col items-center gap-0.5" data-main-bot-task-line="message">
@@ -265,7 +290,7 @@ function MessageLine({
           type="button"
           className={`${className} transition-colors hover:bg-[var(--sidebar-item-hover)]`}
           title={facts || undefined}
-          aria-label={`${MAIN_BOT_NAME} ${verb} ${to}${bot ? `: ${title}` : ''}`}
+          aria-label={`${MAIN_BOT_NAME} ${verb} ${bot ? `${to}: ${named}` : named}`}
           onClick={(event) => openTaskBeside(sessionId, event)}
         >
           {row}

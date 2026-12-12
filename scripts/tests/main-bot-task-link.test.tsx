@@ -1,6 +1,6 @@
-// Main bot Markdown task links: show live session.title (following renames),
-// fall back to original link text when missing or untitled, and leave other
-// links and conversations untouched.
+// Main bot Markdown task links: show live session.title (following renames)
+// and the task's number after it, fall back to original link text when
+// missing or untitled, and leave other links and conversations untouched.
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -15,6 +15,8 @@ const TASK_488 = 'c8c09875-2a50-4c5f-94ab-ddcc5f93ba43';
 const TASK_487 = '3d4498ef-26e8-458a-8eae-ece28fd3165a';
 const TASK_UNTITLED = '11111111-1111-4111-8111-111111111111';
 const TASK_MISSING = '99999999-9999-4999-8999-999999999999';
+const TASK_REMOTE = '22222222-2222-4222-8222-222222222222';
+const NUMBER_488 = '<span class="flex-shrink-0 font-normal tabular-nums text-[var(--text-muted)]" data-main-bot-task-number="true">#488</span>';
 
 // In Node SSR (renderToStaticMarkup), React calls useSyncExternalStore's
 // getServerSnapshot, which Zustand v5 binds to api.getInitialState(). Route
@@ -59,6 +61,7 @@ useAppStore.setState({
     [TASK_488]: {
       ...baseSession,
       id: TASK_488,
+      number: 488,
       isDraft: false,
       title: '评估侧边栏能否移除 Active',
       status: 'completed',
@@ -88,6 +91,20 @@ useAppStore.setState({
       permissionRequests: [],
       updatedAt: now,
       createdAt: now - 4_000,
+    },
+    // A task on another device, which that device numbered 488 too.
+    [TASK_REMOTE]: {
+      ...baseSession,
+      id: TASK_REMOTE,
+      number: 488,
+      device: { id: 'aaaaaaaaaaaa', name: 'Remote host', online: true },
+      isDraft: false,
+      title: 'Run the nightly regression',
+      status: 'completed',
+      messages: [],
+      permissionRequests: [],
+      updatedAt: now,
+      createdAt: now - 3_000,
     },
   },
 });
@@ -128,8 +145,9 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.ok(html1.includes('class="md-app-link md-task-link"'), html1);
   assert.ok(html1.includes('class="md-task-link-icon"'), html1);
   assert.ok(html1.includes('aria-label="Completed"'), html1);
-  assert.ok(html1.includes('title="评估侧边栏能否移除 Active"'), html1);
-  assert.ok(html1.includes('<span class="md-link-label">评估侧边栏能否移除 Active</span>'), html1);
+  assert.ok(html1.includes('title="评估侧边栏能否移除 Active #488"'), html1);
+  // The title stays whole as the label; the task's number follows it as a detail of its own, inside the link.
+  assert.ok(html1.includes(`<span class="md-link-label">评估侧边栏能否移除 Active</span> ${NUMBER_488}</a>`), html1);
   assert.ok(!html1.includes('Hano 的评估'), 'shorthand label is replaced by live session title');
 
   const html2 = renderInSession(
@@ -144,8 +162,17 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
     `Hano 汇报已在[交接摘要任务](aegis://sessions/${TASK_487})中修复。`
   );
   assert.ok(html3.includes(`data-main-bot-task-link="${TASK_487}"`), html3);
-  assert.ok(html3.includes('<span class="md-link-label">去掉 Agent 切换时可见的交接摘要</span>'), html3);
+  // A task without a number is named as before.
+  assert.ok(html3.includes('<span class="md-link-label">去掉 Agent 切换时可见的交接摘要</span></a>'), html3);
+  assert.ok(html3.includes('title="去掉 Agent 切换时可见的交接摘要"'), html3);
+  assert.ok(!html3.includes('data-main-bot-task-number'), html3);
   assert.ok(!html3.includes('交接摘要任务'), html3);
+
+  // A task on another device keeps its title and state, and takes no number here: this device's #488 is another task.
+  const remoteHtml = renderInSession(MAIN_ID, `[the nightly run](aegis://sessions/${TASK_REMOTE}) 已完成。`);
+  assert.ok(remoteHtml.includes(`data-main-bot-task-link="${TASK_REMOTE}"`), remoteHtml);
+  assert.ok(remoteHtml.includes('<span class="md-link-label">Run the nightly regression</span></a>'), remoteHtml);
+  assert.ok(!remoteHtml.includes('data-main-bot-task-number'), remoteHtml);
 }
 
 // 2. Live session rename notifies MarkdownSessionLink's store subscription and
@@ -179,8 +206,9 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
     MAIN_ID,
     `[Hano 的评估](aegis://sessions/${TASK_488})发现，Bots 和 Active 目前没有重复列任务。`
   );
-  assert.ok(renamedHtml.includes('title="侧边栏 Active 精简方案"'), renamedHtml);
-  assert.ok(renamedHtml.includes('<span class="md-link-label">侧边栏 Active 精简方案</span>'), renamedHtml);
+  // A rename changes the title; the number is the task's for good.
+  assert.ok(renamedHtml.includes('title="侧边栏 Active 精简方案 #488"'), renamedHtml);
+  assert.ok(renamedHtml.includes(`<span class="md-link-label">侧边栏 Active 精简方案</span> ${NUMBER_488}</a>`), renamedHtml);
   assert.ok(!renamedHtml.includes('评估侧边栏能否移除 Active'), renamedHtml);
 }
 
@@ -194,6 +222,7 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.ok(!missingHtml.includes('md-task-link-icon'), missingHtml);
   assert.ok(missingHtml.includes('class="md-app-link"'), missingHtml);
   assert.ok(missingHtml.includes('<span class="md-link-label">已删除的旧任务</span>'), missingHtml);
+  assert.ok(!missingHtml.includes('data-main-bot-task-number'), missingHtml);
 
   const untitledHtml = renderInSession(
     MAIN_ID,
@@ -216,6 +245,7 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.ok(!nonMainHtml.includes('md-task-link-icon'), nonMainHtml);
   assert.ok(nonMainHtml.includes('class="md-app-link"'), nonMainHtml);
   assert.ok(nonMainHtml.includes('<span class="md-link-label">Hano 的评估</span>'), nonMainHtml);
+  assert.ok(!nonMainHtml.includes('data-main-bot-task-number'), nonMainHtml);
 
   const webHtml = renderInSession(
     MAIN_ID,
@@ -313,4 +343,4 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.match(MAIN_BOT_INSTRUCTIONS, /\[exact title\]\(aegis:\/\/sessions\/<id>\)/);
 }
 
-console.log('main-bot-task-link: live title, rename sync, clickability, fallbacks and prompt rules ok');
+console.log('main-bot-task-link: live title, task number, rename sync, clickability, fallbacks and prompt rules ok');

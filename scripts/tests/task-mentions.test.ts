@@ -5,6 +5,7 @@ import {
   getTaskMentionState,
   insertTaskMention,
   localReferenceError,
+  taskNumberLabel,
   type TaskSuggestion,
 } from '../../src/ui/utils/task-mentions';
 import { extractSessionLinks } from '../../src/shared/session-links';
@@ -82,5 +83,13 @@ assert.equal(localReferenceError(`see aegis://sessions/${id}`, { [id]: { device:
 assert.equal(localReferenceError('see aegis://sessions/99999999-2222-4333-8444-555555555555', known), null);
 
 assert.equal(formatTaskNumber(128), '#128');
+// The number beside a task's title: only a task of this device that has one. A task on another device shows none,
+// whatever number that device gave it.
+assert.equal(taskNumberLabel({ number: 128 }), '#128');
+assert.equal(taskNumberLabel({}), null);
+assert.equal(taskNumberLabel({ number: 0 }), null);
+assert.equal(taskNumberLabel({ number: 128, device: { id: 'aaaaaaaaaaaa', name: 'Remote host', online: true } }), null);
+assert.equal(taskNumberLabel(undefined), null);
+assert.equal(taskNumberLabel(null), null);
 
 console.log('task-mentions.test.ts passed');

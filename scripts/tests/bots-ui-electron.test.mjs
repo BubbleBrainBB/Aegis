@@ -373,12 +373,14 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-task-line=message]").textContent'),'Aegissent toRelease');
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=sent] [data-bot-avatar]")].map(e=>e.dataset.botAvatar)'),['circle:black','circle:orange']);
   assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-message-to]").dataset.mainBotMessageTo'),'b1');
-  assert.match(await js('document.querySelector("[data-qa=sent] button").title'),/^Draft the 0\\.1\\.0 notes/);
+  assert.match(await js('document.querySelector("[data-qa=sent] button").title'),/^Draft the 0\\.1\\.0 notes #131 · /,'the tooltip names the task with its number');
+  assert.equal(await js('document.querySelector("[data-qa=sent] button").getAttribute("aria-label")'),'Aegis sent to Release: Draft the 0.1.0 notes #131');
+  assert.equal(await js('!!document.querySelector("[data-qa=sent] [data-main-bot-task-number]")'),false,'the bot is named on the line, so the number stays with the title in the tooltip');
   assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-task-mark]").dataset.mainBotTaskMark'),'working','how the task stands shows beside it');
-  // The main bot marked a task for the person: one line that names the task and how it now stands, and opens it. One it could not mark says why.
+  // The main bot marked a task for the person: one line that names the task, with its number, and how it now stands, and opens it. One it could not mark says why.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=marked] [data-main-bot-task-line=status]")].map(e=>[e.textContent,(e.querySelector("[data-main-bot-task-status]")||{dataset:{}}).dataset.mainBotTaskStatus||null,e.firstElementChild.tagName,e.firstElementChild.title])'),[
-   ['Marked Check the changelogCompleted','completed','BUTTON',''],
-   ['Could not mark Draft the 0.1.0 notes',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
+   ['Marked Check the changelog #120Completed','completed','BUTTON',''],
+   ['Could not mark Draft the 0.1.0 notes #131',null,'DIV','"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'],
   ]);
   // A task a bot does says in its card who does it and who gave it; any other task says nothing.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=task-card] [data-bot-task-card]")].map(e=>[e.dataset.botTaskCard,e.querySelector("[data-bot-task-done-by]").textContent,e.querySelector("[data-bot-task-given-by]").textContent])'),[
