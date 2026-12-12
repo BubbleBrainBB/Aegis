@@ -167,4 +167,8 @@ export const icon = {
   borderDashed: svg(<path d="M4 12h3M10.5 12h3M17 12h3" />),
   borderDotted: svg(<path d="M4 12h.5M8 12h.5M12 12h.5M16 12h.5M20 12h.5" strokeWidth="2.4" />),
   sides: svg(<path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4" />),
+  distributeH: svg(<><path d="M4 4v16M20 4v16" /><rect x="9.5" y="7" width="5" height="10" rx="1" /></>),
+  distributeV: svg(<><path d="M4 4h16M4 20h16" /><rect x="7" y="9.5" width="10" height="5" rx="1" /></>),
+  group: svg(<><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" /><rect x="8" y="8" width="5" height="5" rx="1" /><rect x="11" y="11" width="5" height="5" rx="1" /></>),
+  ungroup: svg(<><rect x="4" y="4" width="8" height="8" rx="1.5" /><rect x="12" y="12" width="8" height="8" rx="1.5" /></>),
 };

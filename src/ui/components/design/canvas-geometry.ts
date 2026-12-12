@@ -129,3 +129,17 @@ export function boardIdsInView(boards: readonly (Rect & { id: string })[], view:
   const bottom = topLeft.y + size.height / view.zoom;
   return boards.filter(b => b.x < right && b.x + b.width > topLeft.x && b.y < bottom && b.y + b.height > topLeft.y).map(b => b.id);
 }
+
+/** Resize handles of a layer, clockwise from the top-left corner. */
+export const RESIZE_EDGES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+/**
+ * The handles a selected layer shows at its size on screen (px). Corners
+ * always; an edge handle sits in the middle of its edge, so it shows only when
+ * that edge is long enough to leave the corners apart and the layer's middle
+ * free to drag: top and bottom on a wide layer, left and right on a tall one.
+ * A layer too small to hold handles at all shows none.
+ */
+export function resizeHandles(width: number, height: number): string[] {
+  if (width < 16 || height < 16) return [];
+  return RESIZE_EDGES.filter((edge) => edge.length === 2 || (/[ns]/.test(edge) ? width >= 40 : height >= 40));
+}

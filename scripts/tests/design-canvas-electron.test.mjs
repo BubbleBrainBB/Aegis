@@ -256,6 +256,9 @@ if(qaWant('design-spacing-electron'))await require(path.join(process.env.QA_ROOT
 if(qaWant('design-layers-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-layers-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
 if(qaWant('design-insert-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-insert-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
 if(qaWant('design-components-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-components-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
+if(qaWant('design-multi-edit-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-multi-edit-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
+if(qaWant('design-gesture-end-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-gesture-end-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
+if(qaWant('design-nudge-drag-electron'))await require(path.join(process.env.QA_ROOT,'scripts/tests/design-nudge-drag-electron.cjs')).run({w,js,repo,sessionId:a,documentId:d.id,screenshotDir:process.env.QA_CAPTURE});
 // The agent sees which design is open and what the message was sent about (the composer chip); it continues there unless asked for a separate one.
 const {designContextText}=require(path.join(process.env.QA_ROOT,'dist-electron/electron/design/focus.js'));
 const {sanitizeDesignSelectionRef}=require(path.join(process.env.QA_ROOT,'dist-electron/shared/design-selection.js'));

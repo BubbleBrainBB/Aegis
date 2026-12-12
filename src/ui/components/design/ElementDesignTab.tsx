@@ -15,6 +15,8 @@ import {
   type LayerEdit,
 } from "../../../shared/design-layers";
 import { isImeComposing } from "../../utils/ime";
+import { AlignButtons } from "./ArrangeTools";
+import type { AlignMode } from "./design-arrange";
 
 type Sizing = "fixed" | "hug" | "fill";
 const px = (v: string | undefined) => {
@@ -43,8 +45,16 @@ export function ElementDesignTab({
   onSelectBoard,
   loadStyles,
   onAutoLayout,
+  onArrange,
+  onGroup,
+  onUngroup,
   live,
 }: {
+  /** Line the layer up inside its parent. */
+  onArrange?(action: AlignMode): void;
+  /** Wrap the layer in a group, or put a layer's children in its place. */
+  onGroup?(): void;
+  onUngroup?(): void;
   /** Lay out this layer's children (or wrap the layer) with auto layout. */
   onAutoLayout?(kind: "row" | "column" | "grid", wrap: boolean): void;
   /** The layer's stylesheet rules, read from its frame (null until it answers). */
@@ -330,6 +340,14 @@ export function ElementDesignTab({
               }
               onChange={(v) => styles({ "align-self": v })}
             />
+          </Row>
+        </Section>
+      )}
+
+      {onArrange && !((parentLayout === "row" || parentLayout === "column") && !absolute) && (
+        <Section title="Alignment">
+          <Row label="In parent">
+            <AlignButtons label="Align in parent" disabled={!canEdit} onArrange={onArrange} />
           </Row>
         </Section>
       )}
@@ -649,6 +667,16 @@ export function ElementDesignTab({
               <button disabled={!canEdit} onClick={() => edit({ type: "duplicate" })}>
                 Duplicate layer
               </button>
+              {onGroup && (
+                <button disabled={!canEdit} onClick={onGroup}>
+                  Group
+                </button>
+              )}
+              {onUngroup && node.children.length > 0 && (
+                <button disabled={!canEdit} onClick={onUngroup}>
+                  Ungroup
+                </button>
+              )}
               <button disabled={!canEdit} onClick={() => edit({ type: "remove" })}>
                 Delete layer
               </button>

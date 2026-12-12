@@ -32,7 +32,14 @@ export interface BoardInspector {
   mask(nodeId: string | null): void;
   /** Live drag preview: the layer moves inside the frame until dragEnd. */
   dragStart(nodeId: string): Promise<boolean>;
-  dragOver(x: number, y: number): Promise<DragState | null>;
+  /**
+   * `slack` (board px): how far outside its own parent the pointer may stray
+   * while the layer still belongs to that parent. Within it, a container
+   * around the parent does not take the layer, nor does a neighbouring
+   * container whose edge the pointer has only just crossed; one the pointer
+   * is well inside does.
+   */
+  dragOver(x: number, y: number, slack?: number): Promise<DragState | null>;
   dragEnd(commit: boolean): Promise<void>;
   /** Live size preview; resetPreview restores the saved inline styles. */
   previewSize(
@@ -56,6 +63,26 @@ export interface BoardInspector {
   ): Promise<{ rect: DesignNodeRect; styles: Record<string, string> } | null>;
   /** Outermost layers fully inside a board-space rect (area comments). */
   nodesIn(rect: DesignNodeRect): Promise<{ id: string; rect: DesignNodeRect }[]>;
+  /** Where layers sit and how they are positioned, for aligning and moving several at once. */
+  geometry(ids: string[]): Promise<Record<string, LayerGeometry | null>>;
+  /**
+   * What layers (and the layers inside them) need to look the same on another
+   * board, by layer id: the styles this board's stylesheet gives them, inline,
+   * and the text each text layer shows; null when the frame is silent.
+   */
+  copyStyles(ids: string[]): Promise<{ styles: Record<string, string>; texts: Record<string, string> } | null>;
+}
+export interface LayerGeometry {
+  rect: DesignNodeRect;
+  position: string;
+  /** Computed offsets in px (meaningful when positioned). */
+  left: number;
+  top: number;
+  /** A group: it has no box of its own, so its layers move instead. */
+  contents: boolean;
+  kids: string[];
+  /** The content box of the layer's parent (the board for a top-level layer). */
+  within: DesignNodeRect;
 }
 export interface DropTarget {
   /** The containing layer, or null for the page body. */
@@ -209,8 +236,8 @@ export const BoardFrame = memo(
           const r = await request("aegis-design-drag-start", { nodeId }, { ok: false });
           return r?.ok === true;
         },
-        async dragOver(x, y) {
-          const r = await request("aegis-design-drag-over", { x, y }, null);
+        async dragOver(x, y, slack = 0) {
+          const r = await request("aegis-design-drag-over", { x, y, slack: Number.isFinite(slack) ? Math.max(0, slack) : 0 }, null);
           if (
             !r?.ok ||
             typeof r.containerId !== "string" ||
@@ -280,6 +307,38 @@ export const BoardFrame = memo(
             .filter((e): e is [string, DesignNodeRect] => finite(e[1]))
             .slice(0, 50)
             .map(([id, rect]) => ({ id: id.slice(0, 200), rect }));
+        },
+        async geometry(ids) {
+          const data = await request("aegis-design-geometry", { ids }, { geometry: {} });
+          const out: Record<string, LayerGeometry | null> = {};
+          for (const id of ids) {
+            const g = data?.geometry?.[id];
+            out[id] =
+              g && finite(g.rect) && finite(g.within)
+                ? {
+                    rect: g.rect,
+                    within: g.within,
+                    position: typeof g.position === "string" ? g.position.slice(0, 20) : "static",
+                    left: Number.isFinite(g.left) ? g.left : 0,
+                    top: Number.isFinite(g.top) ? g.top : 0,
+                    contents: g.contents === true,
+                    kids: (Array.isArray(g.kids) ? g.kids : []).filter((k: unknown): k is string => typeof k === "string").slice(0, 200).map((k: string) => k.slice(0, 200)),
+                  }
+                : null;
+          }
+          return out;
+        },
+        async copyStyles(ids) {
+          // Matching every rule against every copied layer takes a moment on a large subtree.
+          const data = await request("aegis-design-copy-styles", { ids }, null, 4000);
+          if (!data?.copy || typeof data.copy !== "object") return null;
+          const strings = (value: unknown) =>
+            Object.fromEntries(
+              Object.entries((value && typeof value === "object" ? value : {}) as Record<string, unknown>)
+                .filter((e): e is [string, string] => typeof e[1] === "string" && e[0].length <= 200 && e[1].length < 20_000)
+                .slice(0, 3200),
+            );
+          return { styles: strings(data.copy), texts: strings(data.text) };
         },
         resetPreview() {
           frame.current?.contentWindow?.postMessage(
@@ -408,6 +467,7 @@ export const BoardFrame = memo(
               : {}),
             ...(typeof a.instance === "string" && /^\d{1,4}$/.test(a.instance) ? { instance: a.instance } : {}),
             rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+            ...(finite(a.textRect) ? { textRect: { x: a.textRect.x, y: a.textRect.y, width: a.textRect.width, height: a.textRect.height } } : {}),
           },
           e.data.hover === true,
           // A reply to selectNode, as opposed to a click.

@@ -14,9 +14,23 @@ import {
   inferAutoLayout,
   setAutoLayout,
   wrapInAutoLayout,
+  copyDesignLayers,
+  isGroupStyle,
+  duplicateDesignLayers,
+  groupDesignLayers,
+  pasteDesignLayers,
+  pasteTargetAfter,
+  removeDesignLayers,
+  reparentDesignLayers,
+  ungroupDesignLayer,
   type AutoLayoutKind,
   type DesignLayer,
 } from "../../../shared/design-layers";
+import { alignDeltas, distributeDeltas, movableLayers, offsetDeclarations } from "./design-arrange";
+import { ArrangeBar, ArrangePanel, type ArrangeAction } from "./ArrangeTools";
+import { LAYERS_MIME, clipFromPaste, layerClipboard, type LayerClip } from "./design-clipboard";
+import type { LayerGeometry } from "./BoardFrame";
+import { paintsOwnBox } from "./design-box";
 import { buildDesignCommentPrompt } from "../../../shared/design-comment";
 import { DesignCanvas, type CanvasApi, type CanvasPin } from "./DesignCanvas";
 import { DesignProjectView } from "./DesignProjectView";
@@ -41,7 +55,7 @@ import { CommentThread } from "./CommentThread";
 import { HistoryPanel } from "./HistoryPanel";
 import { DesignCompare } from "./DesignCompare";
 import { InlineTextEditor } from "./InlineTextEditor";
-import { designTextValue, editDesignText } from "../../../shared/design-component";
+import { designTextValue, editDesignText, isDesignComponent } from "../../../shared/design-component";
 import { useDesignSystem } from "./use-design-system";
 import { designSlides, isDesignDeck } from "../../../shared/design-deck";
 import { SelectionTools } from "./SelectionTools";
@@ -94,9 +108,28 @@ const undoStacks = new Map<string, DesignUndo>();
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 const uid = () => crypto.randomUUID();
+/**
+ * Type styles for editing a layer's own run of text in place: the layer's
+ * font and color, without its box (padding, borders, layout), since the
+ * editor sits on the words themselves.
+ */
+const ownTextStyles = (styles: Record<string, string>): Record<string, string> => ({
+  ...styles,
+  display: "block",
+  padding: "0px",
+  "text-indent": "0px",
+  "border-top-width": "0px",
+  "border-right-width": "0px",
+  "border-bottom-width": "0px",
+  "border-left-width": "0px",
+});
+/** Layer ids in document order. */
+const flatLayerIds = (nodes: DesignLayer[]): string[] => nodes.flatMap((n) => [n.id, ...flatLayerIds(n.children)]);
 /** Width of the history column (design.css .design-history). */
 const HISTORY_WIDTH = 288;
 type Selection = { boardId: string; revision: number; anchor: DesignAnchor };
+/** Two or more layers of one board selected together. */
+type MultiSelection = { boardId: string; revision: number; nodeIds: string[] };
 type Tab = "design" | "tweaks" | "code" | "comments";
 type CommentInput = { text: string; toAgent: boolean; attachments: Attachment[] };
 const EMPTY_QUEUE: never[] = [];
@@ -193,7 +226,13 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   const reportAwareness = useCallback((value: DesignCanvasAwareness) => setAwareness({ key: awarenessKey, value }), [awarenessKey]);
   const currentAwareness = awareness?.key === awarenessKey ? awareness.value : undefined;
   const selected = selectedIds.length === 1 ? selectedIds[0] : undefined;
-  const [selection, setSelection] = useState<Selection>();
+  const [selection, setSelectionState] = useState<Selection>();
+  const [multi, setMulti] = useState<MultiSelection>();
+  /** One layer selected (or none): layers selected together give way to it. */
+  const setSelection = (next: Selection | undefined) => {
+    setSelectionState(next);
+    setMulti(undefined);
+  };
   const [layerTarget, setLayerTarget] = useState<{
     boardId: string;
     nodeId: string;
@@ -558,7 +597,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
     return result;
   };
   /** Undo or redo the person's last canvas edit by restoring the boards it touched. */
-  const step = (direction: "undo" | "redo") =>
+  const stepNow = (direction: "undo" | "redo") =>
     run(async () => {
       if (!doc || !sessionId || !editable) return;
       const stack = undoStacks.get(doc.id);
@@ -593,6 +632,21 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
       await reload();
       if (historyOpen) await loadHistory();
     });
+  const stepNowRef = useRef(stepNow);
+  stepNowRef.current = stepNow;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  /**
+   * Undo or redo, from any entry (keys in the canvas or the layer list, the
+   * menu). The canvas goes first: arrow-key moves not saved yet are what an
+   * undo takes back, and a save under way is let finish so the step acts on
+   * it rather than on the edit before.
+   */
+  const step = async (direction: "undo" | "redo") => {
+    if (await canvas.current?.beforeHistoryStep(direction)) return;
+    for (let i = 0; i < 120 && busyRef.current; i++) await new Promise((r) => setTimeout(r, 25));
+    await stepNowRef.current(direction);
+  };
   stepRef.current = (direction) => void step(direction);
   const update = (operations: DesignOperation[], summary?: string) => {
     if (!editable || !doc || !sessionId) return Promise.resolve();
@@ -723,7 +777,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
       if (!board) throw new Error("That board was deleted.");
       if (board.contentRevision !== target.revision)
         throw new Error("This board changed. Select the element again.");
-      const { computedStyles: _styles, ...anchor } = target.anchor;
+      const { computedStyles: _styles, textRect: _textRect, ...anchor } = target.anchor;
       const toAgent = input.toAgent && canMention;
       const comment = await window.electron.design.comment({
         sessionId,
@@ -802,7 +856,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
       throw new Error("Design is not editable right now.");
     setBusy(true);
     try {
-      await writeDesign(
+      const result = await writeDesign(
         [{ type: "content", boardId: board.id, expectedRevision: board.contentRevision, html }],
         summary,
       );
@@ -813,6 +867,8 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
         }
       }
       await reload();
+      // The board's revision after this write: what a measurement must be at least as new as to show it.
+      return result.boards.find((b) => b.id === board.id)?.contentRevision ?? board.contentRevision + 1;
     } finally {
       setBusy(false);
     }
@@ -822,6 +878,239 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
     setSelection({ boardId, revision, anchor: { nodeId: node.id, text: node.text } });
     setLayerTarget({ boardId, nodeId: node.id, request: Date.now() });
   };
+  /** Selects these layers of a board: none is the board itself, one a layer, more a selection of several. */
+  const selectLayers = (board: Pick<DesignBoard, "id" | "html" | "contentRevision">, nodeIds: string[]) => {
+    const tree = readDesignLayers(board.html);
+    const nodes = [...new Set(nodeIds)].flatMap((id) => findDesignLayer(tree, id) ?? []);
+    setTextEdit(undefined);
+    setComposer(undefined);
+    setActiveCommentId(undefined);
+    if (nodes.length === 1) return selectLayer(board.id, nodes[0], board.contentRevision);
+    setSelectedIds([board.id]);
+    setSelection(undefined);
+    setLayerTarget(undefined);
+    if (nodes.length > 1) {
+      setMulti({ boardId: board.id, revision: board.contentRevision, nodeIds: nodes.map((n) => n.id) });
+      if (tab === "comments") setTab("design");
+    }
+  };
+  /** Shift-click: adds a layer to the selection or takes it out. A layer and a layer inside it are never both selected. */
+  const toggleLayer = (board: DesignBoard, nodeId: string) => {
+    const current =
+      multi?.boardId === board.id
+        ? multi.nodeIds
+        : selection?.boardId === board.id && selection.anchor.nodeId
+          ? [selection.anchor.nodeId]
+          : [];
+    if (current.includes(nodeId)) return selectLayers(board, current.filter((id) => id !== nodeId));
+    const tree = readDesignLayers(board.html);
+    const holds = (outer: string, inner: string) => !!designLayerPath(tree, inner)?.some((n) => n.id === outer);
+    selectLayers(board, [...current.filter((id) => !holds(id, nodeId) && !holds(nodeId, id)), nodeId]);
+  };
+  // Layers selected together follow the board: ids that are gone drop out,
+  // and a board that changed (an edit, an undo) keeps what is left selected.
+  useEffect(() => {
+    if (!multi || !doc) return;
+    const board = doc.boards.find((b) => b.id === multi.boardId);
+    // A selection made by an edit can be ahead of the document still on screen: wait for it.
+    if (board && !historical && board.contentRevision <= multi.revision) return;
+    const tree = board && !historical ? readDesignLayers(board.html) : [];
+    const kept = multi.nodeIds.filter((id) => findDesignLayer(tree, id));
+    const next = board && kept.length > 1 ? { ...multi, revision: board.contentRevision, nodeIds: kept } : undefined;
+    // Only while this is still the selection: an edit that just finished may have set its own.
+    setMulti((current) => (current === multi ? next : current));
+  }, [doc, multi, historical]);
+  /** The layers an edit applies to: those selected together, or the one selected. */
+  const selectedLayers = () => {
+    const target = multi ?? (selection?.anchor.nodeId ? { boardId: selection.boardId, revision: selection.revision, nodeIds: [selection.anchor.nodeId] } : undefined);
+    const board = target && doc?.boards.find((b) => b.id === target.boardId);
+    return target && board ? { board, revision: target.revision, nodeIds: target.nodeIds } : undefined;
+  };
+  /** One write for an edit of the selected layers; what it returns to select becomes the selection. */
+  const editLayers = (
+    summary: string | ((count: number) => string),
+    transform: (board: DesignBoard, nodeIds: string[]) => Promise<{ html: string; select?: string[] } | undefined> | { html: string; select?: string[] } | undefined,
+  ) =>
+    run(async () => {
+      const target = selectedLayers();
+      if (!target || !editable) return;
+      if (target.revision !== target.board.contentRevision) throw new Error("Layer changed. Select it again before editing.");
+      const edit = await transform(target.board, target.nodeIds);
+      if (!edit || edit.html === target.board.html) return;
+      const result = await writeDesign(
+        [{ type: "content", boardId: target.board.id, expectedRevision: target.board.contentRevision, html: edit.html }],
+        typeof summary === "string" ? summary : summary(target.nodeIds.length),
+      );
+      await reload();
+      const next = result.boards.find((b) => b.id === target.board.id);
+      if (next) selectLayers(next, edit.select ?? target.nodeIds);
+    });
+  const layerWord = (count: number) => (count === 1 ? "layer" : `${count} layers`);
+  /**
+   * What moves when a layer moves: the layer itself, or for a group (which
+   * has no box of its own) the layers inside it, however deep the groups go.
+   */
+  const movable = (boardId: string, nodeIds: string[]) =>
+    movableLayers(async (ids): Promise<Record<string, LayerGeometry | null>> => (await canvas.current?.geometry(boardId, ids)) ?? {}, nodeIds);
+  /**
+   * A run of arrow-key moves, saved as one change: the offsets the canvas
+   * previewed, by layer. A layer that is gone by now (deleted meanwhile) is
+   * left out; with none left nothing is written.
+   */
+  const commitNudge = async (board: DesignBoard, moves: Record<string, Record<string, string>>, selected: string[]) => {
+    try {
+      const tree = readDesignLayers(board.html);
+      let html = board.html;
+      for (const [id, styles] of Object.entries(moves)) {
+        const node = findDesignLayer(tree, id);
+        if (!node) continue;
+        const style = document.createElement("div").style;
+        style.cssText = node.styles.cssText;
+        for (const [k, v] of Object.entries(styles)) style.setProperty(k, v, "important");
+        html = replaceDesignLayerStyle(html, id, style.cssText);
+      }
+      if (html === board.html) return board.contentRevision;
+      const one = selected.length === 1 ? findDesignLayer(tree, selected[0]) : undefined;
+      return await changeLayer(board, html, one ? `Moved ${shortName(one.name)}` : `Moved ${selected.length} layers`);
+    } catch (e) {
+      setFailure(errorText(e));
+      return false as const;
+    }
+  };
+  /** Offsets each layer by its delta with inline styles, as nudging does. */
+  const offsetLayers = (
+    html: string,
+    found: Awaited<ReturnType<typeof movable>>,
+    deltas: Record<string, { x: number; y: number }>,
+  ) => {
+    const tree = readDesignLayers(html);
+    for (const [id, delta] of Object.entries(deltas))
+      for (const target of found.moves[id] ?? []) {
+        const node = findDesignLayer(tree, target);
+        const computed = found.geometry[target];
+        if (!node || !computed) continue;
+        const style = document.createElement("div").style;
+        style.cssText = node.styles.cssText;
+        for (const [k, v] of Object.entries(offsetDeclarations(computed, delta))) style.setProperty(k, v, "important");
+        html = replaceDesignLayerStyle(html, target, style.cssText);
+      }
+    return html;
+  };
+  /** Align the selected layers with each other (one layer: inside its parent), or space them evenly. */
+  const arrangeLayers = (action: ArrangeAction) =>
+    editLayers(
+      (count) => (action.startsWith("distribute") ? `Distributed ${layerWord(count)}` : `Aligned ${layerWord(count)} ${action}`),
+      async (board, nodeIds) => {
+        const found = await movable(board.id, nodeIds);
+        const rects = Object.fromEntries(nodeIds.flatMap((id) => (found.geometry[id] ? [[id, found.geometry[id]!.rect] as const] : [])));
+        const deltas =
+          action === "distribute-x" || action === "distribute-y"
+            ? distributeDeltas(rects, action === "distribute-x" ? "x" : "y")
+            : alignDeltas(rects, action, nodeIds.length === 1 ? found.geometry[nodeIds[0]]?.within : undefined);
+        return Object.keys(deltas).length ? { html: offsetLayers(board.html, found, deltas) } : undefined;
+      },
+    );
+  const groupLayers = () =>
+    editLayers((count) => `Grouped ${layerWord(count)}`, (board, nodeIds) => {
+      const grouped = groupDesignLayers(board.html, nodeIds);
+      return { html: grouped.html, select: [grouped.nodeId] };
+    });
+  const ungroupLayers = () =>
+    editLayers("Ungrouped layers", (board, nodeIds) => {
+      let html = board.html;
+      const tree = readDesignLayers(html);
+      // With several selected, the ones holding layers are ungrouped; the rest stay selected.
+      const groups = nodeIds.filter((id) => nodeIds.length === 1 || findDesignLayer(tree, id)?.children.length);
+      if (!groups.length) throw new Error("These layers have no layers inside to ungroup.");
+      const select = nodeIds.filter((id) => !groups.includes(id));
+      for (const id of groups) {
+        const ungrouped = ungroupDesignLayer(html, id);
+        html = ungrouped.html;
+        select.push(...ungrouped.nodeIds);
+      }
+      return { html, select };
+    });
+  const duplicateLayers = () =>
+    editLayers((count) => `Duplicated ${layerWord(count)}`, (board, nodeIds) => {
+      const copy = duplicateDesignLayers(board.html, nodeIds);
+      return { html: copy.html, select: copy.nodeIds };
+    });
+  const removeLayers = () =>
+    editLayers((count) => `Deleted ${layerWord(count)}`, (board, nodeIds) => ({ html: removeDesignLayers(board.html, nodeIds), select: [] }));
+  const nudgeLayers = (dx: number, dy: number) =>
+    editLayers((count) => `Moved ${layerWord(count)}`, async (board, nodeIds) => {
+      const found = await movable(board.id, nodeIds);
+      return { html: offsetLayers(board.html, found, Object.fromEntries(nodeIds.map((id) => [id, { x: dx, y: dy }]))) };
+    });
+  /** ⌘A inside a board: every layer beside the selected one. */
+  const selectSiblings = () => {
+    const target = selectedLayers();
+    if (!target) return;
+    const tree = readDesignLayers(target.board.html);
+    const parent = designLayerPath(tree, target.nodeIds[0])?.at(-1);
+    selectLayers(target.board, (parent ? parent.children : tree).map((n) => n.id));
+  };
+  /** Layer list drag: move layers before, after or into another layer of their board. */
+  const reparentLayers = async (board: DesignBoard, nodeIds: string[], parentId: string | null, index: number) => {
+    const tree = readDesignLayers(board.html);
+    const parent = parentId ? findDesignLayer(tree, parentId) : undefined;
+    const first = findDesignLayer(tree, nodeIds[0]);
+    const what = nodeIds.length === 1 && first ? shortName(first.name) : `${nodeIds.length} layers`;
+    const html = reparentDesignLayers(board.html, nodeIds, parentId, index);
+    if (html === board.html) return;
+    await changeLayer(board, html, `Moved ${what} into ${parent ? shortName(parent.name) : board.name}`);
+    selectLayers({ id: board.id, html, contentRevision: board.contentRevision + 1 }, nodeIds);
+  };
+  /** Copies the selected layers; `cut` also removes them. False when there is nothing of ours to copy. */
+  const copyLayers = (data: DataTransfer | null, cut: boolean): boolean => {
+    const target = selectedLayers();
+    if (!target || !doc || !data) return false;
+    const { board, nodeIds } = target;
+    let markup: string;
+    try {
+      markup = copyDesignLayers(board.html, nodeIds);
+    } catch {
+      return false;
+    }
+    const tree = readDesignLayers(board.html);
+    const text = nodeIds.map((id) => findDesignLayer(tree, id)?.text ?? "").filter(Boolean).join("\n");
+    // Styles the board's stylesheet gives these layers are read from its frame,
+    // so a paste on another board looks the same; the plain markup is ready at once.
+    const resolved = (canvas.current?.copyStyles(board.id, nodeIds) ?? Promise.resolve(null))
+      .then((rendered) => (rendered ? copyDesignLayers(board.html, nodeIds, rendered) : null))
+      .catch(() => null);
+    const clip: LayerClip = { v: 1, token: uid(), documentId: doc.id, boardId: board.id, count: nodeIds.length, markup };
+    layerClipboard.set({ ...clip, text, resolved });
+    data.setData(LAYERS_MIME, JSON.stringify(clip));
+    data.setData("text/plain", text);
+    if (cut) void removeLayers();
+    return true;
+  };
+  /** Pastes copied layers after the selected layer, or at the end of the selected board. */
+  const pasteLayers = (clip: LayerClip) =>
+    run(async () => {
+      if (!doc || !editable) return;
+      const target = selectedLayers();
+      const board = target?.board ?? activeBoard;
+      if (!board) {
+        toast("Select a board or a layer to paste into.");
+        return;
+      }
+      const held = layerClipboard.get();
+      const sameBoard = clip.documentId === doc.id && clip.boardId === board.id;
+      // On its own board the copy keeps using the board's stylesheet; elsewhere it brings its styles along.
+      const markup = sameBoard ? clip.markup : ((held?.token === clip.token ? await held.resolved : null) ?? clip.markup);
+      const order = flatLayerIds(readDesignLayers(board.html));
+      const after = target?.nodeIds.reduce((last, id) => (order.indexOf(id) > order.indexOf(last) ? id : last));
+      const pasted = pasteDesignLayers(board.html, markup, pasteTargetAfter(board.html, after));
+      const result = await writeDesign(
+        [{ type: "content", boardId: board.id, expectedRevision: board.contentRevision, html: pasted.html }],
+        `Pasted ${layerWord(pasted.nodeIds.length)} into ${board.name}`,
+      );
+      await reload();
+      const next = result.boards.find((b) => b.id === board.id);
+      if (next) selectLayers(next, pasted.nodeIds);
+    });
   /**
    * Keyboard moves through the layer tree: into the first child, up to the
    * parent (a top-level layer's parent is its board), or across siblings
@@ -959,19 +1248,52 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   // Pasting an image on the canvas: into the selected board, or as a new board.
   const placeImagesRef = useRef(placeImages);
   placeImagesRef.current = placeImages;
+  const layerClipRef = useRef({ copy: copyLayers, paste: pasteLayers });
+  layerClipRef.current = { copy: copyLayers, paste: pasteLayers };
   useEffect(() => {
     if (hidden) return;
-    const paste = (e: ClipboardEvent) => {
+    const field = "input, textarea, [contenteditable='true']";
+    const onCanvas = (e: ClipboardEvent) => {
       const at = e.target instanceof Element ? e.target : null;
       const panel = root.current;
-      if (!at || !panel || !panel.contains(at) || at.closest("input, textarea, [contenteditable='true']")) return;
+      return !!at && !!panel && panel.contains(at) && !at.closest(field);
+    };
+    // Text left selected elsewhere in the window makes itself the event's target:
+    // what counts for layers is that the canvas has focus and no text of its own is selected.
+    const layersFocused = () => {
+      const panel = root.current;
+      const active = document.activeElement;
+      if (!panel || !active || !panel.contains(active) || active.closest(field)) return false;
+      const picked = window.getSelection();
+      return !(picked && !picked.isCollapsed && picked.anchorNode && panel.contains(picked.anchorNode));
+    };
+    const paste = (e: ClipboardEvent) => {
+      if (!onCanvas(e) && !layersFocused()) return;
       const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+      // Copied layers first; an image copied since then replaces them on the clipboard.
+      const clip = clipFromPaste(e.clipboardData, files.length > 0);
+      if (clip) {
+        e.preventDefault();
+        void layerClipRef.current.paste(clip);
+        return;
+      }
       if (!files.length) return;
       e.preventDefault();
       void placeImagesRef.current(files, { board: activeBoardRef.current, target: null });
     };
+    // Copy and cut of the selected layers; selected text (the Code tab, a comment) copies as text.
+    const copy = (e: ClipboardEvent) => {
+      if (!layersFocused()) return;
+      if (layerClipRef.current.copy(e.clipboardData, e.type === "cut")) e.preventDefault();
+    };
     window.addEventListener("paste", paste);
-    return () => window.removeEventListener("paste", paste);
+    window.addEventListener("copy", copy);
+    window.addEventListener("cut", copy);
+    return () => {
+      window.removeEventListener("paste", paste);
+      window.removeEventListener("copy", copy);
+      window.removeEventListener("cut", copy);
+    };
   }, [hidden]);
   const insertLayer = (
     boardId: string,
@@ -1032,9 +1354,14 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
     if (!board || board.contentRevision !== target.revision) return undefined;
     const tree = readDesignLayers(board.html);
     const node = findDesignLayer(tree, target.anchor.nodeId);
-    if (!node?.textEditable || node.locked) return undefined;
+    if (!node || node.locked) return undefined;
     if (designLayerPath(tree, node.id)?.some((n) => n.locked)) return undefined;
-    return { board, node };
+    if (node.textEditable) return { board, node, own: false };
+    // A layer that holds other layers and one run of words of its own: those
+    // words are edited where they sit. Words a board's logic writes are not.
+    const own =
+      node.ownText !== undefined && !!target.anchor.textRect && !(node.ownText.includes("{{") && isDesignComponent(board.html));
+    return own ? { board, node, own: true } : undefined;
   };
   /** The selected layer can be dragged or resized: current version, unlocked. */
   const layerEditable = (target: Selection | undefined) => {
@@ -1060,7 +1387,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
       const node = findDesignLayer(tree, nodeId);
       const parent = findDesignLayer(tree, parentId);
       const sameParent = designLayerPath(tree, nodeId)?.at(-1)?.id === parentId;
-      await changeLayer(
+      return await changeLayer(
         board,
         moveDesignLayer(board.html, nodeId, parentId, index),
         node && parent
@@ -1069,7 +1396,6 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             : `Moved ${shortName(node.name)} into ${shortName(parent.name)}`
           : undefined,
       );
-      return true;
     } catch (e) {
       setFailure(errorText(e));
       return false;
@@ -1092,12 +1418,11 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
         else el.style.removeProperty(k);
       }
       const hug = size.width === "fit-content" || size.height === "";
-      await changeLayer(
+      return await changeLayer(
         board,
         replaceDesignLayerStyle(board.html, nodeId, el.style.cssText),
         hug ? `${shortName(node.name)} hugs its content` : `Resized ${shortName(node.name)}`,
       );
-      return true;
     } catch (e) {
       setFailure(errorText(e));
       return false;
@@ -1119,7 +1444,7 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
         else el.style.removeProperty(k);
       }
       const name = shortName(node.name);
-      await changeLayer(
+      return await changeLayer(
         board,
         replaceDesignLayerStyle(board.html, nodeId, el.style.cssText),
         kind === "gap"
@@ -1130,7 +1455,6 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
               ? `Made ${name} absolute`
               : `Moved ${name}`,
       );
-      return true;
     } catch (e) {
       setFailure(errorText(e));
       return false;
@@ -1540,6 +1864,13 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
           selectedIds={selectedIds}
           layerTarget={layerTarget}
           selection={selection}
+          multiSelection={multi}
+          onLayerToggle={(board, anchor) => anchor.nodeId && toggleLayer(board, anchor.nodeId)}
+          onLayersSelect={(board, nodeIds, additive) =>
+            selectLayers(board, additive && multi?.boardId === board.id ? [...multi.nodeIds, ...nodeIds]
+              : additive && selection?.boardId === board.id && selection.anchor.nodeId ? [selection.anchor.nodeId, ...nodeIds]
+              : nodeIds)
+          }
           editable={editable && !busy}
           pins={historical || commentsHidden ? [] : pins}
           onToggleComments={() => commentsHidden ? showComments() : hideComments()}
@@ -1554,10 +1885,11 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
           onEditRequest={() => startTextEdit()}
           onNavigate={navigateLayers}
           onAutoLayout={() => void applyAutoLayout("infer")}
-          elementEditable={!!layerEditable(selection) && !textEdit && !composer}
+          elementEditable={!!layerEditable(selection) && !isGroupStyle(layerEditable(selection)!.node.styles.cssText) && !textEdit && !composer}
           selectionIsText={(() => {
             const n = layerEditable(selection)?.node;
-            return !!n?.textEditable && !!n.text;
+            // Text that draws its own box (a badge, a button) is sized like any box.
+            return !!n?.textEditable && !!n.text && !paintsOwnBox(selection?.anchor.computedStyles, n.tag);
           })()}
           onLiveRect={setLiveRect}
           onElementMove={moveLayer}
@@ -1586,6 +1918,8 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
           }}
           onElementResize={resizeLayer}
           onElementStyle={styleLayer}
+          nudgeable={multi ? editable : !!layerEditable(selection)}
+          onNudgeCommit={commitNudge}
           maskedNode={
             textInsert
               ? { boardId: textInsert.boardId, nodeId: "aegis-insert-preview" }
@@ -1669,6 +2003,16 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             });
           }}
           onElementCommand={(command, dx = 0, dy = 0) => {
+            if (command === "select-siblings") return selectSiblings();
+            if (command === "group") return void groupLayers();
+            if (command === "ungroup") return void ungroupLayers();
+            if (multi) {
+              // Several layers: one write and one undo step for all of them.
+              if (command === "remove") void removeLayers();
+              else if (command === "duplicate") void duplicateLayers();
+              else void nudgeLayers(dx, dy);
+              return;
+            }
             if (!selection?.anchor.nodeId || !activeBoard || !editable) return;
             void run(async () => {
               if (selection.revision !== activeBoard.contentRevision)
@@ -1790,16 +2134,18 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             }
             if (textEdit) {
               const target = editableText(textEdit);
-              const r = ctx.toScreen(textEdit.boardId, textEdit.anchor.rect);
+              // A layer's own words beside other layers: the editor sits on the words, not on the whole layer.
+              const r = ctx.toScreen(textEdit.boardId, target?.own ? textEdit.anchor.textRect : textEdit.anchor.rect);
               if (target && r)
                 nodes.push(
                   <InlineTextEditor
                     key={"text:" + textEdit.anchor.nodeId}
                     rect={r}
                     zoom={ctx.view.zoom}
-                    styles={textEdit.anchor.computedStyles ?? {}}
+                    styles={target.own ? ownTextStyles(textEdit.anchor.computedStyles ?? {}) : textEdit.anchor.computedStyles ?? {}}
+                    grow={target.own}
                     // A design component's {{ value }} shows what it renders, not its template.
-                    text={target.node.text.includes("{{") ? designTextValue(target.board.html, target.node.id, textEdit.anchor.instance) ?? textEdit.anchor.text ?? "" : target.node.text}
+                    text={target.own ? target.node.ownText ?? "" : target.node.text.includes("{{") ? designTextValue(target.board.html, target.node.id, textEdit.anchor.instance) ?? textEdit.anchor.text ?? "" : target.node.text}
                     caret={textEdit.caret}
                     onCancel={() => {
                       setTextEdit(undefined);
@@ -1812,9 +2158,11 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
                       let html: string;
                       try {
                         // Written where the text comes from: the markup, or the prop it renders.
-                        html = editDesignText(target.board.html, target.node.id, value, instance, (h) =>
-                          editDesignLayer(h, target.node.id, { type: "text", value }),
-                        );
+                        html = target.own
+                          ? editDesignLayer(target.board.html, target.node.id, { type: "own-text", value })
+                          : editDesignText(target.board.html, target.node.id, value, instance, (h) =>
+                              editDesignLayer(h, target.node.id, { type: "text", value }),
+                            );
                       } catch (e) {
                         setFailure(errorText(e));
                         return;
@@ -1829,19 +2177,24 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
                 );
             }
             if (selection && !composer && !activeComment && !textEdit && !previewing && !ctx.gesturing && (ctx.mode === "select" || ctx.mode === "pan")) {
-              const r = ctx.toScreen(selection.boardId, selection.anchor.rect);
+              // A run of arrow keys (and its one save) keeps the tools as they are: they follow the
+              // layer, and neither grey out nor lose what they show while the selection catches up.
+              const held = ctx.holding?.boardId === selection.boardId && ctx.holding.nodeId === selection.anchor.nodeId;
+              const heldBoard = held ? doc?.boards.find((board) => board.id === selection.boardId) : undefined;
+              const r = ctx.toScreen(selection.boardId, (held && liveRect) || selection.anchor.rect);
               if (r)
                 nodes.push(
-                  <DesignFloatingToolbar key="selection-bar" rect={r} viewport={ctx.size}>
+                  <DesignFloatingToolbar key="selection-bar" rect={r} viewport={ctx.size} inert={held && busy}>
                     {doc?.boards.find(board => board.id === selection.boardId) && <SelectionTools
                       key={selection.boardId + ":" + (selection.anchor.nodeId ?? "area")}
                       board={doc.boards.find(board => board.id === selection.boardId)!}
                       anchor={selection.anchor}
-                      revision={selection.revision}
-                      editable={editable && !busy}
+                      revision={heldBoard ? heldBoard.contentRevision : selection.revision}
+                      editable={heldBoard ? editable : editable && !busy}
                       onChange={(board, html) => changeLayer(board, html, "Changed selected layer style")}
                       onEditText={() => startTextEdit()}
                       onComment={() => startComment()}
+                      onUngroup={() => void ungroupLayers()}
                       onProperties={() => { setInspectorOpen(true); setHistoryOpen(false); setTab("design"); }}
                     />}
                   </DesignFloatingToolbar>,
@@ -1860,8 +2213,30 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
                   </span>,
                 );
             }
+            if (multi && ctx.multiRect && !composer && !activeComment && !previewing && !ctx.gesturing && (ctx.mode === "select" || ctx.mode === "pan")) {
+              const r = ctx.toScreen(multi.boardId, ctx.multiRect);
+              if (r)
+                nodes.push(
+                  <DesignFloatingToolbar key="multi-bar" rect={r} viewport={ctx.size}>
+                    <ArrangeBar
+                      count={multi.nodeIds.length}
+                      editable={editable && !busy}
+                      onArrange={(action) => void arrangeLayers(action)}
+                      onGroup={() => void groupLayers()}
+                    />
+                  </DesignFloatingToolbar>,
+                  <span
+                    key="multi-size"
+                    className="design-size-badge"
+                    data-canvas-ui
+                    style={{ left: r.x + r.width / 2, top: r.y + r.height + 6 }}
+                  >
+                    {Math.round(ctx.multiRect.width)} × {Math.round(ctx.multiRect.height)}
+                  </span>,
+                );
+            }
             // Board toolbar under a selected board.
-            if (activeBoard && !selection && !composer && !previewing && (ctx.mode === "select" || ctx.mode === "pan")) {
+            if (activeBoard && !selection && !multi && !composer && !previewing && (ctx.mode === "select" || ctx.mode === "pan")) {
               const r = ctx.toScreen(activeBoard.id);
               if (r)
                 nodes.push(
@@ -2110,6 +2485,9 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
               boards={doc.boards.filter(board => designPageId(doc, board) === activePageId)}
               selectedBoardId={selected}
               selection={selection}
+              selectedLayerIds={multi?.nodeIds}
+              onToggle={(board, node) => toggleLayer(board, node.id)}
+              onReparent={reparentLayers}
               editable={editable && !busy}
               onBoardSelect={(id) => {
                 setSelectedIds([id]);
@@ -2130,9 +2508,26 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             />
             </DesignLayersSection>}
             {tab === "design" &&
-              (selection && activeBoard && selection.anchor.nodeId ? (
+              (multi && activeBoard ? (
+                <ArrangePanel
+                  count={multi.nodeIds.length}
+                  boardName={activeBoard.name}
+                  editable={editable && !busy}
+                  onArrange={(action) => void arrangeLayers(action)}
+                  onGroup={() => void groupLayers()}
+                  onDuplicate={() => void duplicateLayers()}
+                  onRemove={() => void removeLayers()}
+                  onSelectBoard={() => {
+                    setSelection(undefined);
+                    setLayerTarget(undefined);
+                  }}
+                />
+              ) : selection && activeBoard && selection.anchor.nodeId ? (
                 <ElementDesignTab
                   loadStyles={loadLayerStyles}
+                  onArrange={(action) => void arrangeLayers(action)}
+                  onGroup={() => void groupLayers()}
+                  onUngroup={() => void ungroupLayers()}
                   onAutoLayout={(kind, wrap) => void applyAutoLayout(kind, wrap)}
                   live={liveRect}
                   board={activeBoard}

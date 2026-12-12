@@ -4,6 +4,7 @@ import type { DesignAnchor, DesignBoard } from "../../../shared/design-types";
 import {
   designLayerPath,
   editDesignLayer,
+  findDesignLayer,
   readDesignLayers,
   type DesignLayer,
 } from "../../../shared/design-layers";
@@ -42,14 +43,51 @@ export function designComponents(boards: DesignBoard[]) {
 
 type LayersTab = "layers" | "components";
 
+/** Where a dragged layer would land relative to the row under the pointer. */
+export type LayerDrop = { boardId: string; nodeId: string | null; place: "before" | "after" | "inside" };
+/** Tags that hold text or have a fixed inner structure: a layer goes beside them, not into them. */
+const NO_CHILDREN = new Set("p h1 h2 h3 h4 h5 h6 a button label select option pre table thead tbody tfoot tr img input textarea br hr svg path span strong b em i u s small code".split(" "));
+/** A layer other layers can be dropped into: a container, not a piece of text. */
+export const acceptsLayers = (n: DesignLayer) => !NO_CHILDREN.has(n.tag) && (n.children.length > 0 || !n.text);
+
+/**
+ * What a drop in the layer list means for the board: the new parent (null is
+ * the page) and the index among its layers, counted without the moved ones.
+ * Undefined when the layers cannot go there: onto themselves or a layer
+ * inside them, or into something locked.
+ */
+export function resolveLayerDrop(
+  tree: DesignLayer[],
+  moving: readonly string[],
+  drop: Pick<LayerDrop, "nodeId" | "place">,
+): { parentId: string | null; index: number } | undefined {
+  const moved = new Set(moving);
+  const rest = (nodes: DesignLayer[]) => nodes.filter((n) => !moved.has(n.id));
+  if (drop.nodeId === null) return { parentId: null, index: rest(tree).length };
+  const target = findDesignLayer(tree, drop.nodeId);
+  const path = designLayerPath(tree, drop.nodeId);
+  if (!target || !path || moved.has(target.id) || path.some((n) => moved.has(n.id))) return undefined;
+  if (drop.place === "inside") {
+    if (!acceptsLayers(target) || target.locked || path.some((n) => n.locked)) return undefined;
+    return { parentId: target.id, index: rest(target.children).length };
+  }
+  if (path.some((n) => n.locked)) return undefined;
+  const parent = path.at(-1);
+  const at = rest(parent ? parent.children : tree).findIndex((n) => n.id === target.id);
+  return { parentId: parent?.id ?? null, index: at + (drop.place === "after" ? 1 : 0) };
+}
+
 /** The full layer tree, floating over the canvas (⌥L), and the design's components. */
 export function LayersPopover({
   boards,
   selectedBoardId,
   selection,
+  selectedLayerIds,
   editable,
   onBoardSelect,
   onSelect,
+  onToggle,
+  onReparent,
   onChange,
   onClose,
   onOpenHistory,
@@ -59,6 +97,12 @@ export function LayersPopover({
   boards: DesignBoard[];
   selectedBoardId?: string;
   selection?: { boardId: string; revision: number; anchor: DesignAnchor };
+  /** Layers of the selected board that are selected together. */
+  selectedLayerIds?: string[];
+  /** ⌘/Ctrl- or Shift-click on a row: add the layer to the selection or take it out. */
+  onToggle?(board: DesignBoard, node: DesignLayer): void;
+  /** A drag in the list: move layers to `index` among the layers of `parentId` (null: the page). */
+  onReparent?(board: DesignBoard, nodeIds: string[], parentId: string | null, index: number): Promise<unknown>;
   editable: boolean;
   onBoardSelect(id: string): void;
   onSelect(board: DesignBoard, node: DesignLayer): void;
@@ -81,6 +125,44 @@ export function LayersPopover({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const panel = useRef<HTMLDivElement>(null);
+  // A row being dragged (with the rest of the selection it belongs to), and where it would land.
+  const [dragging, setDragging] = useState<{ boardId: string; ids: string[] }>();
+  const [drop, setDrop] = useState<LayerDrop>();
+  const picked = (b: DesignBoard, id: string) =>
+    selectedBoardId === b.id && !!selectedLayerIds?.includes(id);
+  const dropFor = (b: DesignBoard, n: DesignLayer | null, e: React.DragEvent): LayerDrop | undefined => {
+    if (!dragging || dragging.boardId !== b.id) return undefined;
+    let place: LayerDrop["place"] = "inside";
+    if (n) {
+      const r = e.currentTarget.getBoundingClientRect();
+      const y = (e.clientY - r.top) / Math.max(1, r.height);
+      // The middle of a container drops into it; its edges, and all of a text layer, drop beside it.
+      place = !acceptsLayers(n) ? (y < 0.5 ? "before" : "after") : y < 0.28 ? "before" : y > 0.72 ? "after" : "inside";
+    }
+    const next = { boardId: b.id, nodeId: n?.id ?? null, place };
+    return resolveLayerDrop(trees.get(b.id) ?? [], dragging.ids, next) ? next : undefined;
+  };
+  const over = (b: DesignBoard, n: DesignLayer | null) => (e: React.DragEvent) => {
+    const next = dropFor(b, n, e);
+    if (next) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+    }
+    setDrop((old) => (old?.boardId === next?.boardId && old?.nodeId === next?.nodeId && old?.place === next?.place ? old : next));
+  };
+  const land = (b: DesignBoard, n: DesignLayer | null) => (e: React.DragEvent) => {
+    const next = dropFor(b, n, e);
+    const moving = dragging;
+    setDrop(undefined);
+    setDragging(undefined);
+    if (!next || !moving || !onReparent) return;
+    e.preventDefault();
+    const to = resolveLayerDrop(trees.get(b.id) ?? [], moving.ids, next);
+    if (!to) return;
+    if (next.place === "inside" && n) setCollapsed((old) => new Set([...old].filter((x) => x !== b.id + ":" + n.id)));
+    setError("");
+    void onReparent(b, moving.ids, to.parentId, to.index).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  };
   useEffect(() => {
     const id = selection?.anchor.nodeId;
     const board = selection?.boardId;
@@ -112,21 +194,41 @@ export function LayersPopover({
   }
   function row(b: DesignBoard, n: DesignLayer, depth: number, locked = false): React.ReactNode {
     const key = b.id + ":" + n.id;
-    const selected = selection?.boardId === b.id && selection.anchor.nodeId === n.id;
+    const selected = (selection?.boardId === b.id && selection.anchor.nodeId === n.id) || picked(b, n.id);
+    const movable = editable && !pending && !!onReparent && !n.locked && !locked;
+    const dropHere = drop?.boardId === b.id && drop.nodeId === n.id ? drop.place : undefined;
     return (
       <div key={n.id} role="none">
         <div
           className={
             "design-layer-row" +
             (n.hidden ? " is-hidden" : "") +
-            (n.hidden || n.locked ? " has-flags" : "")
+            (n.hidden || n.locked ? " has-flags" : "") +
+            (dropHere ? " is-drop-" + dropHere : "") +
+            (dragging?.boardId === b.id && dragging.ids.includes(n.id) ? " is-dragged" : "")
           }
           role="treeitem"
           aria-selected={selected}
           aria-expanded={n.children.length ? !collapsed.has(key) : undefined}
           aria-level={depth + 2}
           data-layer-id={n.id}
-          style={{ paddingLeft: 6 + depth * 14 }}
+          style={{ paddingLeft: 6 + depth * 14, "--layer-indent": `${6 + depth * 14}px` } as React.CSSProperties}
+          draggable={movable}
+          onDragStart={(e) => {
+            if (!movable) return e.preventDefault();
+            // Dragging one of several selected layers moves them all.
+            const ids = picked(b, n.id) ? selectedLayerIds! : [n.id];
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", n.name);
+            setDragging({ boardId: b.id, ids });
+          }}
+          onDragOver={over(b, n)}
+          onDragLeave={() => setDrop((old) => (old?.boardId === b.id && old.nodeId === n.id ? undefined : old))}
+          onDrop={land(b, n)}
+          onDragEnd={() => {
+            setDragging(undefined);
+            setDrop(undefined);
+          }}
         >
           <button
             className="design-layer-disclosure"
@@ -140,7 +242,11 @@ export function LayersPopover({
               <span />
             )}
           </button>
-          <button className="design-layer-name" title={n.name} onClick={() => onSelect(b, n)}>
+          <button
+            className="design-layer-name"
+            title={n.name}
+            onClick={(e) => ((e.metaKey || e.ctrlKey || e.shiftKey) && onToggle ? onToggle(b, n) : onSelect(b, n))}
+          >
             <span className="design-layer-kind">
               {n.textEditable ? "T" : n.tag === "img" ? "▣" : "#"}
             </span>
@@ -237,10 +343,14 @@ export function LayersPopover({
         {boards.map((b) => (
           <div key={b.id} role="none">
             <div
-              className="design-layer-row design-layer-board"
+              className={"design-layer-row design-layer-board" + (drop?.boardId === b.id && drop.nodeId === null ? " is-drop-inside" : "")}
               role="treeitem"
               aria-expanded={!collapsed.has(b.id)}
-              aria-selected={selectedBoardId === b.id && !selection?.anchor.nodeId}
+              aria-selected={selectedBoardId === b.id && !selection?.anchor.nodeId && !selectedLayerIds?.length}
+              data-board-row={b.id}
+              onDragOver={over(b, null)}
+              onDragLeave={() => setDrop((old) => (old?.boardId === b.id && old.nodeId === null ? undefined : old))}
+              onDrop={land(b, null)}
             >
               <button
                 className="design-layer-disclosure"

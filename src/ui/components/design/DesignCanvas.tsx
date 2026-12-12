@@ -21,7 +21,8 @@ import { rendererStateStorage } from "../../utils/renderer-state-storage";
 import { findDesignLayer, readDesignLayers } from "../../../shared/design-layers";
 import { ArrowsDiagonal, ChevronDown, Check, Download, Hand, Hash, MessageCircle, MousePointer, PanelRight, Play, Type } from "../icons";
 import { DesignActionMenu, DesignToolButton, useDesignMenu } from "./DesignChrome";
-import { BoardFrame, type BoardInspector, type BoardRuntimeEvent, type DragState, type DropTarget } from "./BoardFrame";
+import { BoardFrame, type BoardInspector, type BoardRuntimeEvent, type DragState, type DropTarget, type LayerGeometry } from "./BoardFrame";
+import { distancesBetween, movableLayers, offsetDeclarations } from "./design-arrange";
 import type { DesignSystemPack } from "../../../shared/design-system-pack";
 import { designSlides, isDesignDeck } from "../../../shared/design-deck";
 import { BoardThumb } from "./BoardThumb";
@@ -44,6 +45,7 @@ import {
   clampZoom,
   fitView,
   intersects,
+  resizeHandles,
   resizeRect,
   snapMove,
   toWorld,
@@ -70,7 +72,8 @@ type Gesture = {
     | "spacing"
     | "element-move-abs"
     | "tool"
-    | "mark";
+    | "mark"
+    | "layer-marquee";
   pointerId: number;
   start: Point;
   view: CanvasView;
@@ -118,6 +121,13 @@ export type CanvasOverlay = {
   /** An element is being dragged or resized: hide selection chrome. */
   gesturing: boolean;
   mode: CanvasMode;
+  /** Bounds of the layers selected together, in board coordinates. */
+  multiRect?: Rect;
+  /**
+   * A layer being moved with the arrow keys, until that run's one save has
+   * been measured: its tools stay as they are and follow it.
+   */
+  holding?: { boardId: string; nodeId: string };
 };
 export type CanvasMode = "select" | "pan" | "comment" | "text" | "frame" | DesignMarkType;
 /** Imperative canvas actions for toolbars and inspectors outside the viewport. */
@@ -139,6 +149,18 @@ export type CanvasApi = {
   focus(): void;
   /** Show a deck board's slide (0-based) on the canvas. */
   showSlide(boardId: string, index: number): void;
+  /** Rendered box and positioning of layers on one board, for arranging them. */
+  geometry(boardId: string, ids: string[]): Promise<Record<string, LayerGeometry | null>>;
+  /** The styles and rendered text that keep copied layers looking the same on another board. */
+  copyStyles(boardId: string, ids: string[]): Promise<{ styles: Record<string, string>; texts: Record<string, string> } | null>;
+  /**
+   * Before an undo or redo, wherever it was asked for (the layer list, a
+   * menu, the canvas): arrow-key moves that are not saved yet are the latest
+   * thing done, so an undo takes them back and that is the whole step (true).
+   * A redo saves them first; and a save of theirs that is under way is let
+   * land, so the step that follows acts on it.
+   */
+  beforeHistoryStep(direction: "undo" | "redo"): Promise<boolean>;
 };
 type Props = {
   /** The design system every board loads (stylesheet, components, assets). */
@@ -158,6 +180,12 @@ type Props = {
   storageKey: string;
   selectedIds: string[];
   selection?: ElementSelection;
+  /** Two or more layers of one board selected together. */
+  multiSelection?: { boardId: string; revision: number; nodeIds: string[] };
+  /** Shift-click on a layer: add it to the selection, or take it out. */
+  onLayerToggle?(board: DesignBoard, anchor: DesignAnchor): void;
+  /** A marquee dragged inside a board: the layers inside it. */
+  onLayersSelect?(board: DesignBoard, nodeIds: string[], additive: boolean): void;
   editable: boolean;
   onSelectionChange(ids: string[]): void;
   onAwarenessChange?(value: DesignCanvasAwareness): void;
@@ -180,12 +208,17 @@ type Props = {
   onAreaComment?(board: DesignBoard, rect: Rect, layers: { id: string; rect: Rect }[]): void;
   /** The selected layer can be dragged and resized (current, unlocked). */
   elementEditable?: boolean;
-  onElementMove?(board: DesignBoard, nodeId: string, parentId: string, index: number): Promise<boolean>;
+  /**
+   * Saves of a finished gesture answer with the board's content revision
+   * after the save (false when it failed): the canvas keeps the gesture's box
+   * until the layer has been measured on a board at least that new.
+   */
+  onElementMove?(board: DesignBoard, nodeId: string, parentId: string, index: number): Promise<number | false>;
   onElementResize?(
     board: DesignBoard,
     nodeId: string,
     size: Record<string, string>,
-  ): Promise<boolean>;
+  ): Promise<number | false>;
   /** The selected layer is text: handles change its width and keep its height hugging. */
   selectionIsText?: boolean;
   /** Live rect of the layer being resized or moved, for the inspector. */
@@ -196,9 +229,16 @@ type Props = {
     nodeId: string,
     styles: Record<string, string>,
     kind: "gap" | "padding" | "move" | "absolute",
-  ): Promise<boolean>;
+  ): Promise<number | false>;
+  /** The selection can be moved with the arrow keys (current and unlocked). */
+  nudgeable?: boolean;
+  /**
+   * A run of arrow-key moves, saved once: inline offsets by layer, and the
+   * layers that were selected. Answers like the other gesture saves.
+   */
+  onNudgeCommit?(board: DesignBoard, moves: Record<string, Record<string, string>>, selected: string[]): Promise<number | false>;
   onElementCommand(
-    command: "remove" | "duplicate" | "nudge",
+    command: "remove" | "duplicate" | "nudge" | "group" | "ungroup" | "select-siblings",
     dx?: number,
     dy?: number,
   ): void;
@@ -255,6 +295,38 @@ const rectBetween = (a: Point, b: Point): Rect => ({
   height: Math.abs(a.y - b.y),
 });
 
+/**
+ * Screen px the pointer may stray outside a dragged layer's parent while the
+ * layer still belongs to it: a short drag past the edge of a tight row still
+ * reorders in the row; going clearly beyond, or well into another container,
+ * re-parents.
+ */
+const REPARENT_SLACK = 24;
+/** A run of arrow keys is saved once the keys have rested this long (ms). */
+const NUDGE_REST = 300;
+/**
+ * A run of arrow-key moves on one selection. Each key adds to the offset and
+ * shows at once (the selection box here, the layers in their frame); the run
+ * is saved as one change when the keys rest, or as soon as something else
+ * happens. Escape, or undo, takes the run back without saving.
+ */
+type NudgeRun = {
+  token: number;
+  boardId: string;
+  ids: string[];
+  /** The one selected layer, when it is one: its box moves with the keys. */
+  single?: string;
+  base?: Rect;
+  dx: number;
+  dy: number;
+  /** The layers that actually move (a group's layers, not the group), with where they started. */
+  targets: Promise<{ id: string; position: string; left: number; top: number }[]>;
+  applied?: string;
+  /** The preview loop while it runs: what closes the run waits for it before touching the frame. */
+  preview?: Promise<void>;
+  timer?: ReturnType<typeof setTimeout>;
+  closed?: boolean;
+};
 /** A board the agent is still writing (a draft from design-drafts.ts). */
 const writingBoard = (b: DesignBoard) => {
   const draft = (b as { draft?: { complete: boolean } }).draft;
@@ -333,6 +405,28 @@ export function DesignCanvas(props: Props) {
   // Comment mode: the board-space point of the last click, and a dragged area.
   const commentClick = useRef<{ boardId: string; point: Point; at: number } | undefined>(undefined);
   const [area, setArea] = useState<Rect>();
+  // Layers selected together: their rendered rects, and the marquee that picks them.
+  const multi = props.multiSelection;
+  const multiKey = multi
+    ? `${multi.boardId}:${multi.nodeIds.join(",")}:${boards.find((b) => b.id === multi.boardId)?.contentRevision}`
+    : "";
+  const [multiRects, setMultiRects] = useState<{ key: string; ids: string; rects: Record<string, Rect> }>();
+  const [band, setBandState] = useState<Rect>();
+  const bandRef = useRef<Rect | undefined>(undefined);
+  const setBand = (r: Rect | undefined) => {
+    bandRef.current = r;
+    setBandState(r);
+  };
+  // A Shift-click waiting for its frame to say which layer was under it.
+  const additiveClick = useRef<{ boardId: string; at: number } | undefined>(undefined);
+  // Alt held over a board with a selection: the layer measured against.
+  const measureBoard = useRef<string | undefined>(undefined);
+  const [measureTarget, setMeasureTarget] = useState<{ boardId: string; rect: Rect }>();
+  const stopMeasuring = () => {
+    if (!measureBoard.current) return;
+    measureBoard.current = undefined;
+    setMeasureTarget(undefined);
+  };
   /** Text tool hover / Frame tool press: where the new layer would land. */
   const [insertHint, setInsertHint] = useState<{ boardId: string; target: DropTarget }>();
   /** Frame tool drag, in world coordinates; no board means a new board. */
@@ -349,9 +443,30 @@ export function DesignCanvas(props: Props) {
   dragStateRef.current = dragState;
   const [dragPoint, setDragPoint] = useState<Point>();
   const [elementRect, setElementRect] = useState<Rect>();
+  const elementRectRef = useRef<Rect | undefined>(undefined);
+  elementRectRef.current = elementRect;
+  /**
+   * A gesture that ended and is being saved. The selection still holds the
+   * layer's box from before the gesture, and stays a revision behind until
+   * the frame measures the layer on the saved board; `rect`, the box the
+   * gesture left, stands in for it meanwhile, so the selection neither jumps
+   * back nor goes away. `to` is the revision the save made, once known.
+   */
+  const [settling, setSettlingState] = useState<{ token: number; boardId: string; nodeId: string; rect: Rect; to?: number; quiet?: boolean }>();
+  const settlingRef = useRef(settling);
+  const setSettling = (next: typeof settling) => {
+    settlingRef.current = next;
+    setSettlingState(next);
+  };
+  const settleSeq = useRef(0);
+  // Arrow keys: the run in progress, what of it shows here, and saves of earlier runs still under way.
+  const nudgeRun = useRef<NudgeRun | undefined>(undefined);
+  const [nudged, setNudged] = useState<{ token: number; boardId: string; nodeId?: string; rect?: Rect }>();
+  const nudgeSaves = useRef(0);
+  const savedRevision = useRef<Record<string, number>>({});
   useEffect(() => {
-    latest.current.onLiveRect?.(elementRect);
-  }, [elementRect]);
+    latest.current.onLiveRect?.(elementRect ?? nudged?.rect ?? settling?.rect);
+  }, [elementRect, nudged, settling]);
   // Layout of the selected layer: drives spacing handles and absolute moves.
   const [layerLayout, setLayerLayout] = useState<{ key: string; layout: LayerLayout }>();
   const [absGuides, setAbsGuides] = useState<{ axis: "x" | "y"; value: number }[]>([]);
@@ -474,6 +589,69 @@ export function DesignCanvas(props: Props) {
     };
   }, [layoutKey, loads]);
   const currentLayout = layerLayout?.key === layoutKey ? layerLayout.layout : undefined;
+  // The saved gesture's box gives way as soon as it has nothing to stand in
+  // for: the selection moved on, the board or the layer is gone, or the frame
+  // has measured the layer on the saved board (the selection carries that).
+  useEffect(() => {
+    const s = settling;
+    if (!s) return;
+    const b = boards.find((x) => x.id === s.boardId);
+    if (!b || !selection || selection.boardId !== s.boardId || selection.anchor.nodeId !== s.nodeId) return setSettling(undefined);
+    if (s.to === undefined) return; // still saving
+    if (b.contentRevision >= s.to && !b.html.includes(`data-aegis-node-id="${s.nodeId}"`)) return setSettling(undefined);
+    if (selection.revision >= s.to && selection.revision === b.contentRevision && selection.anchor.rect) setSettling(undefined);
+  }, [settling, selection, boards]);
+  // Arrow keys in progress: another selection saves the run of the old one, and a frame that
+  // has just taken in a save shows the run again (taking content in drops what was previewed).
+  const nudgeKey = selection?.anchor.nodeId ? `${selection.boardId}:${selection.anchor.nodeId}` : multi ? `${multi.boardId}:${multi.nodeIds.join(",")}` : "";
+  useEffect(() => {
+    const run = nudgeRun.current;
+    if (run && `${run.boardId}:${run.ids.join(",")}` !== nudgeKey) void saveNudge(run);
+  }, [nudgeKey]);
+  useEffect(() => {
+    const run = nudgeRun.current;
+    if (!run) return;
+    run.applied = undefined;
+    void previewNudge(run);
+  }, [loads]);
+  useEffect(
+    () => () => {
+      if (nudgeRun.current) void saveNudge(nudgeRun.current);
+    },
+    [],
+  );
+  // Once saved, ask the frame for the layer again each time it has taken in new content.
+  useEffect(() => {
+    const s = settling;
+    if (!s || s.to === undefined) return;
+    // Only for the layer still selected: a save can land in the same pass in which the selection moved on.
+    if (selection?.boardId !== s.boardId || selection.anchor.nodeId !== s.nodeId) return;
+    const b = boards.find((x) => x.id === s.boardId);
+    if (!b || b.contentRevision < s.to) return;
+    expectedLayer.current = { boardId: s.boardId, nodeId: s.nodeId };
+    inspectors.current.get(s.boardId)?.selectNode(s.nodeId);
+  }, [settling?.token, settling?.to, loads, boardKey]);
+  useEffect(() => {
+    if (!multi) return setMultiRects(undefined);
+    let live = true;
+    const timer = setTimeout(async () => {
+      const measuredRects = (await inspectors.current.get(multi.boardId)?.measure(multi.nodeIds))?.rects;
+      if (!live || !measuredRects) return;
+      setMultiRects({
+        key: multiKey,
+        ids: multi.nodeIds.join(","),
+        rects: Object.fromEntries(Object.entries(measuredRects).filter((e): e is [string, Rect] => !!e[1])),
+      });
+    }, 30);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [multiKey, loads]);
+  // The last measured boxes of these layers stay up while a save is taken in, rather than nothing.
+  const currentMulti = multi && multiRects?.ids === multi.nodeIds.join(",") ? multiRects.rects : undefined;
+  const multiBounds = currentMulti ? bounds(Object.values(currentMulti)) : undefined;
+  useEffect(stopMeasuring, [layoutKey, multiKey]);
   // Layer names for the comment-mode hover tag.
   const trees = useMemo(
     () => (mode === "comment" ? new Map(boards.map((b) => [b.id, readDesignLayers(b.html)])) : undefined),
@@ -537,6 +715,18 @@ export function DesignCanvas(props: Props) {
       measure: async (id, ids) => (await inspectors.current.get(id)?.measure(ids))?.rects ?? {},
       focus: () => viewport.current?.focus({ preventScroll: true }),
       showSlide: (id, index) => setDeckSlide((all) => ({ ...all, [id]: Math.max(0, index) })),
+      geometry: async (id, ids) => (await inspectors.current.get(id)?.geometry(ids)) ?? {},
+      copyStyles: async (id, ids) => (await inspectors.current.get(id)?.copyStyles(ids)) ?? null,
+      beforeHistoryStep: async (direction) => {
+        const run = nudgeRun.current;
+        if (run && direction === "undo") {
+          cancelNudge(run);
+          return true;
+        }
+        if (run) await saveNudge(run);
+        for (let i = 0; i < 400 && nudgeSaves.current > 0; i++) await new Promise((r) => setTimeout(r, 25));
+        return false;
+      },
     };
 
   function changeView(next: CanvasView) {
@@ -575,6 +765,8 @@ export function DesignCanvas(props: Props) {
     const g = gesture.current;
     gesture.current = undefined;
     setArea(undefined);
+    setBand(undefined);
+    additiveClick.current = undefined;
     setDraw(undefined);
     setMarkDraft(undefined);
     if (g?.kind === "tool") setInsertHint(undefined);
@@ -634,6 +826,8 @@ export function DesignCanvas(props: Props) {
   useEffect(() => {
     // A page/document change must not commit a gesture into its successor.
     cancel();
+    setSettling(undefined);
+    if (nudgeRun.current) void saveNudge(nudgeRun.current);
     setShapesMenu(false);
     setEditMarkId(undefined);
   }, [storageKey]);
@@ -665,10 +859,12 @@ export function DesignCanvas(props: Props) {
     };
     const keyup = (e: KeyboardEvent) => {
       if (e.code === "Space") release();
+      if (e.key === "Alt") stopMeasuring();
     };
     const blur = () => {
       release();
       cancel();
+      if (nudgeRun.current) void saveNudge(nudgeRun.current);
     };
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", blur);
@@ -775,6 +971,9 @@ export function DesignCanvas(props: Props) {
     viewport.current!.focus({ preventScroll: true });
     setZoomMenu(false);
     commentClick.current = undefined;
+    additiveClick.current = undefined;
+    stopMeasuring();
+    if (nudgeRun.current) void saveNudge(nudgeRun.current);
     const point = local(e),
       board = boardAt(e.target);
     const hand = e.button === 1 || spaceRef.current || mode === "pan";
@@ -920,6 +1119,25 @@ export function DesignCanvas(props: Props) {
         // As in Figma: a click inside a board picks the layer under it; the
         // label (or the body of an already selected board) moves the board.
         const onLabel = !!e.target.closest(".design-board-label");
+        if (!onLabel && mode === "select" && (selection?.boardId ?? multi?.boardId) === board.id) {
+          // Working inside this board: a click picks the layer under it (Shift
+          // adds it or takes it out), a drag selects the layers inside its box.
+          if (!e.shiftKey) inspect(board, point);
+          gesture.current = {
+            kind: "layer-marquee",
+            pointerId: e.pointerId,
+            start: point,
+            view: viewRef.current,
+            boards: [board],
+            initialSelection: [...selectedIds],
+            additive: e.shiftKey,
+            moved: false,
+          };
+          viewport.current!.setPointerCapture(e.pointerId);
+          setHover(undefined);
+          hoverBoard.current = undefined;
+          return;
+        }
         if (
           !onLabel &&
           (mode === "comment" ||
@@ -981,6 +1199,11 @@ export function DesignCanvas(props: Props) {
       if (mode === "comment" && board && !spaceRef.current)
         inspect(board, point, true);
       else setHover(undefined);
+      // Alt over the board of the selection: measure to the layer under the pointer.
+      if (e.altKey && mode === "select" && !spaceRef.current && board && board.id === (selection?.boardId ?? multi?.boardId)) {
+        measureBoard.current = board.id;
+        inspect(board, point, true);
+      } else stopMeasuring();
       return;
     }
     const dx = point.x - g.start.x,
@@ -1027,6 +1250,16 @@ export function DesignCanvas(props: Props) {
         const snapped = snapBoard(a, rectBetween(a, w), 16 / g.view.zoom);
         setDraw(snapped);
       }
+      return;
+    }
+    if (g.kind === "layer-marquee") {
+      g.moved = true;
+      const b = g.boards[0];
+      const clamp = (p: Point) => ({
+        x: Math.min(Math.max(p.x - b.x, 0), b.width),
+        y: Math.min(Math.max(p.y - b.y, 0), b.height),
+      });
+      setBand(rectBetween(clamp(toWorld(g.start, g.view)), clamp(toWorld(point, g.view))));
       return;
     }
     if (g.kind === "comment-area") {
@@ -1121,7 +1354,7 @@ export function DesignCanvas(props: Props) {
         const w = toWorld(point, g.view);
         send(async () => {
           if (gesture.current !== g) return;
-          const state = await api.dragOver(w.x - b.x, w.y - b.y);
+          const state = await api.dragOver(w.x - b.x, w.y - b.y, REPARENT_SLACK / g.view.zoom);
           if (gesture.current !== g) return;
           dragStateRef.current = state;
           setDragState(state);
@@ -1234,6 +1467,170 @@ export function DesignCanvas(props: Props) {
       setPatches({});
     }
   }
+  /**
+   * Saves what a gesture previewed. Its last box (as the frame measured it)
+   * holds the selection until the saved layer is measured; a failed save
+   * drops it and reloads the frame, which still shows the preview.
+   */
+  async function commitGesture(b: DesignBoard, nodeId: string, rect: Rect | null | undefined, save: () => Promise<number | false>, quiet = false) {
+    const token = ++settleSeq.current;
+    if (rect) setSettling({ token, boardId: b.id, nodeId, rect, ...(quiet ? { quiet } : {}) });
+    const saved = await save().catch(() => false as const);
+    const mine = settlingRef.current?.token === token ? settlingRef.current : undefined;
+    if (saved === false) {
+      if (mine) setSettling(undefined);
+      setFrameEpochs((m) => ({ ...m, [b.id]: (m[b.id] ?? 0) + 1 }));
+    } else {
+      savedRevision.current[b.id] = Math.max(savedRevision.current[b.id] ?? 0, saved);
+      if (mine) setSettling({ ...mine, to: saved });
+    }
+    return saved;
+  }
+  /** The selection the arrow keys act on: one layer, or the layers selected together. */
+  const nudgeTarget = () =>
+    selection?.anchor.nodeId
+      ? { boardId: selection.boardId, ids: [selection.anchor.nodeId], single: selection.anchor.nodeId }
+      : multi
+        ? { boardId: multi.boardId, ids: multi.nodeIds, single: undefined }
+        : undefined;
+  /** Shows a run's offset in its frame; the newest offset wins when keys come faster than the frame answers. */
+  function previewNudge(run: NudgeRun) {
+    run.preview ??= applyNudge(run).finally(() => {
+      run.preview = undefined;
+    });
+    return run.preview;
+  }
+  async function applyNudge(run: NudgeRun) {
+    {
+      const targets = await run.targets;
+      const api = inspectors.current.get(run.boardId);
+      for (let want = `${run.dx},${run.dy}`; run.applied !== want && !run.closed; want = `${run.dx},${run.dy}`) {
+        run.applied = want;
+        const delta = { x: run.dx, y: run.dy };
+        await Promise.all(targets.map((t) => api?.previewStyle(t.id, offsetDeclarations(t, delta))));
+        // Several layers: their boxes come from the frame, where they really are now.
+        if (!run.single && api && nudgeRun.current === run) {
+          const rects = (await api.measure(run.ids)).rects;
+          setMultiRects((old) => ({ key: old?.key ?? "", ids: run.ids.join(","), rects: Object.fromEntries(Object.entries(rects).filter((e): e is [string, Rect] => !!e[1])) }));
+        }
+      }
+    }
+  }
+  function nudgeBy(dx: number, dy: number) {
+    const target = nudgeTarget();
+    if (!target) return;
+    let run = nudgeRun.current;
+    if (run && (run.boardId !== target.boardId || run.ids.join(",") !== target.ids.join(","))) {
+      void saveNudge(run);
+      run = undefined;
+    }
+    if (!run) {
+      const api = inspectors.current.get(target.boardId);
+      const held = settlingRef.current;
+      const b = boards.find((x) => x.id === target.boardId);
+      run = nudgeRun.current = {
+        token: ++settleSeq.current,
+        ...target,
+        // Where the box is now: still held from the last run's save, or as the selection measured it.
+        base: !target.single
+          ? undefined
+          : held?.boardId === target.boardId && held.nodeId === target.single
+            ? held.rect
+            : selection && b && selection.revision === b.contentRevision
+              ? selection.anchor.rect
+              : undefined,
+        dx: 0,
+        dy: 0,
+        targets: movableLayers(async (ids) => (await api?.geometry(ids)) ?? {}, target.ids).then((found) =>
+          [...new Set(target.ids.flatMap((id) => found.moves[id] ?? []))].flatMap((id) => {
+            const g = found.geometry[id];
+            return g ? [{ id, position: g.position, left: g.left, top: g.top }] : [];
+          }),
+        ),
+      };
+    }
+    run.dx += dx;
+    run.dy += dy;
+    setNudged({
+      token: run.token,
+      boardId: run.boardId,
+      nodeId: run.single,
+      rect: run.base ? { ...run.base, x: run.base.x + run.dx, y: run.base.y + run.dy } : undefined,
+    });
+    void previewNudge(run);
+    clearTimeout(run.timer);
+    const resting = run;
+    run.timer = setTimeout(() => void saveNudge(resting), NUDGE_REST);
+  }
+  /** Takes a run back: the layers return to where the keys found them, and nothing is saved. */
+  function cancelNudge(run: NudgeRun) {
+    if (run.closed) return;
+    run.closed = true;
+    clearTimeout(run.timer);
+    if (nudgeRun.current === run) nudgeRun.current = undefined;
+    setNudged((now) => (now?.token === run.token ? undefined : now));
+    const api = inspectors.current.get(run.boardId);
+    void run.targets.then(async (targets) => {
+      // A preview on its way to the frame lands first; then the layers go back.
+      await run.preview;
+      // An earlier run's save may still show as a preview in this frame: put this run's layers back, not everything.
+      if (nudgeSaves.current > 0) await Promise.all(targets.map((t) => api?.previewStyle(t.id, offsetDeclarations(t, { x: 0, y: 0 }))));
+      else api?.resetPreview();
+      // The selection may have been measured while the run showed (a click on its row in the list): measure it where it is back.
+      if (run.single) {
+        expectedLayer.current = { boardId: run.boardId, nodeId: run.single };
+        api?.selectNode(run.single);
+      }
+      if (!run.single && api) {
+        const rects = (await api.measure(run.ids)).rects;
+        setMultiRects((old) => (old?.ids === run.ids.join(",") ? { ...old, rects: Object.fromEntries(Object.entries(rects).filter((e): e is [string, Rect] => !!e[1])) } : old));
+      }
+    });
+  }
+  /** Saves a run as one change, after any save of an earlier run has been taken in. */
+  async function saveNudge(run: NudgeRun) {
+    if (run.closed) return;
+    run.closed = true;
+    clearTimeout(run.timer);
+    if (nudgeRun.current === run) nudgeRun.current = undefined;
+    const release = () => setNudged((now) => (now?.token === run.token ? undefined : now));
+    const api = inspectors.current.get(run.boardId);
+    nudgeSaves.current += 1;
+    try {
+      const targets = await run.targets;
+      const delta = { x: run.dx, y: run.dy };
+      const save = latest.current.onNudgeCommit;
+      if ((!delta.x && !delta.y) || !targets.length || !save) {
+        // Back where it started (or nothing to move): nothing to save.
+        if (nudgeSaves.current === 1) api?.resetPreview();
+        return release();
+      }
+      const moves = Object.fromEntries(targets.map((t) => [t.id, offsetDeclarations(t, delta)]));
+      await run.preview;
+      await Promise.all(targets.map((t) => api?.previewStyle(t.id, moves[t.id])));
+      const rect = run.single ? (await api?.measure([run.single]))?.rects[run.single] ?? undefined : undefined;
+      // One save at a time: wait for the canvas to be editable again, on a board as new as our last save.
+      const board = () => latest.current.boards.find((x) => x.id === run.boardId);
+      for (let i = 0; i < 240 && (!latest.current.editable || (board()?.contentRevision ?? 0) < (savedRevision.current[run.boardId] ?? 0)); i++)
+        await new Promise((r) => setTimeout(r, 25));
+      const b = board();
+      if (!b) return release();
+      if (run.single) {
+        // The box passes from the keys to the save in one step.
+        const held = commitGesture(b, run.single, rect ?? nudgeRect(run), () => save(b, moves, run.ids), true);
+        release();
+        await held;
+      } else {
+        const saved = await save(b, moves, run.ids).catch(() => false as const);
+        if (saved === false) setFrameEpochs((m) => ({ ...m, [b.id]: (m[b.id] ?? 0) + 1 }));
+        else savedRevision.current[b.id] = Math.max(savedRevision.current[b.id] ?? 0, saved);
+        release();
+      }
+    } finally {
+      nudgeSaves.current -= 1;
+    }
+  }
+  const nudgeRect = (run: NudgeRun) => (run.base ? { ...run.base, x: run.base.x + run.dx, y: run.base.y + run.dy } : undefined);
   function end(e: ReactPointerEvent<HTMLDivElement>) {
     const g = gesture.current;
     if (!g || e.pointerId !== g.pointerId) return;
@@ -1282,6 +1679,25 @@ export function DesignCanvas(props: Props) {
       });
       return;
     }
+    if (g.kind === "layer-marquee") {
+      const b = g.boards[0];
+      const region = bandRef.current;
+      setBand(undefined);
+      if (!g.moved || !region || region.width < 3 || region.height < 3) {
+        // A plain click already picked its layer on the way down.
+        if (g.additive) {
+          additiveClick.current = { boardId: b.id, at: Date.now() };
+          inspect(b, g.start);
+        }
+        return;
+      }
+      const api = inspectors.current.get(b.id);
+      void (async () => {
+        const layers = (await api?.nodesIn(region)) ?? [];
+        latest.current.onLayersSelect?.(b, layers.map((l) => l.id), g.additive);
+      })();
+      return;
+    }
     if (g.kind === "comment-area") {
       const b = g.boards[0];
       const region = area;
@@ -1312,11 +1728,14 @@ export function DesignCanvas(props: Props) {
         g.kind === "element-move-abs"
           ? g.abs?.convert ? "absolute" : "move"
           : g.spacing?.kind === "gap" ? "gap" : "padding";
+      const save = props.onElementStyle;
       send(async () => {
         await new Promise((r) => setTimeout(r, 0));
+        // The last move's preview may have been superseded: apply the final styles and take their measured box.
+        const last = await inspectors.current.get(el.boardId)?.previewStyle(el.nodeId, styles);
+        const rect = last?.rect ?? elementRectRef.current;
         setElementRect(undefined);
-        if (props.onElementStyle && !(await props.onElementStyle(b, el.nodeId, styles, kind)))
-          setFrameEpochs((m) => ({ ...m, [b.id]: (m[b.id] ?? 0) + 1 }));
+        if (save) await commitGesture(b, el.nodeId, rect, () => save(b, el.nodeId, styles, kind));
       });
       return;
     }
@@ -1337,21 +1756,34 @@ export function DesignCanvas(props: Props) {
       }
       if (g.kind === "element-drag") {
         // Wait for the last preview so the drop matches what was shown.
+        const save = props.onElementMove;
+        // The drop shows at once: the box where the layer landed takes over from the drag's ghost,
+        // rather than nothing until the frame has answered.
+        const dropped = b && save && dragStateRef.current?.moved ? dragStateRef.current : undefined;
+        const early = dropped ? ++settleSeq.current : undefined;
+        if (b && dropped) {
+          setSettling({ token: early!, boardId: b.id, nodeId: el.nodeId, rect: dropped.rect });
+          setDragPoint(undefined);
+        }
         send(async () => {
           const state = dragStateRef.current;
           await api?.dragEnd(!!state?.moved);
+          const moved = b && state?.moved && save ? state : undefined;
+          // Where the layer now sits in the frame, without the drag's dimming.
+          const rect = moved ? (await api?.measure([el.nodeId]))?.rects[el.nodeId] ?? moved.rect : undefined;
           finish();
-          if (b && state?.moved && props.onElementMove)
-            if (!(await props.onElementMove(b, el.nodeId, state.containerId, state.index)))
-              setFrameEpochs((m) => ({ ...m, [b.id]: (m[b.id] ?? 0) + 1 }));
+          if (b && moved && save) await commitGesture(b, el.nodeId, rect, () => save(b, el.nodeId, moved.containerId, moved.index));
+          else if (early !== undefined && settlingRef.current?.token === early) setSettling(undefined);
         });
       } else {
         const size = (g as Gesture & { size?: Record<string, string> }).size;
+        const save = props.onElementResize;
         send(async () => {
+          // The last move's preview may have been superseded: apply the final size and take its measured box.
+          const last = b && size && save ? await api?.previewStyle(el.nodeId, size) : undefined;
+          const rect = last?.rect ?? elementRectRef.current;
           finish();
-          if (b && size && props.onElementResize)
-            if (!(await props.onElementResize(b, el.nodeId, size)))
-              setFrameEpochs((m) => ({ ...m, [b.id]: (m[b.id] ?? 0) + 1 }));
+          if (b && size && save) await commitGesture(b, el.nodeId, rect, () => save(b, el.nodeId, size));
         });
       }
       return;
@@ -1393,11 +1825,13 @@ export function DesignCanvas(props: Props) {
       if (shapesMenu) { setShapesMenu(false); shapesTrigger.current?.focus(); }
       else if (zoomMenu) { setZoomMenu(false); zoomTrigger.current?.focus(); }
       else if (previewId) preview();
+      else if (nudgeRun.current) cancelNudge(nudgeRun.current);
       else if (gesture.current) cancel();
       else if (mode === "text" || mode === "frame" || isDesignMarkType(mode)) setMode("select");
       else if (selectedMarkIds.length) props.onMarkSelectionChange?.([]);
       // One level at a time: a layer steps out to its board, a board to nothing.
       else if (selection?.anchor.nodeId && mode !== "comment") onSelectionChange([selection.boardId]);
+      else if (multi && mode !== "comment") onSelectionChange([multi.boardId]);
       else {
         onSelectionChange([]);
         setZoomMenu(false);
@@ -1406,6 +1840,17 @@ export function DesignCanvas(props: Props) {
       return;
     }
     if (previewId) return;
+    const arrow = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (nudgeRun.current && !arrow && !["Shift", "Meta", "Control", "Alt"].includes(e.key)) {
+      // Undo takes back the run that is not saved yet; any other key saves it first.
+      if ((e.metaKey || e.ctrlKey) && ["z", "y"].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelNudge(nudgeRun.current);
+        return;
+      }
+      void saveNudge(nudgeRun.current);
+    }
     if (gesture.current?.kind === "mark" && (e.metaKey || e.ctrlKey) && ["z", "y"].includes(e.key.toLowerCase())) { cancel(); return; }
     if (e.code === "Space") {
       e.preventDefault();
@@ -1448,12 +1893,22 @@ export function DesignCanvas(props: Props) {
       if (e.key === "-") { e.preventDefault(); zoom(viewRef.current.zoom / 1.25); return; }
       if (e.key.toLowerCase() === "a") {
         e.preventDefault();
+        // Inside a board, "all" is the layers beside the selected one; otherwise every board.
+        if (selection?.anchor.nodeId || multi) {
+          props.onElementCommand("select-siblings");
+          return;
+        }
         props.onMarkSelectionChange?.([]);
         onSelectionChange(boards.map((b) => b.id));
       }
+      if (e.key.toLowerCase() === "g" && !e.altKey && (selection?.anchor.nodeId || multi)) {
+        e.preventDefault();
+        if (canEdit && !gesture.current) props.onElementCommand(e.shiftKey ? "ungroup" : "group");
+        return;
+      }
       if (e.key.toLowerCase() === "d" && canEdit && selectedIds.length) {
         e.preventDefault();
-        if (selection?.anchor.nodeId) {
+        if (selection?.anchor.nodeId || multi) {
           props.onElementCommand("duplicate");
           return;
         }
@@ -1518,12 +1973,25 @@ export function DesignCanvas(props: Props) {
       e.preventDefault();
       return;
     }
-    if (e.key === "Enter" && selectedIds.length === 1) {
+    if (e.key === "Enter" && selectedIds.length === 1 && !multi) {
       e.preventDefault();
       preview(selectedIds[0]);
     }
+    if (arrow && !gesture.current && !selectedMarkIds.length && (selection?.anchor.nodeId || multi)) {
+      // Arrow keys move the selection: each press shows at once, the run saves once. Keys keep
+      // counting while an earlier run of theirs is still being saved.
+      if (nudgeRun.current || nudgeSaves.current > 0 || (canEdit && props.nudgeable)) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        nudgeBy(
+          e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0,
+          e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0,
+        );
+        return;
+      }
+    }
     if (!canEdit || gesture.current) return;
-    if (selection?.anchor.nodeId) {
+    if (selection?.anchor.nodeId || multi) {
       if (["Delete", "Backspace"].includes(e.key)) {
         e.preventDefault();
         props.onElementCommand("remove");
@@ -1619,6 +2087,7 @@ export function DesignCanvas(props: Props) {
       onPointerLeave={() => {
         setHover(undefined);
         hoverBoard.current = undefined;
+        stopMeasuring();
       }}
       onKeyDown={key}
       onDoubleClick={(e) => {
@@ -1803,7 +2272,7 @@ export function DesignCanvas(props: Props) {
                 "design-board" +
                 (isSelected ? " is-selected" : "") +
                 // A layer inside is selected: the board is context, not the target.
-                (selection?.boardId === b.id ? " has-layer-selection" : "") +
+                (selection?.boardId === b.id || multi?.boardId === b.id ? " has-layer-selection" : "") +
                 // The agent is writing this board right now.
                 (writingBoard(b) ? " is-writing" : "")
               }
@@ -1886,12 +2355,24 @@ export function DesignCanvas(props: Props) {
                 onInspect={(anchor, hovering, requested) => {
                   const expected = expectedLayer.current;
                   if (requested && (!expected || expected.boardId !== b.id || expected.nodeId !== anchor.nodeId)) return;
+                  const adding = additiveClick.current;
+                  if (!hovering && !requested && adding?.boardId === b.id && Date.now() - adding.at < 1500) {
+                    additiveClick.current = undefined;
+                    if (anchor.nodeId) props.onLayerToggle?.(b, anchor);
+                    return;
+                  }
                   if (hovering) {
                     if (hoverBoard.current === b.id)
                       setHover({
                         boardId: b.id,
                         revision: b.contentRevision,
                         anchor,
+                      });
+                    else if (measureBoard.current === b.id)
+                      // The page itself measures as the whole board.
+                      setMeasureTarget({
+                        boardId: b.id,
+                        rect: anchor.nodeId && anchor.rect ? anchor.rect : { x: 0, y: 0, width: b.width, height: b.height },
                       });
                   } else if (mode === "select" && !anchor.nodeId) {
                     // The page background is the board itself.
@@ -2044,6 +2525,46 @@ export function DesignCanvas(props: Props) {
                 }
                 return parts;
               })()}
+              {multi?.boardId === b.id && currentMulti && multiBounds && !hover && (
+                <>
+                  {Object.entries(currentMulti).map(([id, r]) => (
+                    <div
+                      key={"multi-" + id}
+                      className="design-selection is-multi"
+                      data-layer-id={id}
+                      style={{ left: r.x, top: r.y, width: r.width, height: r.height }}
+                    />
+                  ))}
+                  <div
+                    className="design-multi-bounds"
+                    style={{ left: multiBounds.x, top: multiBounds.y, width: multiBounds.width, height: multiBounds.height }}
+                  />
+                </>
+              )}
+              {band && gesture.current?.kind === "layer-marquee" && gesture.current.boards[0]?.id === b.id && (
+                <div className="design-band" style={{ left: band.x, top: band.y, width: band.width, height: band.height }} />
+              )}
+              {measureTarget?.boardId === b.id && !gesture.current && (() => {
+                const from =
+                  selection?.boardId === b.id && selection.revision === b.contentRevision ? selection.anchor.rect : multi?.boardId === b.id ? multiBounds : undefined;
+                if (!from) return null;
+                const to = measureTarget.rect;
+                return (
+                  <>
+                    <div className="design-measure-target" style={{ left: to.x, top: to.y, width: to.width, height: to.height }} />
+                    {distancesBetween(from, to).map((d, i) => (
+                      <div
+                        key={"measure-" + i}
+                        className={"design-measure is-" + d.axis}
+                        data-distance={d.value}
+                        style={{ left: d.x, top: d.y, width: d.axis === "x" ? d.length : 0, height: d.axis === "y" ? d.length : 0 }}
+                      >
+                        <span>{d.value}</span>
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
               {insertHint?.boardId === b.id && (
                 <>
                   <div
@@ -2082,26 +2603,27 @@ export function DesignCanvas(props: Props) {
                 </span>
               )}
               {highlight?.boardId === b.id &&
-                highlight.revision === b.contentRevision &&
-                highlight.anchor.rect &&
                 !(dragPoint && !hover) && (() => {
-                  const r = (!hover && elementRect) || highlight.anchor.rect;
+                  // A gesture being saved on this very layer: its box holds, handles and all,
+                  // across the save and the frame's update (no editing meanwhile).
+                  const held =
+                    !hover && settling?.boardId === b.id && settling.nodeId === highlight.anchor.nodeId ? settling.rect : undefined;
+                  // Arrow keys: the box moves with each press, ahead of the frame's answer.
+                  const keyed =
+                    !hover && nudged?.boardId === b.id && !!nudged.nodeId && nudged.nodeId === highlight.anchor.nodeId ? nudged.rect : undefined;
+                  const r = (!hover && elementRect) || keyed || held || (highlight.revision === b.contentRevision ? highlight.anchor.rect : undefined);
+                  if (!r) return null;
                   const handlesOn =
-                    !hover && !!props.elementEditable && canEdit &&
-                    mode === "select" && !space && !!highlight.anchor.nodeId;
+                    !hover && mode === "select" && !space && !!highlight.anchor.nodeId &&
+                    (!!keyed || !!held || (!!props.elementEditable && canEdit));
                   return (
                     <div
                       className={"design-selection" + (hover ? " is-hover" : "")}
                       style={{ left: r.x, top: r.y, width: r.width, height: r.height }}
                     >
                       {handlesOn &&
-                        r.width * view.zoom >= 16 &&
-                        r.height * view.zoom >= 16 &&
-                        // Small layers keep corners only, so their middle stays draggable.
-                        (r.width * view.zoom < 40 || r.height * view.zoom < 40
-                          ? ["nw", "ne", "se", "sw"]
-                          : ["nw", "n", "ne", "e", "se", "s", "sw", "w"]
-                        ).map((edge) => (
+                        // Edge handles per axis: a short layer still gets its top and bottom, a narrow one its sides.
+                        resizeHandles(r.width * view.zoom, r.height * view.zoom).map((edge) => (
                           <div
                             key={edge}
                             data-element-resize={edge}
@@ -2114,6 +2636,7 @@ export function DesignCanvas(props: Props) {
                 })()}
               {isSelected &&
                 !selection &&
+                !multi &&
                 selectedIds.length === 1 &&
                 canEdit &&
                 mode === "select" &&
@@ -2205,8 +2728,14 @@ export function DesignCanvas(props: Props) {
       {props.overlay?.({
         view,
         size: size(),
-        gesturing: !!dragPoint || !!elementRect || markGesturing || !!markDraft,
+        gesturing: !!dragPoint || !!elementRect || (!!settling && !settling.quiet) || markGesturing || !!markDraft || !!band,
+        holding: nudged?.nodeId
+          ? { boardId: nudged.boardId, nodeId: nudged.nodeId }
+          : settling?.quiet
+            ? { boardId: settling.boardId, nodeId: settling.nodeId }
+            : undefined,
         mode,
+        multiRect: multi && !hover ? multiBounds : undefined,
         pinRect,
         toScreen(boardId, rect) {
           const b = boards.find((x) => x.id === boardId);
@@ -2259,6 +2788,8 @@ export function DesignCanvas(props: Props) {
       <div className="design-canvas-hint">
         {selectedIds.length > 1
           ? selectedIds.length + " boards selected"
+          : multi
+            ? multi.nodeIds.length + " layers selected"
           : mode === "comment"
             ? ""
             : "Space · drag to pan     ⌘ / Ctrl · scroll to zoom"}

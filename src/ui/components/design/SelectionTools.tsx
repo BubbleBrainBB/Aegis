@@ -5,9 +5,10 @@ import { DesignToolButton } from "./DesignChrome";
 import { Dropdown, icon } from "./InspectorControls";
 import { toHex } from "./ColorSwatch";
 import { readBoardTokens } from "../../../shared/design-tokens";
-import { designLayerPath, findDesignLayer, readDesignLayers, replaceDesignLayerStyle } from "../../../shared/design-layers";
+import { designLayerPath, findDesignLayer, readDesignLayers, replaceDesignLayerStyle, isGroupStyle } from "../../../shared/design-layers";
 import type { DesignAnchor, DesignBoard } from "../../../shared/design-types";
 import { isImeComposing } from "../../utils/ime";
+import { paintsOwnBox } from "./design-box";
 
 /** Local style edits share the inspector's lock, revision, CSS and persistence rules. */
 export function selectionStyleEdit(board: DesignBoard, revision: number, nodeId: string, values: Record<string, string>) {
@@ -76,10 +77,12 @@ function ValueField({ label, value, disabled, onCommit }: { label: string; value
 const px = (v: string) => /^-?\d+(\.\d+)?$/.test(v) ? `${v}px` : v;
 const visiblePaint = (v: string) => !!v && !["none", "transparent", "rgba(0, 0, 0, 0)"].includes(v);
 
-export function SelectionTools({ board, anchor, revision, editable, onChange, onEditText, onComment, onProperties }: {
+export function SelectionTools({ board, anchor, revision, editable, onChange, onEditText, onComment, onProperties, onUngroup }: {
   board: DesignBoard; anchor: DesignAnchor; revision: number; editable: boolean;
   onChange(board: DesignBoard, html: string): Promise<unknown>;
   onEditText?(): void; onComment(): void; onProperties(): void;
+  /** Offered on a group: its layers take its place. */
+  onUngroup?(): void;
 }) {
   const tree = useMemo(() => readDesignLayers(board.html), [board.html]);
   const node = findDesignLayer(tree, anchor.nodeId);
@@ -94,10 +97,14 @@ export function SelectionTools({ board, anchor, revision, editable, onChange, on
   // The rendered value resolves tokens, relative units and inherited styles.
   const value = (p: string) => (valid ? anchor.computedStyles?.[p] : undefined) || style.getPropertyValue(p) || "";
   const text = !!node?.textEditable && (!!node.text || /^(p|h[1-6]|span|a|button|label|li)$/.test(node.tag));
+  // Words of its own beside other layers: editable in place, though the layer is not a text layer.
+  const ownText = !!node && !node.textEditable && node.ownText !== undefined && !!anchor.textRect && !node.ownText.includes("{{");
   const image = node?.tag === "img";
   const vector = !!node && /^(svg|path|rect|circle|ellipse|polygon|polyline|line)$/.test(node.tag);
   const line = node?.tag === "line" || node?.tag === "polyline";
-  const surface = !!node && !image && !vector && (!text || node.tag === "button" || visiblePaint(value("background-color")) || visiblePaint(value("background-image")) || parseFloat(value("border-top-width")) > 0);
+  // A plain group paints nothing: no fill, border or radius to offer.
+  const group = !!node && isGroupStyle(node.styles.cssText);
+  const surface = !!node && !group && !image && !vector && (!text || paintsOwnBox({ "background-color": value("background-color"), "background-image": value("background-image"), "border-top-width": value("border-top-width") }, node.tag));
   const apply = async (values: Record<string, string>) => {
     if (!canEdit || !node || saving.current) return;
     saving.current = true; setPending(true); setError("");
@@ -152,7 +159,8 @@ export function SelectionTools({ board, anchor, revision, editable, onChange, on
       {image && <div className="design-selection-group"><Dropdown label="Image fit" value={value("object-fit") || "fill"} options={[{ value: "fill", label: "Stretch" }, { value: "contain", label: "Fit" }, { value: "cover", label: "Fill" }, { value: "none", label: "Original" }, { value: "scale-down", label: "Scale down" }]} disabled={!canEdit} onChange={v => change("object-fit", v)}/><FormPopover label="Corner radius" disabled={!canEdit} face={<span className="design-radius-icon" aria-hidden="true"/>}>{field("border-radius", "Corner radius value", true)}</FormPopover></div>}
     </>}
     <div className="design-selection-group">
-      {text && onEditText && action("Edit text", <Pencil size={16}/>, onEditText)}
+      {onUngroup && group && !!node?.children.length && action("Ungroup", icon.ungroup, onUngroup)}
+      {(text || ownText) && onEditText && action("Edit text", <Pencil size={16}/>, onEditText)}
       {action("Comment", <MessageSquare size={16}/>, onComment, undefined, !editable)}
       {action("Properties", <MoreVertical size={16}/>, onProperties, undefined, false)}
     </div>

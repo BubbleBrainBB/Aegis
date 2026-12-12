@@ -206,6 +206,69 @@
   background: transparent;
   border-width: calc(1px / var(--design-zoom));
 }
+/* Several layers selected together: each outlined, with one box around them all. */
+.design-selection.is-multi {
+  border-width: calc(1px / var(--design-zoom));
+}
+.design-multi-bounds {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: calc(1px / var(--design-zoom)) dashed var(--d-select);
+}
+/* A marquee dragged inside a board, in board coordinates. */
+.design-band {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: calc(1px / var(--design-zoom)) solid var(--d-select);
+  background: color-mix(in srgb, var(--d-select) 10%, transparent);
+}
+/* Alt: distances from the selection to the layer under the pointer. */
+.design-measure-target {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: calc(1px / var(--design-zoom)) solid var(--d-amber);
+}
+.design-measure {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  outline: calc(0.5px / var(--design-zoom)) solid var(--d-amber);
+}
+.design-measure span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--d-amber);
+  color: #fff;
+  font: 10.5px/16px system-ui, sans-serif;
+  white-space: nowrap;
+  transform: translate(-50%, -50%) scale(calc(1 / var(--design-zoom)));
+}
+.design-measure.is-x span {
+  top: 0;
+  transform: translate(-50%, -120%) scale(calc(1 / var(--design-zoom)));
+  transform-origin: 50% 100%;
+}
+.design-measure.is-y span {
+  left: 0;
+  transform: translate(8%, -50%) scale(calc(1 / var(--design-zoom)));
+  transform-origin: 0 50%;
+}
+.design-arrange-icons {
+  flex: 1;
+}
+.design-arrange-panel .design-layer-actions {
+  padding-top: 0;
+  border-top: 0;
+}
 .design-resize-handle {
   position: absolute;
   width: calc(8px / var(--design-zoom));
@@ -1438,6 +1501,36 @@ details.design-section > .design-grid {
 }
 .design-layer-row.is-hidden .design-layer-name {
   opacity: 0.45;
+}
+/* Dragging a layer in the list: a line beside a row, or the row itself for "into". */
+.design-layer-row.is-dragged {
+  opacity: 0.45;
+}
+.design-layer-row.is-drop-inside {
+  background: color-mix(in srgb, var(--d-select) 14%, transparent);
+  box-shadow: inset 0 0 0 1px var(--d-select);
+}
+.design-layer-row.is-drop-before,
+.design-layer-row.is-drop-after {
+  position: relative;
+}
+/* The line starts at the row's own depth, so it shows which parent the layer lands in. */
+.design-layer-row.is-drop-before::before,
+.design-layer-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--layer-indent, 6px) + 16px);
+  right: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--d-select);
+  pointer-events: none;
+}
+.design-layer-row.is-drop-before::before {
+  top: -1px;
+}
+.design-layer-row.is-drop-after::after {
+  bottom: -1px;
 }
 .design-panel .design-layer-row > button {
   padding: 3px;

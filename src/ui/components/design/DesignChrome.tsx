@@ -116,7 +116,13 @@ function DesignTooltip({ id, anchor, children }: { id: string; anchor: DOMRect; 
 }
 
 /** Measured, screen-space strip: stays inside the canvas even at its edges. */
-export function DesignFloatingToolbar({ rect, viewport, children }: { rect: Rect; viewport: { width: number; height: number }; children: ReactNode }) {
+export function DesignFloatingToolbar({ rect, viewport, children, inert }: {
+  rect: Rect;
+  viewport: { width: number; height: number };
+  children: ReactNode;
+  /** Shown as it is but not answering: a save of what it shows is still running. */
+  inert?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 36 });
   useLayoutEffect(() => {
@@ -129,7 +135,7 @@ export function DesignFloatingToolbar({ rect, viewport, children }: { rect: Rect
   }, []);
   const left = Math.max(8, Math.min(viewport.width - size.width - 8, rect.x + rect.width / 2 - size.width / 2));
   const top = Math.max(8, Math.min(viewport.height - size.height - 8, rect.y - size.height - 8));
-  return <div ref={ref} role="toolbar" aria-label="Selection actions" className="design-float-bar" data-canvas-ui style={{ left, top, maxWidth: Math.max(0, viewport.width - 16), visibility: size.width ? undefined : "hidden" }} onPointerDown={e => e.stopPropagation()}>{children}</div>;
+  return <div ref={ref} role="toolbar" aria-label="Selection actions" className="design-float-bar" data-canvas-ui style={{ left, top, maxWidth: Math.max(0, viewport.width - 16), visibility: size.width ? undefined : "hidden", pointerEvents: inert ? "none" : undefined }} onPointerDown={e => e.stopPropagation()}>{children}</div>;
 }
 
 /** Viewer-only layers divider; it never writes to the design document. */
