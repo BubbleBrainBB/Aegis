@@ -177,7 +177,7 @@ app.whenReady().then(async()=>{
   const hoverCard=await js('document.querySelector("[data-session-hover-card]").textContent');
   assert.ok(hoverCard.includes('Move Search below New Task')&&hoverCard.includes('coworker'),'the hover card names the task and its project: '+hoverCard);
   assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-task-number]").textContent'),'#128 · ','the card leads its age with the task number');
-  assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-session-task-number]")'),false,'rows show no number');
+  assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=review] [data-sidebar-task-number]").textContent'),'#128','the row keeps the same number as the card');
   await until('document.querySelector("[data-session-hover-card]").textContent.includes("feat/search-row")');await shot('sidebar-hover-card-branch');
   assert.equal(await js('(()=>{const c=document.querySelector("[data-session-hover-card]").getBoundingClientRect(),r=document.querySelector("[data-active-tasks] [data-session-id=review]").getBoundingClientRect();return c.left>=r.right&&Math.abs(c.top-r.top)<2})()'),true,'the card opens beside the row, level with it, and covers no other task');
   win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(cardRow.x+60),y:4});

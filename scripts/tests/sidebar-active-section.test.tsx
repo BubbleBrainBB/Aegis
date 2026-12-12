@@ -257,6 +257,14 @@ async function main() {
   const rootIds = (html: string) => [...html.matchAll(/data-active-family="([^"]+)"/g)].map((match) => match[1]);
 
   // Up to five: every task, the one that changed last first, and no Show more.
+  const numbered = draw(listed({
+    local: changed('local', 40, { number: 128, title: 'A very long title '.repeat(20) }),
+    remote: changed('remote', 30, { number: 128, device: { id: 'remote', name: 'Remote', online: true } }),
+    pending: changed('pending', 20, { number: 129, titlePending: true }),
+    unnumbered: changed('unnumbered', 10),
+  }), false);
+  assert.deepEqual([...numbered.matchAll(/data-sidebar-task-number[^>]*>(#\d+)</g)].map(m => m[1]), ['#128', '#129']);
+  assert.match(numbered, /data-title-loading[^>]*><\/span>.*?data-sidebar-task-number[^>]*>#129</);
   const five = draw(listed(some(5)), false);
   assert.deepEqual(rowIds(five), ['a5', 'a4', 'a3', 'a2', 'a1'], 'the task that changed last is on top');
   assert.doesNotMatch(five, /data-active-more|Show more|Show less/, 'five tasks: no Show more');

@@ -202,6 +202,13 @@ async function main() {
   const elbows = (html: string) => (html.match(/rounded-bl-\[6px\]/g) ?? []).length;
 
   // Up to five: every task, and no Show more.
+  const numberedRows = draw(entries(3, index => [
+    { number: 74, title: 'Renamed' },
+    { number: 74, device: { id: 'remote', name: 'Remote', online: true } },
+    {},
+  ][index]), false);
+  assert.match(numberedRows, /Renamed<\/span>.*?data-sidebar-task-number[^>]*>#74</);
+  assert.equal((numberedRows.match(/data-sidebar-task-number/g) ?? []).length, 1);
   const five = draw(entries(5), false);
   assert.match(five, /^<div id="sidebar-bot-tasks-ada" data-bot-tasks="ada"[^>]*>/);
   // One line each, 28px: the title line alone, with no second line under it.

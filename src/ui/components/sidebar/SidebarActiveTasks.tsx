@@ -9,6 +9,7 @@ import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../st
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
 import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskActivityAt, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
+import { taskNumberLabel } from '../../utils/task-mentions';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import { ChevronRight, PinFilled } from '../icons';
 import { TaskStatusMenu } from '../TaskStatusMenu';
@@ -334,6 +335,7 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
   const changedAt = taskActivityAt(session);
   const attention = state === 'needs-input' ? taskAttention(session) : null;
   const failed = attention?.tone === 'error';
+  const numberLabel = taskNumberLabel(session);
   const titleReveal = useTaskTitleReveal(session.titlePending);
   const replyPreview = session.lastAssistantPreview?.trim() || null;
   const secondaryText = attention?.text || replyPreview;
@@ -345,11 +347,18 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
   const titleLine = (
     <>
       <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={failed} />
-      {session.titlePending ? (
-        <span className="flex min-w-0 flex-1 items-center"><TaskTitleLoading /></span>
-      ) : (
-        <span className={`min-w-0 flex-1 truncate font-normal ${titleReveal}`}>{session.title}</span>
-      )}
+      <span className="flex min-w-0 flex-1 items-center gap-1">
+        {session.titlePending ? (
+          <TaskTitleLoading />
+        ) : (
+          <span className={`min-w-0 truncate font-normal ${titleReveal}`}>{session.title}</span>
+        )}
+        {numberLabel && (
+          <span data-sidebar-task-number className="shrink-0 text-[12px] font-normal tabular-nums text-[var(--text-muted)]">
+            {numberLabel}
+          </span>
+        )}
+      </span>
       {session.pinned && (
         <PinFilled role="img" aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
       )}
