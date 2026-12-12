@@ -5,7 +5,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
 import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/useFollowUpStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
-import { compareTasksNewestFirst, isActiveTaskState, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, type SidebarSessionState } from '../../utils/sidebar-view';
+import { compareTasksLatestFirst, isActiveTaskState, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, type SidebarSessionState } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import type { SessionView } from '../../types';
 import { BotFace } from '../bots/BotAvatar';
@@ -23,7 +23,7 @@ export interface BotTaskEntry {
   state: SidebarSessionState | null;
 }
 
-/** A bot's row with the tasks listed under it, the newest first. */
+/** A bot's row with the tasks listed under it, the one that changed last first. */
 export interface BotFamily<B> {
   bot: B;
   session: SessionView;
@@ -44,7 +44,7 @@ export interface BotFamilyInputs<B> {
 /**
  * Each bot that has a conversation, with the tasks it does that are still
  * going: the ones it was given and the work sessions it started itself, the
- * newest first.
+ * one that changed last first, as the age on each row says.
  */
 export function listBotFamilies<B extends Pick<BotInfo, 'id' | 'sessionId'>>({
   bots,
@@ -79,7 +79,7 @@ export function listBotFamilies<B extends Pick<BotInfo, 'id' | 'sessionId'>>({
     if (!session) return [];
     const started = byBotSession.get(bot.sessionId) ?? [];
     const work = [...started, ...(given.get(bot.id) ?? []).filter((task) => !started.includes(task))]
-      .sort(compareTasksNewestFirst)
+      .sort(compareTasksLatestFirst)
       .map((child) => ({ session: child, state: stateOf(child) }));
     return [{ bot, session, state: stateOf(session), work }];
   });
@@ -173,8 +173,8 @@ export function foldedBotsLabel(faces: readonly BusyBotFace[]): string {
  * The sidebar's Bots: the main bot first, which manages the others, then
  * each bot by its face, name and role, with the tasks it does that are still
  * going hanging under it (the ones it was given, and the work sessions it
- * started itself), the newest first. A bot with more than a few shows the
- * newest and a Show more for the rest, each bot by itself. A bot's row says
+ * started itself), the one that changed last first. A bot with more than a
+ * few shows the first of them and a Show more for the rest, each bot by itself. A bot's row says
  * what all its tasks come to: its head tilts while any of them runs, and
  * Needs you takes the place of its role while any waits on you. Folded, the
  * heading lines up the faces of the bots that have something going. Shown
@@ -314,7 +314,7 @@ export function SidebarBots() {
 }
 
 /**
- * A bot's tasks under its row, one line each: the newest few, then Show more
+ * A bot's tasks under its row, one line each: the first few, then Show more
  * for the rest and Show less to put them away again. The tree line drops
  * from under the bot's face and ends at the last task shown; Show more
  * stands under it, in line with the task titles, and only opens the list:

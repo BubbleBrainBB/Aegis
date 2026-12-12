@@ -1,8 +1,9 @@
 // The sidebar's Active section (Named bots canvas, Round 8 · 8a): shown only
 // while a task no bot looks after still runs, waits on the user or has a
 // result to look at; hidden as a whole otherwise. Its heading folds the list
-// like the Bots heading, and the fold is remembered. Open, it lists the newest
-// five tasks, newest first, with a Show more for the rest. It has no scroller
+// like the Bots heading, and the fold is remembered. Open, it lists its first
+// five tasks, the one that changed last first (the time each row shows as its
+// age), with a Show more for the rest. It has no scroller
 // of its own: Bots and Active move together in the sidebar's one scroller.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
@@ -226,7 +227,7 @@ async function main() {
   await store.persist.rehydrate();
   assert.equal(store.getState().activeSectionCollapsed, false, 'an older saved view without the fold starts expanded');
 
-  // --- the newest five show; Show more for the rest ---------------------------
+  // --- the five that changed last show; Show more for the rest -----------------
   const sources: TaskStateSources = {
     organization: { sessions: {} },
     prsBySession: {},
@@ -234,9 +235,11 @@ async function main() {
     workflowSessions: new Set(),
     workflowWaiting: new Set(),
   };
-  const made = (id: string, createdAt: number, extra: Partial<SessionView> = {}) =>
-    session(id, { title: `Task ${id}`, status: 'running', createdAt, updatedAt: createdAt, ...extra });
-  const some = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`a${index + 1}`, made(`a${index + 1}`, 100 + index)]));
+  // A task that last changed at `changedAt`. The later it changed, the earlier it was made:
+  // every order below would come out reversed if it went by when a task was made.
+  const changed = (id: string, changedAt: number, extra: Partial<SessionView> = {}) =>
+    session(id, { title: `Task ${id}`, status: 'running', updatedAt: changedAt, createdAt: 10_000 - changedAt, ...extra });
+  const some = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`a${index + 1}`, changed(`a${index + 1}`, 100 + index)]));
   const listed = (all: Record<string, SessionView>, parents: ReadonlyMap<string, string> = new Map(), bots: { botId: string; sessionId: string }[] = []) =>
     listUnownedActiveFamilies({
       sessions: all,
@@ -253,17 +256,29 @@ async function main() {
   const rowIds = (html: string) => [...html.matchAll(/data-session-id="([^"]+)"/g)].map((match) => match[1]);
   const rootIds = (html: string) => [...html.matchAll(/data-active-family="([^"]+)"/g)].map((match) => match[1]);
 
-  // Up to five: every task, newest first, and no Show more.
+  // Up to five: every task, the one that changed last first, and no Show more.
   const five = draw(listed(some(5)), false);
-  assert.deepEqual(rowIds(five), ['a5', 'a4', 'a3', 'a2', 'a1'], 'the newest task is on top');
+  assert.deepEqual(rowIds(five), ['a5', 'a4', 'a3', 'a2', 'a1'], 'the task that changed last is on top');
   assert.doesNotMatch(five, /data-active-more|Show more|Show less/, 'five tasks: no Show more');
   assert.doesNotMatch(draw(listed(some(1)), false), /data-active-more/);
-  // The order goes by when a task was made: a reply in an old task does not lift it.
-  assert.deepEqual(rowIds(draw(listed({ ...some(3), a1: made('a1', 100, { updatedAt: 999 }) }), false)), ['a3', 'a2', 'a1']);
+  // The order goes by the last change, as the age on each row does: work in an old task lifts it,
+  // and a task made just now that has been quiet since does not lead.
+  assert.deepEqual(rowIds(draw(listed({ ...some(3), a1: changed('a1', 999) }), false)), ['a1', 'a3', 'a2']);
+  assert.deepEqual(rowIds(draw(listed({ ...some(3), justMade: changed('justMade', 50, { createdAt: 99_999 }) }), false)), ['a3', 'a2', 'a1', 'justMade']);
+  // What the rows say, read off them in order: the ages never get younger down the list.
+  const ago = (ms: number) => Date.now() - ms;
+  const HOUR = 3_600_000;
+  const aged = draw(listed({
+    day: changed('day', ago(26 * HOUR), { createdAt: ago(27 * HOUR) }),
+    threeDays: changed('threeDays', ago(75 * HOUR), { createdAt: ago(80 * HOUR) }),
+    sevenHours: changed('sevenHours', ago(7.2 * HOUR), { createdAt: ago(300 * HOUR) }),
+  }), false);
+  assert.deepEqual(rowIds(aged), ['sevenHours', 'day', 'threeDays']);
+  assert.deepEqual([...aged.matchAll(/data-task-age[^>]*>([^<]*)</g)].map((match) => match[1]), ['7h', '1d', '3d'], 'the ages shown are in order');
 
-  // More than five: the newest five, then Show more.
+  // More than five: the five that changed last, then Show more.
   const seven = draw(listed(some(7)), false);
-  assert.deepEqual(rowIds(seven), ['a7', 'a6', 'a5', 'a4', 'a3'], 'the newest five, newest on top');
+  assert.deepEqual(rowIds(seven), ['a7', 'a6', 'a5', 'a4', 'a3'], 'the five that changed last, the last of them on top');
   assert.match(seven, /<button type="button" data-active-more="true" aria-expanded="false"[^>]*><span[^>]*>Show more<\/span><\/button><\/div>$/, 'Show more closes the list');
   assert.doesNotMatch(seven, /Task a2|Task a1/, 'the older two are not drawn');
   assert.doesNotMatch(seven, /data-show-more-needs-you/, 'nothing held back waits on you');
@@ -277,48 +292,54 @@ async function main() {
   // Who may be listed is as it was: finished work, drafts and a bot's tasks are not Active and do not count towards the five.
   const mixed = {
     ...some(5),
-    finished: made('finished', 900, { status: 'completed' }),
-    draft: made('draft', 901, { isDraft: true }),
-    adaChat: made('adaChat', 902),
-    given: made('given', 903),
-    adaWork: made('adaWork', 904),
+    finished: changed('finished', 900, { status: 'completed' }),
+    draft: changed('draft', 901, { isDraft: true }),
+    adaChat: changed('adaChat', 902),
+    given: changed('given', 903),
+    adaWork: changed('adaWork', 904),
   };
   const mixedList = listed(mixed, new Map([['adaWork', 'adaChat']]), [{ botId: 'ada', sessionId: 'given' }]);
   assert.deepEqual(rowIds(draw(mixedList, false)), ['a5', 'a4', 'a3', 'a2', 'a1']);
   assert.doesNotMatch(draw(mixedList, false), /data-active-more/, 'five tasks that qualify: no Show more, however many others there are');
 
-  // A task with its sub-tasks is one of the five: they hang under it, newest first, all of them.
-  const family = { ...some(4), root: made('root', 50, { status: 'completed' }), subOld: made('subOld', 60), subNew: made('subNew', 500) };
+  // A task with its sub-tasks is one of the five: they hang under it, the one that changed last first, all of them.
+  const family = { ...some(4), root: changed('root', 50, { status: 'completed' }), subOld: changed('subOld', 60), subNew: changed('subNew', 500) };
   const familyList = listed(family, new Map([['subOld', 'root'], ['subNew', 'root']]));
   const familyHtml = draw(familyList, false);
-  assert.deepEqual(rootIds(familyHtml), ['root', 'a4', 'a3', 'a2', 'a1'], 'a sub-task started just now brings its family to the top');
+  assert.deepEqual(rootIds(familyHtml), ['root', 'a4', 'a3', 'a2', 'a1'], 'work in a sub-task brings its family to the top, parent and all');
   assert.deepEqual(rowIds(familyHtml), ['root', 'subNew', 'subOld', 'a4', 'a3', 'a2', 'a1'], 'seven rows, five tasks');
   assert.doesNotMatch(familyHtml, /data-active-more/, 'sub-tasks do not count towards the five');
-  const sixFamilies = draw(listed({ ...family, a5: made('a5', 104) }, new Map([['subOld', 'root'], ['subNew', 'root']])), false);
-  assert.deepEqual(rootIds(sixFamilies), ['root', 'a5', 'a4', 'a3', 'a2'], 'a sixth task: the oldest is held back');
+  const sixFamilies = draw(listed({ ...family, a5: changed('a5', 104) }, new Map([['subOld', 'root'], ['subNew', 'root']])), false);
+  assert.deepEqual(rootIds(sixFamilies), ['root', 'a5', 'a4', 'a3', 'a2'], 'a sixth task: the one that changed longest ago is held back');
   assert.match(sixFamilies, /data-active-more/);
 
-  // A task that arrives goes on top, and the oldest shown goes behind Show more.
-  const arrived = draw(listed({ ...some(5), fresh: made('fresh', 999) }), false);
+  // A task that arrives, or an old one that runs again, goes on top, and the last one shown goes behind Show more.
+  const arrived = draw(listed({ ...some(5), fresh: changed('fresh', 999) }), false);
   assert.deepEqual(rowIds(arrived), ['fresh', 'a5', 'a4', 'a3', 'a2']);
   assert.match(arrived, /data-active-more/);
+  // Six tasks, the one behind Show more runs again: it leads, and the fifth takes its place there.
+  const six = some(6);
+  assert.deepEqual(rowIds(draw(listed(six), false)), ['a6', 'a5', 'a4', 'a3', 'a2'], 'a1 is behind Show more');
+  const ranAgain = draw(listed({ ...six, a1: changed('a1', 2000, { createdAt: six.a1.createdAt }) }), false);
+  assert.deepEqual(rowIds(ranAgain), ['a1', 'a6', 'a5', 'a4', 'a3'], 'the list is put in order first and cut to five after');
+  assert.doesNotMatch(ranAgain, /Task a2</, 'a2 now waits behind Show more');
   // One that is done leaves, and the next behind Show more moves up.
-  const oneDone = draw(listed({ ...some(7), a5: made('a5', 104, { status: 'completed' }) }), false);
+  const oneDone = draw(listed({ ...some(7), a5: changed('a5', 104, { status: 'completed' }) }), false);
   assert.deepEqual(rowIds(oneDone), ['a7', 'a6', 'a4', 'a3', 'a2']);
   assert.match(oneDone, /data-active-more/, 'six still qualify');
 
   // A task that waits on you behind Show more has no row to say so: Show more says it. A sub-task behind it counts too.
   const ask = { permissionRequests: [{ toolUseId: 'p1', toolName: 'Bash', input: { command: 'npm test' } }] } as Partial<SessionView>;
-  const waitingOld = draw(listed({ ...some(7), a1: made('a1', 100, { status: 'idle', ...ask }) }), false);
+  const waitingOld = draw(listed({ ...some(7), a1: changed('a1', 100, { status: 'idle', ...ask }) }), false);
   assert.match(waitingOld, /Show more<\/span><span[^>]*data-show-more-needs-you[^>]*>Needs you<\/span><\/button>/);
   assert.equal((waitingOld.match(/data-task-needs-you/g) ?? []).length, 0);
-  const waitingOldOpen = draw(listed({ ...some(7), a1: made('a1', 100, { status: 'idle', ...ask }) }), true);
+  const waitingOldOpen = draw(listed({ ...some(7), a1: changed('a1', 100, { status: 'idle', ...ask }) }), true);
   assert.doesNotMatch(waitingOldOpen, /data-show-more-needs-you/, 'once it is out, its own row says it');
   assert.equal((waitingOldOpen.match(/data-task-needs-you/g) ?? []).length, 1);
-  const waitingSub = draw(listed({ ...some(7), sub: made('sub', 90, { status: 'idle', ...ask }) }, new Map([['sub', 'a1']])), false);
+  const waitingSub = draw(listed({ ...some(7), sub: changed('sub', 90, { status: 'idle', ...ask }) }, new Map([['sub', 'a1']])), false);
   assert.match(waitingSub, /data-show-more-needs-you/);
   // One that waits among the five says so on its own row, not on Show more.
-  const waitingNew = draw(listed({ ...some(7), a7: made('a7', 106, { status: 'idle', ...ask }) }), false);
+  const waitingNew = draw(listed({ ...some(7), a7: changed('a7', 106, { status: 'idle', ...ask }) }), false);
   assert.doesNotMatch(waitingNew, /data-show-more-needs-you/);
   assert.equal((waitingNew.match(/data-task-needs-you/g) ?? []).length, 1);
 
@@ -330,7 +351,7 @@ async function main() {
   assert.match(more(true), /w-\[calc\(100%-1\.5rem\)\]/);
 
   // Show more is not a saved preference, and the fold leaves it alone.
-  assert.equal(store.getState().activeAllShown, false, 'Active starts with its newest five');
+  assert.equal(store.getState().activeAllShown, false, 'Active starts with its first five');
   store.getState().toggleActiveAllShown();
   assert.equal(store.getState().activeAllShown, true);
   store.getState().toggleActiveSectionCollapsed();

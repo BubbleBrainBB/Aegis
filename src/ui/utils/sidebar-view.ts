@@ -152,25 +152,39 @@ export interface TaskFamily<T> {
 /** How many tasks a sidebar list shows until its Show more is clicked: a bot's tasks, and Active. */
 export const SIDEBAR_TASKS_SHOWN = 5;
 
-/** When a task was made; one without that time goes by its last change. */
-function taskMadeAt(task: Pick<SessionView, 'createdAt' | 'updatedAt'>): number {
-  return task.createdAt ?? task.updatedAt;
+/** A time a row can show and a list can order by: a finite number above zero. */
+function validTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /**
- * The newest task first, by when it was made. Tasks made at the same moment
- * go by id, so they keep one order between them however the sessions arrive.
+ * When a task last changed: the time its row shows as an age ("16m"), and the
+ * one the sidebar's lists order by, so a row never stands where its age does
+ * not put it. Rows and lists both read it here. A task whose last change is
+ * not known (old data, a list from another device that left it out) goes by when
+ * it was made; one with neither has no time (0), shows none and stands last.
  */
-export function compareTasksNewestFirst(
+export function taskActivityAt(task: Pick<SessionView, 'updatedAt' | 'createdAt'>): number {
+  return validTime(task.updatedAt) ?? validTime(task.createdAt) ?? 0;
+}
+
+/**
+ * The task that changed last first. Tasks that changed at the same moment go
+ * by when they were made, the newer first, and then by id, so they keep one
+ * order between them however the sessions arrive.
+ */
+export function compareTasksLatestFirst(
   left: Pick<SessionView, 'id' | 'createdAt' | 'updatedAt'>,
   right: Pick<SessionView, 'id' | 'createdAt' | 'updatedAt'>
 ): number {
-  const newer = taskMadeAt(right) - taskMadeAt(left);
+  const later = taskActivityAt(right) - taskActivityAt(left);
+  if (later !== 0) return later;
+  const newer = (validTime(right.createdAt) ?? 0) - (validTime(left.createdAt) ?? 0);
   if (newer !== 0) return newer;
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-/** What a sidebar list shows and what its Show more holds back: all show once it was clicked, else the newest few. */
+/** What a sidebar list shows and what its Show more holds back: all show once it was clicked, else the first few of a list already in order. */
 export function shownSidebarTasks<T>(tasks: readonly T[], allShown: boolean): { shown: readonly T[]; hidden: readonly T[] } {
   if (allShown || tasks.length <= SIDEBAR_TASKS_SHOWN) return { shown: tasks, hidden: [] };
   return { shown: tasks.slice(0, SIDEBAR_TASKS_SHOWN), hidden: tasks.slice(SIDEBAR_TASKS_SHOWN) };
@@ -179,10 +193,11 @@ export function shownSidebarTasks<T>(tasks: readonly T[], allShown: boolean): { 
 /**
  * The sidebar's Active list: every task that is not finished, with its family.
  * Sub-tasks belong to the task that started them, so while any of them is
- * unfinished the whole family shows, finished members too. The newest first,
- * by when a task was made, as under a bot: a family stands where its newest
- * member does, so a sub-task started just now brings its family to the top,
- * and its sub-tasks are newest first too. The row's icon says what it needs.
+ * unfinished the whole family shows, finished members too. The one that
+ * changed last first, as under a bot and as the age on each row says: a
+ * family stays together and stands where the member that changed last does,
+ * so work in a sub-task brings its family up, and its sub-tasks are in that
+ * order too. The row's icon says what it needs.
  */
 export function listActiveTaskFamilies<T extends Pick<SessionView, 'id' | 'updatedAt' | 'createdAt'>>(
   tasks: readonly T[],
@@ -203,11 +218,11 @@ export function listActiveTaskFamilies<T extends Pick<SessionView, 'id' | 'updat
   const listed = [...families.values()].flatMap((family) => {
     const members = [family.root, ...family.children];
     if (!members.some((task) => ACTIVE_STATES.has(stateOf(task) as SidebarSessionState))) return [];
-    family.children.sort(compareTasksNewestFirst);
-    return [{ family, newest: Math.max(...members.map(taskMadeAt)) }];
+    family.children.sort(compareTasksLatestFirst);
+    return [{ family, latest: Math.max(...members.map(taskActivityAt)) }];
   });
   return listed
-    .sort((left, right) => right.newest - left.newest || compareTasksNewestFirst(left.family.root, right.family.root))
+    .sort((left, right) => right.latest - left.latest || compareTasksLatestFirst(left.family.root, right.family.root))
     .map((entry) => entry.family);
 }
 

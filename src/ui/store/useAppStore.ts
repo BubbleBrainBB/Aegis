@@ -3276,11 +3276,16 @@ function handleSessionList(
       computerUseGrants: existing?.computerUseGrants || [],
       streaming: existing?.streaming || createEmptyStreamingState(),
       runtimeNotice: existing?.runtimeNotice,
-      // When it was made: the sidebar orders tasks by it. An entry that names no
-      // time keeps the one this window already has, and a session nobody has a
-      // time for stays without one (it then goes by updatedAt).
+      // When it was made: it settles the sidebar's order between tasks that changed
+      // at the same moment, and lists sorted by creation go by it. An entry that
+      // names no time keeps the one this window already has, and a session nobody
+      // has a time for stays without one.
       createdAt: knownTime(session.createdAt) ?? existing?.createdAt,
-      updatedAt: session.updatedAt,
+      // The last change, which rows show as an age and the sidebar orders by,
+      // never goes back when the list is read again: a list drawn up before a
+      // change this window already heard of (a task on another device, whose list
+      // lags its statuses) must not put the task back where it stood.
+      updatedAt: Math.max(knownTime(session.updatedAt) ?? 0, knownTime(existing?.updatedAt) ?? 0) || session.updatedAt,
     };
   }
 

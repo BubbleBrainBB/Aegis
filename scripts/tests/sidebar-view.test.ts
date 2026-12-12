@@ -7,7 +7,9 @@ import {
   formatTaskDate,
   getProjectLabel,
   isDefaultSidebarView,
-  compareTasksNewestFirst,
+  compareTasksLatestFirst,
+  formatAge,
+  taskActivityAt,
   listActiveTaskFamilies,
   shownSidebarTasks,
   SIDEBAR_TASKS_SHOWN,
@@ -111,35 +113,67 @@ assert.equal(deriveSidebarSessionState(idle, {}), 'completed', 'a task closed be
   const roots: Record<string, string> = { 'child-waiting': 'parent', 'child-done': 'parent', orphan: 'deleted-parent' };
   const families = listActiveTaskFamilies(tasks, (id) => roots[id] ?? null, (t) => t.state);
   assert.deepEqual(families.map((f) => f.root.id), ['running', 'review-new', 'orphan', 'review-old', 'parent'],
-    'the newest task first, whatever the state; finished work and drafts stay out; a sub-task without its parent stands alone');
-  assert.deepEqual(families.find((f) => f.root.id === 'parent')!.children.map((t) => t.id), ['child-waiting', 'child-done'],
-    'a finished parent stays while a sub-task is open, with all its sub-tasks, the newest first');
+    'the task that changed last first, whatever the state; finished work and drafts stay out; a sub-task without its parent stands alone');
+  assert.deepEqual(families.find((f) => f.root.id === 'parent')!.children.map((t) => t.id), ['child-done', 'child-waiting'],
+    'a finished parent stays while a sub-task is open, with all its sub-tasks, the one that changed last first');
 
-  // The order goes by when a task was made, not by when it was last written to.
-  const made = [
+  // The order goes by when a task last changed, the time its row shows, not by when it was made.
+  const changed = [
     task('old-but-busy', 'running', 999, 100),
     task('new-and-quiet', 'review', 300, 300),
     task('middle', 'review', 250, 200),
   ];
   const order = (list: Task[], rootsOf: Record<string, string> = {}) =>
     listActiveTaskFamilies(list, (id) => rootsOf[id] ?? null, (t) => t.state).map((f) => f.root.id);
-  assert.deepEqual(order(made), ['new-and-quiet', 'middle', 'old-but-busy'], 'a reply in an old task does not lift it over a newer one');
-  // A sub-task started just now is the newest task: its family comes to the top with it.
-  const withSub = [...made, task('fresh-sub', 'running', 400, 400)];
-  assert.deepEqual(order(withSub, { 'fresh-sub': 'old-but-busy' }), ['old-but-busy', 'new-and-quiet', 'middle'],
-    'a family stands where its newest member does');
-  // Made at the same moment: one order between them, whichever way they come in.
-  const tied = [task('b', 'review', 500, 200), task('a', 'review', 100, 200), task('c', 'running', 300, 200), task('top', 'review', 50, 900)];
-  assert.deepEqual(order(tied), ['top', 'a', 'b', 'c']);
-  assert.deepEqual(order([...tied].reverse()), ['top', 'a', 'b', 'c'], 'the same order from the other way round');
-  assert.deepEqual([...tied].sort(compareTasksNewestFirst).map((t) => t.id), ['top', 'a', 'b', 'c']);
-  // One without a creation time goes by its last change.
-  assert.deepEqual(
-    [{ id: 'undated', updatedAt: 250 }, { id: 'new', updatedAt: 1, createdAt: 300 }, { id: 'old', updatedAt: 999, createdAt: 200 }].sort(compareTasksNewestFirst).map((t) => t.id),
-    ['new', 'undated', 'old'],
-  );
+  assert.deepEqual(order(changed), ['old-but-busy', 'new-and-quiet', 'middle'], 'work in an old task lifts it over a newer one that has been quiet');
+  // A family stays together and stands where the member that changed last does.
+  const withSubs = [...changed, task('busy-sub', 'running', 400, 50), task('quiet-sub', 'review', 120, 240)];
+  const subRoots = { 'busy-sub': 'middle', 'quiet-sub': 'middle' };
+  const grouped = listActiveTaskFamilies(withSubs, (id) => (subRoots as Record<string, string>)[id] ?? null, (t) => t.state);
+  assert.deepEqual(grouped.map((f) => f.root.id), ['old-but-busy', 'middle', 'new-and-quiet'], 'work in a sub-task brings its whole family up, past a task that changed after the parent did');
+  assert.deepEqual(grouped[1].children.map((t) => t.id), ['busy-sub', 'quiet-sub'], 'the family is not split, and its sub-tasks are in the same order');
+  // Changed at the same moment: the one made later first, then by id; whichever way they come in.
+  const tied = [task('b', 'review', 500, 200), task('a', 'review', 500, 200), task('c', 'running', 500, 300), task('top', 'review', 900, 50)];
+  assert.deepEqual(order(tied), ['top', 'c', 'a', 'b']);
+  assert.deepEqual(order([...tied].reverse()), ['top', 'c', 'a', 'b'], 'the same order from the other way round');
+  assert.deepEqual([...tied].sort(compareTasksLatestFirst).map((t) => t.id), ['top', 'c', 'a', 'b']);
+  assert.deepEqual([...tied].reverse().sort(compareTasksLatestFirst).map((t) => t.id), ['top', 'c', 'a', 'b']);
+  // Two families whose latest members changed at the same moment keep one order too.
+  const tiedFamilies = [task('p2', 'completed', 10, 10), task('s2', 'running', 700, 20), task('p1', 'completed', 10, 10), task('s1', 'running', 700, 30)];
+  const tiedRoots = { s1: 'p1', s2: 'p2' };
+  assert.deepEqual(order(tiedFamilies, tiedRoots), ['p1', 'p2']);
+  assert.deepEqual(order([...tiedFamilies].reverse(), tiedRoots), ['p1', 'p2']);
 
-  // A list shows its newest five; the rest wait behind Show more.
+  // The time a row shows and the time lists order by are one: a last change that is a real
+  // time; else when the task was made; else none, and such a task stands last.
+  assert.equal(taskActivityAt({ updatedAt: 500, createdAt: 900 }), 500);
+  for (const noTime of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY, undefined, null, '500']) {
+    assert.equal(taskActivityAt({ updatedAt: noTime as number, createdAt: 900 }), 900, `last change ${String(noTime)}: goes by when it was made`);
+    assert.equal(taskActivityAt({ updatedAt: noTime as number }), 0, `last change ${String(noTime)} and no creation time: no time`);
+  }
+  const patchy = [
+    { id: 'zero', updatedAt: 0 },
+    { id: 'only-made', updatedAt: Number.NaN, createdAt: 250 },
+    { id: 'late', updatedAt: 300, createdAt: 1 },
+    { id: 'nothing-b', updatedAt: undefined as unknown as number },
+    { id: 'early', updatedAt: 200, createdAt: 999 },
+    { id: 'nothing-a', updatedAt: null as unknown as number },
+  ];
+  assert.deepEqual([...patchy].sort(compareTasksLatestFirst).map((t) => t.id), ['late', 'only-made', 'early', 'nothing-a', 'nothing-b', 'zero'],
+    'a task with no last change goes by when it was made; ones with no time at all stand last, by id');
+  assert.deepEqual([...patchy].reverse().sort(compareTasksLatestFirst).map((t) => t.id), ['late', 'only-made', 'early', 'nothing-a', 'nothing-b', 'zero']);
+  // So down any list the ages the rows show never get younger, whatever the creation times are.
+  const clock = 10_000_000_000;
+  const minutes = (n: number) => clock - n * 60_000;
+  const mixed = [
+    { id: 'made-last', updatedAt: minutes(120), createdAt: minutes(121) },
+    { id: 'made-first-ran-again', updatedAt: minutes(16), createdAt: minutes(9000) },
+    { id: 'seven-hours', updatedAt: minutes(420), createdAt: minutes(500) },
+    { id: 'ran-again-too', updatedAt: minutes(17), createdAt: minutes(7000) },
+  ].sort(compareTasksLatestFirst);
+  assert.deepEqual(mixed.map((t) => formatAge(taskActivityAt(t), clock)), ['16m', '17m', '2h', '7h']);
+
+  // A list shows its first five; the rest wait behind Show more.
   assert.equal(SIDEBAR_TASKS_SHOWN, 5);
   const numbered = (count: number) => Array.from({ length: count }, (_, index) => index + 1);
   assert.deepEqual(shownSidebarTasks([], false), { shown: [], hidden: [] });

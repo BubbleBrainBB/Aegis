@@ -8,7 +8,7 @@ import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../store/useWorkflowStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
-import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
+import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskActivityAt, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import { ChevronRight, PinFilled } from '../icons';
 import { TaskStatusMenu } from '../TaskStatusMenu';
@@ -152,7 +152,7 @@ export function useActiveTaskFamilies(): { families: TaskFamily<SessionView>[]; 
  * The sidebar's Active section: shown only while some task no bot looks
  * after is still going or waits on you. Its heading folds the list away the
  * way the Bots heading does, and the fold is remembered. Open, it lists the
- * newest tasks, with a Show more for the rest.
+ * first five tasks, with a Show more for the rest.
  */
 export function SidebarActiveSection() {
   const { families, sources } = useActiveTaskFamilies();
@@ -207,7 +207,8 @@ export function ActiveSection({ collapsed, onToggle, children }: { collapsed: bo
  * The Active list: the tasks you are working through, so you can move
  * between them from inside one. Finished tasks leave it; My Tasks has the
  * rest. Sub-tasks hang under the task that started them, all of them. The
- * newest few tasks show; Show more brings out the rest.
+ * first few of them show, the one that changed last on top; Show more brings
+ * out the rest.
  */
 export function SidebarActiveTasks({
   families,
@@ -260,7 +261,7 @@ export function SidebarActiveTasks({
 }
 
 /**
- * The row closing a list that shows only its newest tasks: Show more brings
+ * The row closing a list that shows only its first few tasks: Show more brings
  * out the rest, Show less puts them away again. Its words start where the
  * task titles do, past the state icon. In Active a task held back that waits
  * on you says so here: it has no row of its own to say it. Under a bot the
@@ -329,6 +330,8 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
   // The PR list replaces the task preview while it is open.
   const [pullRequestsOpen, setPullRequestsOpen] = useState(false);
   const now = useMinuteClock();
+  // The age shown is of the same time the lists order by.
+  const changedAt = taskActivityAt(session);
   const attention = state === 'needs-input' ? taskAttention(session) : null;
   const failed = attention?.tone === 'error';
   const titleReveal = useTaskTitleReveal(session.titlePending);
@@ -363,7 +366,7 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
         </span>
       ) : (
         <span className="flex-shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]" data-task-age>
-          {formatAge(session.updatedAt, Math.max(now, session.updatedAt))}
+          {changedAt ? formatAge(changedAt, Math.max(now, changedAt)) : null}
         </span>
       )}
     </>

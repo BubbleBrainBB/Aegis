@@ -305,7 +305,7 @@ export interface RemoteSession {
   provider: string;
   status: string;
   updatedAt: number;
-  /** Newer Macs: when the task was made. Lists order tasks by it; without it a task goes by `updatedAt`. */
+  /** Newer devices: when the task was made. Without it the device that lists the task takes `updatedAt` for it. */
   createdAt?: number;
   runId: string | null;
   /** Provider the session was handed off from, when it changed agents. */

@@ -1,7 +1,8 @@
-// The tasks under a bot in the sidebar's Bots: the newest first, by when a
-// task was made; the newest five show, and a bot with more has a Show more
-// under them that brings out the rest, for that bot alone. A task that
-// arrives goes on top. Which tasks are a bot's and the fold of a bot are as
+// The tasks under a bot in the sidebar's Bots: the one that changed last
+// first, by the time each row shows as its age; the first five show, and a
+// bot with more has a Show more under them that brings out the rest, for
+// that bot alone. A task that arrives, or an old one that runs again, goes
+// on top. Which tasks are a bot's and the fold of a bot are as
 // they were. A bot's row is two lines and reports all its tasks, the ones
 // behind Show more too: its head tilts while any runs (no Working text), and
 // one Needs you, without a number, takes the place of its role while any
@@ -41,28 +42,30 @@ async function main() {
 
   const { botTiltDelay } = await import('../../src/ui/components/bots/BotAvatar');
   const { BotRow, BotTaskList, BusyBotFaces, SidebarBots, listBotFamilies, botActivity, botRowLabel, busyBotFaces, foldedBotsLabel, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
-  const { SIDEBAR_TASKS_SHOWN, compareTasksNewestFirst, shownSidebarTasks: shownBotTasks } = await import('../../src/ui/utils/sidebar-view');
+  const { SIDEBAR_TASKS_SHOWN, compareTasksLatestFirst, shownSidebarTasks: shownBotTasks } = await import('../../src/ui/utils/sidebar-view');
   const { useBotStore } = await import('../../src/ui/store/useBotStore');
 
   assert.equal(SIDEBAR_TASKS_SHOWN, 5, 'five tasks show before Show more');
 
-  const session = (id: string, createdAt: number, extra: Partial<SessionView> = {}): SessionView =>
-    ({ id, title: id, status: 'running', permissionRequests: [], messages: [], hydrated: true, updatedAt: createdAt, createdAt, ...extra }) as SessionView;
+  // A task that last changed at `changedAt`. The later it changed, the earlier it was made:
+  // every order below would come out reversed if it went by when a task was made.
+  const session = (id: string, changedAt: number, extra: Partial<SessionView> = {}): SessionView =>
+    ({ id, title: id, status: 'running', permissionRequests: [], messages: [], hydrated: true, updatedAt: changedAt, createdAt: 1_000_000 - changedAt, ...extra }) as SessionView;
   const stateOf = (task: SessionView): SidebarSessionState | null =>
     task.permissionRequests.length ? 'needs-input' : task.status === 'running' ? 'running' : task.status === 'completed' ? 'completed' : 'review';
   const ids = (tasks: readonly { session: SessionView }[]) => tasks.map((task) => task.session.id);
 
-  // --- the order: newest first, by when a task was made -----------------------
-  const byNewest = (tasks: SessionView[]) => [...tasks].sort(compareTasksNewestFirst).map((task) => task.id);
-  assert.deepEqual(byNewest([session('old', 10), session('new', 30), session('mid', 20)]), ['new', 'mid', 'old']);
-  // A task that was written to later does not move: it goes by when it was made.
-  assert.deepEqual(byNewest([session('old', 10, { updatedAt: 99 }), session('new', 30)]), ['new', 'old']);
-  // One without a creation time goes by its last change.
-  assert.deepEqual(byNewest([session('undated', 0, { createdAt: undefined, updatedAt: 25 }), session('new', 30), session('mid', 20)]), ['new', 'undated', 'mid']);
-  // Made at the same moment: one order between them, whichever way they come in.
-  const tied = [session('b', 20), session('a', 20), session('c', 20), session('top', 30)];
-  assert.deepEqual(byNewest(tied), ['top', 'a', 'b', 'c']);
-  assert.deepEqual(byNewest([...tied].reverse()), ['top', 'a', 'b', 'c'], 'the same order from the other way round');
+  // --- the order: the task that changed last first -----------------------------
+  const byLatest = (tasks: SessionView[]) => [...tasks].sort(compareTasksLatestFirst).map((task) => task.id);
+  assert.deepEqual(byLatest([session('old', 10), session('new', 30), session('mid', 20)]), ['new', 'mid', 'old']);
+  // A task made long ago that ran again leads; one made just now that has been quiet since does not.
+  assert.deepEqual(byLatest([session('justMade', 30, { createdAt: 98 }), session('ranAgain', 99, { createdAt: 1 })]), ['ranAgain', 'justMade']);
+  // One with no last change goes by when it was made.
+  assert.deepEqual(byLatest([session('unchanged', 0, { updatedAt: undefined as unknown as number, createdAt: 25 }), session('new', 30), session('mid', 20)]), ['new', 'unchanged', 'mid']);
+  // Changed at the same moment: the one made later first, then by id, whichever way they come in.
+  const tied = [session('b', 20, { createdAt: 5 }), session('a', 20, { createdAt: 5 }), session('c', 20, { createdAt: 7 }), session('top', 30)];
+  assert.deepEqual(byLatest(tied), ['top', 'c', 'a', 'b']);
+  assert.deepEqual(byLatest([...tied].reverse()), ['top', 'c', 'a', 'b'], 'the same order from the other way round');
 
   // --- whose task is whose, as before ----------------------------------------
   const bots = [{ id: 'ada', sessionId: 'adaChat' }, { id: 'bob', sessionId: 'bobChat' }, { id: 'gone', sessionId: 'noSuchSession' }];
@@ -98,7 +101,7 @@ async function main() {
   assert.deepEqual(
     ids(families[0].work),
     ['given', 'started', 'oldGiven'],
-    'the tasks Ada was given and the work she started, newest first; done, archived, draft and hidden ones are not listed',
+    'the tasks Ada was given and the work she started, the one that changed last first; done, archived, draft and hidden ones are not listed',
   );
   assert.deepEqual(ids(families[1].work), ['askedOfBob'], 'what Ada asked of Bob is under Bob, who does it');
   assert.deepEqual(families[0].work.map((task) => task.state), ['running', 'running', 'running'], 'each task comes with where it stands');
@@ -112,7 +115,7 @@ async function main() {
   assert.deepEqual(shownBotTasks(numbered(8), true), { shown: numbered(8), hidden: [] }, 'after Show more, all of them');
   assert.deepEqual(shownBotTasks([], false), { shown: [], hidden: [] });
 
-  // --- a task that arrives goes on top ----------------------------------------
+  // --- a task that arrives, or runs again, goes on top --------------------------
   const busy: Record<string, SessionView> = { adaChat: sessions.adaChat, bobChat: sessions.bobChat };
   const busyTasks: { botId: string; sessionId: string }[] = [];
   for (const [index, id] of ['t1', 't2', 't3', 't4', 't5'].entries()) {
@@ -124,16 +127,21 @@ async function main() {
   let view = shownBotTasks(adaWork(busy, busyTasks), false);
   assert.deepEqual(ids(view.shown), ['t5', 't4', 't3', 't2', 't1']);
   assert.deepEqual(ids(view.hidden), [], 'five tasks: nothing behind Show more');
-  // A sixth task is given to Ada: it leads, and the oldest goes behind Show more.
+  // A sixth task is given to Ada: it leads, and the one that changed longest ago goes behind Show more.
   const withSixth = { ...busy, t6: session('t6', 200) };
   const sixthTasks = [{ botId: 'ada', sessionId: 't6' }, ...busyTasks];
   view = shownBotTasks(adaWork(withSixth, sixthTasks), false);
   assert.deepEqual(ids(view.shown), ['t6', 't5', 't4', 't3', 't2'], 'the new task is on top');
-  assert.deepEqual(ids(view.hidden), ['t1'], 'the oldest is the one held back');
+  assert.deepEqual(ids(view.hidden), ['t1'], 'the one that changed longest ago is held back');
+  // That one runs again: it comes out from behind Show more to the top, and the fifth goes behind it.
+  // The list is put in order first and cut to five after.
+  view = shownBotTasks(adaWork({ ...withSixth, t1: session('t1', 300, { createdAt: busy.t1.createdAt }) }, sixthTasks), false);
+  assert.deepEqual(ids(view.shown), ['t1', 't6', 't5', 't4', 't3'], 'an old task that runs again moves up');
+  assert.deepEqual(ids(view.hidden), ['t2']);
   // It goes on top wherever it stands in the lists it comes from.
   view = shownBotTasks(adaWork({ t6: withSixth.t6, ...busy }, [...busyTasks, { botId: 'ada', sessionId: 't6' }]), false);
   assert.deepEqual(ids(view.shown), ['t6', 't5', 't4', 't3', 't2']);
-  // Work Ada starts herself joins the same list, by when it was made.
+  // Work Ada starts herself joins the same list, by when it last changed.
   const withWork = { ...withSixth, w1: session('w1', 150) };
   const workView = shownBotTasks(
     listBotFamilies({ ...ownership, botTasks: sixthTasks, parents: new Map([['w1', 'adaChat']]), sessions: withWork })[0].work,
@@ -207,15 +215,45 @@ async function main() {
   assert.equal(elbows(five), 1, 'the tree line ends at the last task');
   assert.doesNotMatch(draw(entries(1), false), /data-bot-tasks-more/);
 
-  // More than five: the newest five, then Show more.
+  // More than five: the five that changed last, then Show more.
   const seven = draw(entries(7), false);
-  assert.deepEqual(rowIds(seven), ['task7', 'task6', 'task5', 'task4', 'task3'], 'the newest five, newest on top');
+  assert.deepEqual(rowIds(seven), ['task7', 'task6', 'task5', 'task4', 'task3'], 'the five that changed last, the last of them on top');
   assert.match(seven, /<button type="button" data-bot-tasks-more="ada" aria-expanded="false"[^>]*><span[^>]*>Show more<\/span><\/button><\/div>$/, 'Show more closes the list');
   assert.equal(elbows(seven), 1, 'the tree line ends at the last task shown');
   assert.ok(seven.indexOf('data-session-id="task3"') < seven.lastIndexOf('rounded-bl-[6px]'), 'which is the fifth');
   assert.ok(seven.lastIndexOf('rounded-bl-[6px]') < seven.indexOf('data-bot-tasks-more'), 'Show more stands under it');
   assert.doesNotMatch(seven, /Task 2|Task 1(?!\d)/, 'the older two are not drawn');
   assert.doesNotMatch(seven, /data-show-more-needs-you/, 'nothing held back waits on you');
+
+  // The list as it was reported (2026-12-11): a bot's rows read 16m, 2h, 7h, 17m, 10h, because two
+  // tasks made earlier had run again. With the same data the rows now read in the order of their ages.
+  // Half a minute over each age: the rows count from the minute clock, read a little before this.
+  const clock = Date.now();
+  const MINUTE = 60_000;
+  const reported: Record<string, SessionView> = {
+    adaChat: sessions.adaChat,
+    bobChat: sessions.bobChat,
+    // Listed here as the old order had them: by when each was made, the newest first.
+    n519: session('n519', clock - 16.5 * MINUTE, { title: '#519', createdAt: clock - 30 * MINUTE }),
+    n518: session('n518', clock - 2.2 * 60 * MINUTE, { title: '#518', status: 'idle', createdAt: clock - 3 * 60 * MINUTE }),
+    n517: session('n517', clock - 7.4 * 60 * MINUTE, { title: '#517', status: 'idle', createdAt: clock - 8 * 60 * MINUTE }),
+    n516: session('n516', clock - 17.5 * MINUTE, { title: '#516', createdAt: clock - 9 * 60 * MINUTE }),
+    n515: session('n515', clock - 10.3 * 60 * MINUTE, { title: '#515', status: 'idle', createdAt: clock - 11 * 60 * MINUTE }),
+    n514: session('n514', clock - 26 * 60 * MINUTE, { title: '#514', status: 'idle', createdAt: clock - 30 * 60 * MINUTE }),
+    n513: session('n513', clock - 75 * 60 * MINUTE, { title: '#513', status: 'idle', createdAt: clock - 80 * 60 * MINUTE }),
+  };
+  const reportedTasks = ['n519', 'n518', 'n517', 'n516', 'n515', 'n514', 'n513'].map((sessionId) => ({ botId: 'ada', sessionId }));
+  const ages = (html: string) => [...html.matchAll(/data-task-age[^>]*>([^<]*)</g)].map((match) => match[1]);
+  const reportedWork = adaWork(reported, reportedTasks);
+  const reportedHtml = draw(reportedWork, false);
+  assert.deepEqual(rowIds(reportedHtml), ['n519', 'n516', 'n518', 'n517', 'n515'], '#519 and #516 stand together on top');
+  assert.deepEqual(ages(reportedHtml), ['16m', '17m', '2h', '7h', '10h'], 'the ages the rows show, read down the list');
+  assert.match(reportedHtml, /data-bot-tasks-more="ada"/, 'the other two wait behind Show more');
+  assert.deepEqual(ages(draw(reportedWork, true)), ['16m', '17m', '2h', '7h', '10h', '1d', '3d'], 'and after Show more the whole list is in order');
+  // The oldest of them runs again: it joins the two on top, and the 10h one goes behind Show more.
+  const resumed = adaWork({ ...reported, n513: { ...reported.n513, status: 'running', updatedAt: clock - 2.5 * MINUTE } }, reportedTasks);
+  assert.deepEqual(rowIds(draw(resumed, false)), ['n513', 'n519', 'n516', 'n518', 'n517']);
+  assert.deepEqual(ages(draw(resumed, false)), ['2m', '16m', '17m', '2h', '7h']);
 
   // After Show more: all of them under the same bot, and Show less.
   const sevenOpen = draw(entries(7), true);

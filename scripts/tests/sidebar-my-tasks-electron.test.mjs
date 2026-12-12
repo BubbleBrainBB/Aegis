@@ -35,7 +35,7 @@ const stubs={
 window.electron=new Proxy(stubs,{get:(t,k)=>k in t?t[k]:autoStub()});
 const a=useAppStore.getState();const draft=a.createDraftSession('/projects/coworker');const base=useAppStore.getState().sessions[draft];
 const day=86400000,now=Date.now();
-const task=(id,title,project,extra={})=>[id,{...base,id,isDraft:false,title,cwd:'/projects/'+project,projectCwd:'/projects/'+project,provider:'claude',messages:[],permissionRequests:[],status:'completed',updatedAt:now-day*5,createdAt:extra.updatedAt??now-day*5,...extra}];
+const task=(id,title,project,extra={})=>[id,{...base,id,isDraft:false,title,cwd:'/projects/'+project,projectCwd:'/projects/'+project,messages:[],permissionRequests:[],status:'completed',updatedAt:now-day*5,createdAt:now-day*5,...extra}];
 const fixed=[
  task('failed','Create a detailed voxel art model and keep every layer editable','test-opus-5.5',{runtimeNotice:'error',updatedAt:now-day*20}),
  task('waiting','Run the release script','coworker',{updatedAt:now-day*30,permissionRequests:[{sessionId:'waiting',toolUseId:'t1',toolName:'Bash',input:{command:'npm run release'}}]}),
@@ -119,10 +119,11 @@ app.whenReady().then(async()=>{
   assert.equal(await js(scroller+'.contains(document.querySelector("[data-bots-heading]"))&&'+scroller+'.contains('+heading+')&&'+scroller+'.contains(document.querySelector("[data-active-tasks]"))'),true,'Bots and Active are inside the one scroller');
   assert.equal(await js('["New Task","Search","My Tasks"].some(label=>'+scroller+'.contains(document.querySelector(".aegis-sidebar-panel [aria-label=\\""+label+"\\"]")))'),false,'the actions are not');
   assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),1,'no list scrolls by itself');
-  // Active shows its newest five tasks, the newest on top, and a Show more for the rest.
+  // Active shows the five tasks that changed last, the last of them on top (the order of the ages
+  // on the rows; every task here was made at the same time), and a Show more for the rest.
   const families=()=>js('[...document.querySelectorAll("[data-active-family]")].map(e=>e.dataset.activeFamily)');
   const more='document.querySelector("[data-active-more]")';
-  assert.deepEqual(await families(),['running','review','parent','seen','p0'],'the newest five, the newest on top');
+  assert.deepEqual(await families(),['running','review','parent','seen','p0'],'the five that changed last, the last of them on top');
   assert.equal(await js(more+'.textContent'),'Show moreNeeds you','Show more closes the list, and says a task behind it waits on you');
   assert.equal(await js(more+'.getAttribute("aria-expanded")'),'false');
   assert.equal(await js('(()=>{const m='+more+'.firstElementChild,t=document.querySelector("[data-active-tasks] [data-session-id=running] .truncate");const r=document.createRange();r.selectNodeContents(m);const a=r.getBoundingClientRect().x;r.selectNodeContents(t);return Math.abs(a-r.getBoundingClientRect().x)<1})()'),true,'its words start where the titles do');
@@ -140,14 +141,14 @@ app.whenReady().then(async()=>{
   await js(more+'.click()');await until(more+'.textContent==="Show less"');
   await scrollTo(0);
   const sidebarRows=await active();
-  assert.deepEqual(sidebarRows.slice(0,2),['running','review'],'the newest first: a task you just started is on top');
+  assert.deepEqual(sidebarRows.slice(0,2),['running','review'],'the one that changed last first: a task you just started is on top');
   assert.equal(sidebarRows.at(-1),'waiting','an old task that needs you is last, where its age puts it');
   assert.equal(sidebarRows.includes('done'),false,'finished work leaves the list');
   assert.equal(sidebarRows.includes('seen'),true,'a result you have read stays until you close it');
   assert.deepEqual(await js('[...document.querySelectorAll("[data-active-family=parent] [data-session-id]")].map(e=>e.dataset.sessionId)'),['parent','child-a','child-b'],
-   'a finished parent stays with all its sub-tasks, the newest first');
+   'a finished parent stays with all its sub-tasks, the one that changed last first');
   assert.equal(await js('document.querySelectorAll("[data-active-family=parent] [class*=rounded-bl]").length'),1,'the last sub-task hooks the tree line');
-  assert.equal(sidebarRows.indexOf('parent'),sidebarRows.indexOf('review')+1,'a family stands where its newest member does');
+  assert.equal(sidebarRows.indexOf('parent'),sidebarRows.indexOf('review')+1,'a family stands where the member that changed last does');
   // Active rows show a 2-line preview snippet with uniform height and no project/path suffix.
   assert.equal(await js('document.querySelector("[data-active-tasks] [data-session-id=review] [data-active-task-preview]").textContent'),'Moved the Search row right under New Task, kept the keyboard shortcut tooltip, and verified both light and dark themes pass.');
   assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-active-task-project]")'),false,'project folder names stay in the hover card, not on Active rows');
@@ -406,12 +407,13 @@ app.whenReady().then(async()=>{
   await shot('sidebar-pinned');
   await toggleRunningPin(false);
   assert.equal(await js('!!'+pinIcon),false,'unpin removes the indicator');
-  // A bot's tasks sit in the same scroller: its newest five under it, the newest on top, and a Show more of its own.
-  await js('(()=>{const s=qa.store.getState().sessions,base=s.running,now=Date.now(),next={...s,botChat:{...base,id:"botChat",title:"Ada",status:"completed",pinned:false,updatedAt:now,createdAt:now}};for(let i=1;i<=7;i++)next["bt"+i]={...base,id:"bt"+i,title:"Bot task "+i,status:"running",pinned:false,updatedAt:now-i*60000,createdAt:now-i*60000};qa.store.setState({sessions:next});qa.bots.setState({loaded:true,bots:[{id:"ada",sessionId:"botChat",name:"Ada",role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"orange",folder:"/bots/ada",createdAt:now,updatedAt:now}],tasks:[1,2,3,4,5,6,7].map(i=>({sessionId:"bt"+i,botId:"ada",givenBy:"aegis",createdAt:now-i*60000}))})})();0');
+  // A bot's tasks sit in the same scroller: the five that changed last under it, the last of them on top, and a
+  // Show more of its own. They were made in the opposite order (bt7 last), so the order is not that of their making.
+  await js('(()=>{const s=qa.store.getState().sessions,base=s.running,now=Date.now(),next={...s,botChat:{...base,id:"botChat",title:"Ada",status:"completed",pinned:false,updatedAt:now,createdAt:now}};for(let i=1;i<=7;i++)next["bt"+i]={...base,id:"bt"+i,title:"Bot task "+i,status:"running",pinned:false,updatedAt:now-i*60000,createdAt:now-(10-i)*3600000};qa.store.setState({sessions:next});qa.bots.setState({loaded:true,bots:[{id:"ada",sessionId:"botChat",name:"Ada",role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"orange",folder:"/bots/ada",createdAt:now,updatedAt:now}],tasks:[1,2,3,4,5,6,7].map(i=>({sessionId:"bt"+i,botId:"ada",givenBy:"aegis",createdAt:now-i*60000}))})})();0');
   const botRows=()=>js('[...document.querySelectorAll("[data-bot-tasks=ada] [data-session-id]")].map(e=>e.dataset.sessionId)');
   const botMore='document.querySelector("[data-bot-tasks-more=ada]")';
   await until('!!'+botMore);await scrollTo(0);
-  assert.deepEqual(await botRows(),['bt1','bt2','bt3','bt4','bt5'],'the newest five of the bot\'s tasks');
+  assert.deepEqual(await botRows(),['bt1','bt2','bt3','bt4','bt5'],'the five of the bot\'s tasks that changed last');
   assert.equal(await js(botMore+'.textContent'),'Show more');
   assert.equal(await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].some(e=>e.dataset.sessionId.startsWith("bt"))'),false,'a bot\'s tasks are not in Active');
   assert.equal(await js(more+'.getAttribute("aria-expanded")'),'true','Active still shows all of its own');

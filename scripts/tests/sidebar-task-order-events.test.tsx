@@ -1,8 +1,11 @@
 // The sidebar's order, from where it really starts: the events the main
-// process sends a window. A session's place under a bot and in Active goes by
-// when it was made, so that time has to survive the way a window learns of a
-// session: the list it loads (session.list), the status that first announces
-// a session started meanwhile (session.status), and every status after that.
+// process sends a window. A task's place under a bot and in Active goes by
+// when it last changed, the time its row shows as an age, so that time is
+// followed the way a window learns it: the list it loads (session.list, the
+// row's updated_at), the status that first announces a session started
+// meanwhile (session.status), every status after that, the list read again,
+// and tasks on another device mixed in. When a task was made is kept through the
+// same paths: it settles the order between tasks that changed together.
 // Nothing here puts a session into the store by hand: each one arrives
 // through handleServerEvent, shaped as the main process shapes it
 // (buildSessionInfoFromRow, and the status fan-out of ipc/session-windows).
@@ -34,7 +37,7 @@ async function main() {
   // The bots and the tasks they were given are read over the bridge, as in the app.
   const botBridge = {
     list: async () => [{ id: 'ada', sessionId: 'adaChat', name: 'Ada', role: 'Developer', instructions: '', avatarShape: 'circle', avatarColor: 'orange', folder: '/bots/ada', createdAt: 1, updatedAt: 1 }],
-    tasks: async () => ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'].map((sessionId) => ({ sessionId, botId: 'ada', givenBy: 'aegis', createdAt: 1 })),
+    tasks: async () => ['g519', 'g518', 'g517', 'g516', 'g515', 'g514', 'g513', 'gNew', 'gMini'].map((sessionId) => ({ sessionId, botId: 'ada', givenBy: 'aegis', createdAt: 1 })),
     notes: async () => [],
   };
 
@@ -44,7 +47,7 @@ async function main() {
   const { listBotFamilies, MainBotRow, BusyBotFaces, busyBotFaces, mainBotActivity, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const { shownSidebarTasks } = await import('../../src/ui/utils/sidebar-view');
+  const { formatAge, shownSidebarTasks, taskActivityAt } = await import('../../src/ui/utils/sidebar-view');
   const { taskStateOf } = await import('../../src/ui/utils/task-state');
 
   const send = (event: ServerEvent) => useAppStore.getState().handleServerEvent(event);
@@ -79,9 +82,13 @@ async function main() {
 
   // --- the list a window loads -------------------------------------------------
   // A row as buildSessionInfoFromRow sends it: created_at and updated_at from the database.
-  const DAY = 86_400_000;
-  // Long ago, so that "now" (a status moves updatedAt to it) is later than every time below.
-  const T0 = Date.now() - 400 * DAY;
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  const clock = Date.now();
+  const ago = (ms: number) => clock - ms;
+  // Long ago, for the main bot's conversation further down.
+  const T0 = clock - 400 * DAY;
   const info = (id: string, createdAt: number, updatedAt: number, extra: Partial<SessionInfo> = {}): SessionInfo => ({
     id,
     title: `Task ${id}`,
@@ -97,117 +104,187 @@ async function main() {
     updatedAt,
     ...extra,
   });
-  // Six tasks nobody's bot looks after and six Ada was given, made a day apart. The oldest of
-  // each (a1, g1) is the one written to last: by activity it would lead, by age it is sixth.
+  // The lists as they were reported (2026-12-11). Under the bot the rows read 16m, 2h, 7h, 17m,
+  // 10h: the tasks stood in the order they were made, and two made earlier had run again. In
+  // Active they read 1d, 3d, 7h for the same reason. Each list has more than five tasks.
   const listed = (): SessionInfo[] => [
-    info('adaChat', T0, T0, { status: 'idle', isChat: true }),
-    ...[1, 2, 3, 4, 5, 6].flatMap((n) => [
-      info(`a${n}`, T0 + n * DAY, n === 1 ? T0 + 30 * DAY : T0 + n * DAY + 1000),
-      info(`g${n}`, T0 + n * DAY + 500, n === 1 ? T0 + 30 * DAY + 500 : T0 + n * DAY + 1500),
-    ]),
+    info('adaChat', ago(90 * DAY), ago(90 * DAY), { status: 'idle', isChat: true }),
+    info('g519', ago(30 * MINUTE), ago(16.5 * MINUTE)),
+    info('g518', ago(3 * HOUR), ago(2.2 * HOUR)),
+    info('g517', ago(8 * HOUR), ago(7.4 * HOUR)),
+    info('g516', ago(9 * HOUR), ago(17.5 * MINUTE)),
+    info('g515', ago(11 * HOUR), ago(10.3 * HOUR)),
+    info('g514', ago(30 * HOUR), ago(26 * HOUR)),
+    info('g513', ago(80 * HOUR), ago(75 * HOUR)),
+    info('aDay', ago(27 * HOUR), ago(26 * HOUR)),
+    info('aThreeDays', ago(4 * DAY), ago(3.1 * DAY)),
+    info('aSevenHours', ago(9 * DAY), ago(7.4 * HOUR)),
+    info('aTwoDays', ago(10 * DAY), ago(2.1 * DAY)),
+    info('aFiveDays', ago(11 * DAY), ago(5.1 * DAY)),
+    info('aSixDays', ago(12 * DAY), ago(6.1 * DAY)),
   ];
+  // The ages the rows would show, read down a list: from the same time the list is ordered by.
+  const ages = (ids: readonly string[]) => ids.map((id) => formatAge(taskActivityAt(session(id)!), clock));
   Object.defineProperty(globalThis, 'window', { value: { electron: { bots: botBridge } }, configurable: true });
   await useBotStore.getState().load();
   delete (globalThis as { window?: unknown }).window;
   assert.equal(useBotStore.getState().loaded, true);
   send({ type: 'session.list', payload: { sessions: listed() } });
 
-  assert.equal(session('a1')?.createdAt, T0 + DAY, 'a listed session keeps when it was made');
-  assert.equal(session('a1')?.updatedAt, T0 + 30 * DAY, 'and when it was last written to, which is another time');
-  assert.deepEqual(active(), { shown: ['a6', 'a5', 'a4', 'a3', 'a2'], hidden: ['a1'] },
-    'Active: the newest five by when they were made; the oldest waits behind Show more though it was written to last');
-  assert.deepEqual(underAda(), { shown: ['g6', 'g5', 'g4', 'g3', 'g2'], hidden: ['g1'] },
-    'under the bot: the same, for the tasks it was given');
+  assert.equal(session('g516')?.updatedAt, ago(17.5 * MINUTE), 'a listed session has the last change of its row');
+  assert.equal(session('g516')?.createdAt, ago(9 * HOUR), 'and when it was made, which is another time');
+  assert.deepEqual(underAda(), { shown: ['g519', 'g516', 'g518', 'g517', 'g515'], hidden: ['g514', 'g513'] },
+    'under the bot: the five that changed last; the two that ran again stand together on top, wherever their age of creation would put them');
+  assert.deepEqual(ages(underAda().shown), ['16m', '17m', '2h', '7h', '10h'], 'the ages the rows show, read down the list');
+  assert.deepEqual(ages(underAda().hidden), ['1d', '3d'], 'and on behind Show more');
+  assert.deepEqual(active(), { shown: ['aSevenHours', 'aDay', 'aTwoDays', 'aThreeDays', 'aFiveDays'], hidden: ['aSixDays'] }, 'Active: the same');
+  assert.deepEqual(ages(active().shown), ['7h', '1d', '2d', '3d', '5d']);
 
-  // --- a status for a session the window knows -----------------------------------
-  // The old task finishes a turn and starts another: its place does not change.
-  send({ type: 'session.status', payload: { sessionId: 'a1', status: 'completed' } });
-  send({ type: 'session.status', payload: { sessionId: 'a1', status: 'running' } });
-  send({ type: 'session.status', payload: { sessionId: 'g1', status: 'running', title: 'Task g1, renamed' } });
-  assert.equal(session('a1')?.createdAt, T0 + DAY, 'a status leaves when the session was made');
-  assert.ok((session('a1')?.updatedAt ?? 0) > T0 + 30 * DAY, 'while it moves the time of its last change');
-  assert.deepEqual(active(), { shown: ['a6', 'a5', 'a4', 'a3', 'a2'], hidden: ['a1'] }, 'Active: the old task that just ran is still sixth');
-  assert.deepEqual(underAda(), { shown: ['g6', 'g5', 'g4', 'g3', 'g2'], hidden: ['g1'] }, 'under the bot too');
+  // --- an old task runs again ------------------------------------------------------
+  // The one behind Show more starts a turn: it comes out to the top, and the fifth goes behind it.
+  // The list is put in order first and cut to five after.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 3));
+  send({ type: 'session.status', payload: { sessionId: 'g513', status: 'running' } });
+  send({ type: 'session.status', payload: { sessionId: 'aSixDays', status: 'running' } });
+  assert.ok((session('g513')?.updatedAt ?? 0) >= clock, 'a status moves the last change to now');
+  assert.equal(session('g513')?.createdAt, ago(80 * HOUR), 'and leaves when the task was made');
+  assert.deepEqual(underAda(), { shown: ['g513', 'g519', 'g516', 'g518', 'g517'], hidden: ['g515', 'g514'] }, 'under the bot: the task that ran again leads');
+  assert.deepEqual(active(), { shown: ['aSixDays', 'aSevenHours', 'aDay', 'aTwoDays', 'aThreeDays'], hidden: ['aFiveDays'] }, 'Active too');
+  assert.equal(ages(underAda().shown)[0], 'now');
+  // Each further change moves that task up: the last one to change is first.
+  await tick();
+  send({ type: 'session.status', payload: { sessionId: 'g517', status: 'completed' } });
+  await tick();
+  send({ type: 'session.status', payload: { sessionId: 'g518', status: 'running', title: 'Task g518, renamed' } });
+  assert.deepEqual(underAda().shown, ['g518', 'g517', 'g513', 'g519', 'g516']);
+  // (g517's turn ended with a result to look at, so it stays listed; what waits behind Show more is the same two.)
+  assert.deepEqual(underAda().hidden, ['g515', 'g514']);
 
   // --- a session the window first hears of through a status -----------------------
   // The main process puts the row's created_at on every status it sends a window (session-windows).
-  const startedAt = T0 + 40 * DAY;
-  send({ type: 'session.status', payload: { sessionId: 'a7', status: 'running', title: 'Task a7', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: startedAt } });
-  send({ type: 'session.status', payload: { sessionId: 'g7', status: 'running', title: 'Task g7', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: startedAt + 500 } });
-  assert.equal(session('a7')?.createdAt, startedAt, 'a session announced by a status is made when the main process says');
-  assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'a3'], hidden: ['a2', 'a1'] }, 'Active: the task started just now leads, the oldest shown goes behind Show more');
-  assert.deepEqual(underAda(), { shown: ['g7', 'g6', 'g5', 'g4', 'g3'], hidden: ['g2', 'g1'] }, 'under the bot too');
-  // Work goes on in the older tasks; the new ones keep their place, and so does everything else.
-  for (const id of ['a2', 'a3', 'g2', 'g3']) send({ type: 'session.status', payload: { sessionId: id, status: 'running' } });
-  send({ type: 'session.status', payload: { sessionId: 'a7', status: 'completed' } });
-  send({ type: 'session.status', payload: { sessionId: 'a7', status: 'running' } });
-  assert.equal(session('a7')?.createdAt, startedAt);
-  assert.deepEqual(active().shown, ['a7', 'a6', 'a5', 'a4', 'a3']);
-  assert.deepEqual(underAda().shown, ['g7', 'g6', 'g5', 'g4', 'g3']);
+  await tick();
+  const startedAt = Date.now();
+  send({ type: 'session.status', payload: { sessionId: 'aNew', status: 'running', title: 'Task aNew', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: startedAt } });
+  send({ type: 'session.status', payload: { sessionId: 'gNew', status: 'running', title: 'Task gNew', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: startedAt } });
+  assert.equal(session('aNew')?.createdAt, startedAt, 'a session announced by a status is made when the main process says');
+  assert.ok((session('aNew')?.updatedAt ?? 0) >= startedAt, 'and last changed now');
+  assert.deepEqual(active(), { shown: ['aNew', 'aSixDays', 'aSevenHours', 'aDay', 'aTwoDays'], hidden: ['aThreeDays', 'aFiveDays'] }, 'Active: the task started just now leads');
+  assert.deepEqual(underAda().shown, ['gNew', 'g518', 'g517', 'g513', 'g519'], 'under the bot too');
+  // Work goes on in an older task: it passes the new one.
+  await tick();
+  send({ type: 'session.status', payload: { sessionId: 'aDay', status: 'completed' } });
+  send({ type: 'session.status', payload: { sessionId: 'aDay', status: 'running' } });
+  assert.deepEqual(active().shown, ['aDay', 'aNew', 'aSixDays', 'aSevenHours', 'aTwoDays']);
 
   // --- the list read again ---------------------------------------------------------
-  // The main process sends the list again on many changes; a session keeps its time through it.
-  const again = [
-    ...listed(),
-    info('a7', startedAt, startedAt + 5000),
-    info('g7', startedAt + 500, startedAt + 5500),
+  // The main process sends the list again on many changes. It wrote each row's updated_at just
+  // before it sent the status the window heard, so the list's times are a moment earlier than
+  // the window's: the order stays, and no time goes back.
+  const heard = (id: string) => session(id)!.updatedAt;
+  const orderBefore = { active: active(), ada: underAda() };
+  const timesBefore = Object.fromEntries(Object.keys(useAppStore.getState().sessions).map((id) => [id, heard(id)]));
+  const fromRows = (): SessionInfo[] => [
+    ...listed().map((entry) => ({ ...entry, updatedAt: Math.max(entry.updatedAt, (timesBefore[entry.id] ?? 0) - 2) })),
+    info('aNew', startedAt, timesBefore.aNew - 2),
+    info('gNew', startedAt, timesBefore.gNew - 2),
   ];
-  send({ type: 'session.list', payload: { sessions: again } });
-  assert.equal(session('a7')?.createdAt, startedAt);
-  assert.equal(session('a1')?.createdAt, T0 + DAY);
-  assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'a3'], hidden: ['a2', 'a1'] });
-  assert.deepEqual(underAda(), { shown: ['g7', 'g6', 'g5', 'g4', 'g3'], hidden: ['g2', 'g1'] });
+  send({ type: 'session.list', payload: { sessions: fromRows() } });
+  assert.deepEqual({ active: active(), ada: underAda() }, orderBefore, 'the list read again leaves the order as it was');
+  for (const [id, before] of Object.entries(timesBefore)) assert.equal(heard(id), before, `${id}: its last change did not go back`);
+  // A list drawn up before a change the window already heard of (it lags the statuses, as the
+  // list of another device's tasks does) must not put a task back where it stood.
+  send({ type: 'session.list', payload: { sessions: [...listed(), info('aNew', startedAt, startedAt), info('gNew', startedAt, startedAt)] } });
+  assert.deepEqual({ active: active(), ada: underAda() }, orderBefore, 'a lagging list does not undo what the statuses said');
+  assert.equal(heard('g513'), timesBefore.g513);
+  // A window opened afresh has only the list: it shows the same order from the rows' own times.
+  useAppStore.setState({ sessions: {} });
+  send({ type: 'session.list', payload: { sessions: fromRows() } });
+  assert.deepEqual({ active: active(), ada: underAda() }, orderBefore, 'a window opened afresh comes to the same order');
+  assert.equal(heard('g513'), timesBefore.g513 - 2, 'from the time the row holds');
 
-  // --- data without a creation time -------------------------------------------------
-  // A status with no time (a task on another Mac, whose statuses the fan-out leaves alone): the
-  // session is made when the window first hears of it, and later statuses do not move that.
-  const before = Date.now();
-  send({ type: 'session.status', payload: { sessionId: 'remote1', status: 'running', title: 'On the Mac mini', cwd: '/remote/mini/p', projectCwd: '/remote/mini/p', background: true, device: { id: 'mini', name: 'Mac mini', online: true } } });
-  const firstHeard = session('remote1')?.createdAt;
-  assert.ok(typeof firstHeard === 'number' && firstHeard >= before && firstHeard <= Date.now(), 'first heard of now: made now');
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  send({ type: 'session.status', payload: { sessionId: 'remote1', status: 'completed', device: { id: 'mini', name: 'Mac mini', online: true } } });
-  send({ type: 'session.status', payload: { sessionId: 'remote1', status: 'running', device: { id: 'mini', name: 'Mac mini', online: true } } });
-  assert.equal(session('remote1')?.createdAt, firstHeard, 'its later statuses leave that time');
-  assert.ok((session('remote1')?.updatedAt ?? 0) > (firstHeard ?? 0), 'and move only its last change');
-  // The main process knows better once its row is read: what it says replaces the window's guess.
-  send({ type: 'session.status', payload: { sessionId: 'remote1', status: 'running', createdAt: T0 + 2 * DAY + 250 } });
-  assert.equal(session('remote1')?.createdAt, T0 + 2 * DAY + 250);
-  // So does the list: a session the window had to assume a time for takes the one the list names.
-  send({ type: 'session.status', payload: { sessionId: 'late1', status: 'running', title: 'Heard of late', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true } });
-  assert.ok((session('late1')?.createdAt ?? 0) >= before, 'assumed: made when first heard of');
-  assert.equal(active().shown[0], 'late1', 'so for now it leads');
-  send({ type: 'session.list', payload: { sessions: [...again, info('late1', T0 + 2 * DAY + 700, T0 + 60 * DAY)] } });
-  assert.equal(session('late1')?.createdAt, T0 + 2 * DAY + 700, 'the list names when it was made, and that replaces the time the window assumed');
-  assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'a3'], hidden: ['late1', 'a2', 'a1'] }, 'and it takes its place by age');
+  // --- tasks on another device, mixed in ------------------------------------------------
+  // They come in the same list with that device's times, and stand among this device's tasks by them.
+  const mini = { id: 'mini', name: 'Remote host', online: true };
+  const remote = (id: string, createdAt: number, updatedAt: number): SessionInfo =>
+    info(id, createdAt, updatedAt, { cwd: '/remote/mini/p', projectCwd: '/remote/mini/p', device: mini });
+  const mixed = (): SessionInfo[] => [...fromRows(), remote('rQuiet', ago(2 * HOUR), ago(90 * MINUTE)), remote('rOld', ago(20 * DAY), ago(19 * DAY)), remote('gMini', ago(5 * DAY), ago(4 * DAY))];
+  send({ type: 'session.list', payload: { sessions: mixed() } });
+  const everything = () => listUnownedActiveFamilies({ ...ownership(), mainBotSessionId: null, ready: true }).map((family) => family.root.id);
+  assert.deepEqual(everything(), ['aDay', 'aNew', 'aSixDays', 'rQuiet', 'aSevenHours', 'aTwoDays', 'aThreeDays', 'aFiveDays', 'rOld'],
+    'a task on the other device stands where its last change puts it, between this device\'s');
+  assert.equal(listBotFamilies(ownership())[0].work.at(-1)?.session.id, 'gMini', 'and one the bot does there, under the bot');
+  // The old one runs again over there: its status reaches this window, and it leads.
+  await tick();
+  send({ type: 'session.status', payload: { sessionId: 'rOld', status: 'running', device: mini } });
+  send({ type: 'session.status', payload: { sessionId: 'gMini', status: 'running', device: mini } });
+  assert.equal(everything()[0], 'rOld');
+  assert.equal(underAda().shown[0], 'gMini');
+  const rOldHeard = heard('rOld');
+  // That device's list still has the time from before the run (it lags), or its clock is behind:
+  // the task stays where the status put it.
+  send({ type: 'session.list', payload: { sessions: mixed() } });
+  assert.equal(heard('rOld'), rOldHeard, 'the other device\'s older time does not take the task back');
+  assert.equal(everything()[0], 'rOld');
+  assert.equal(underAda().shown[0], 'gMini');
+  // Once its list has the run, with a later time than this window noted, that time is taken.
+  const later = rOldHeard + 5 * MINUTE;
+  send({ type: 'session.list', payload: { sessions: mixed().map((entry) => (entry.id === 'rOld' ? { ...entry, updatedAt: later } : entry)) } });
+  assert.equal(heard('rOld'), later, 'a later time from the list is taken');
 
-  // A list entry with no usable time (a row from an older build, a list from an older Mac) keeps
-  // the time the window already has for that session, and never invents or loses one.
-  const untimed = (entry: SessionInfo, createdAt: unknown): SessionInfo => ({ ...entry, createdAt: createdAt as number });
+  // --- data without a usable time ----------------------------------------------------
+  // A list entry whose last change is missing, zero or unreadable (an older build, another device)
+  // keeps the time the window has for that session.
+  const untimed = (entry: SessionInfo, updatedAt: unknown): SessionInfo => ({ ...entry, updatedAt: updatedAt as number });
+  const beforeUntimed = { aDay: heard('aDay'), aNew: heard('aNew'), aSixDays: heard('aSixDays'), aSevenHours: heard('aSevenHours') };
   send({
     type: 'session.list',
     payload: {
-      sessions: again.map((entry) =>
-        entry.id === 'a7' ? untimed(entry, undefined) : entry.id === 'a6' ? untimed(entry, 0) : entry.id === 'a5' ? untimed(entry, Number.NaN) : entry.id === 'a4' ? untimed(entry, null) : entry),
+      sessions: mixed().map((entry) =>
+        entry.id === 'aDay' ? untimed(entry, undefined) : entry.id === 'aNew' ? untimed(entry, 0) : entry.id === 'aSixDays' ? untimed(entry, Number.NaN) : entry.id === 'aSevenHours' ? untimed(entry, null) : entry),
     },
   });
-  assert.deepEqual(['a7', 'a6', 'a5', 'a4'].map((id) => session(id)?.createdAt), [startedAt, T0 + 6 * DAY, T0 + 5 * DAY, T0 + 4 * DAY],
-    'a missing, zero or unreadable time in the list does not wipe the one the window has');
-  assert.deepEqual(active().shown, ['a7', 'a6', 'a5', 'a4', 'a3']);
-  // A session nobody has a time for at all: it goes by its last change, as before, and stays untimed.
+  assert.deepEqual({ aDay: heard('aDay'), aNew: heard('aNew'), aSixDays: heard('aSixDays'), aSevenHours: heard('aSevenHours') }, beforeUntimed,
+    'a missing, zero or unreadable last change in the list does not wipe the one the window has');
+  assert.deepEqual(everything().slice(0, 5), ['rOld', 'aDay', 'aNew', 'aSixDays', 'rQuiet']);
+  // A session the window never heard of, listed without a last change: it goes by when it was
+  // made. One with neither time stands last. Both are listed, neither is lost.
   send({
     type: 'session.list',
-    payload: { sessions: [...again, untimed(info('legacy', 0, T0 + 3 * DAY + 100), undefined)] },
+    payload: { sessions: [...mixed(), untimed(info('onlyMade', ago(100 * MINUTE), 0), undefined), untimed({ ...info('noTimes', 0, 0), createdAt: undefined as unknown as number }, undefined)] },
   });
-  assert.equal(session('legacy')?.createdAt, undefined, 'no time is made up for it');
-  assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'legacy'], hidden: ['a3', 'a2', 'a1'] },
-    'it stands where its last change puts it: between the tasks made on day 4 and day 3');
-  // Its statuses move its last change, so until a time is known it moves with them: the old behaviour, for old data only.
-  send({ type: 'session.status', payload: { sessionId: 'legacy', status: 'running' } });
-  assert.equal(active().shown[0], 'legacy', 'an untimed session still goes by its last change');
-  // Once the main process names its time, it takes its place by age and keeps it.
-  send({ type: 'session.status', payload: { sessionId: 'legacy', status: 'running', createdAt: T0 + 3 * DAY + 100 } });
-  assert.deepEqual(active(), { shown: ['a7', 'a6', 'a5', 'a4', 'legacy'], hidden: ['a3', 'a2', 'a1'] });
+  assert.equal(taskActivityAt(session('onlyMade')!), ago(100 * MINUTE));
+  assert.equal(taskActivityAt(session('noTimes')!), 0);
+  const withPatchy = everything();
+  assert.ok(withPatchy.indexOf('rQuiet') < withPatchy.indexOf('onlyMade') && withPatchy.indexOf('onlyMade') < withPatchy.indexOf('aSevenHours'),
+    'made 100 minutes ago and never changed: after the task that changed 90 minutes ago, before the one from 7 hours ago');
+  assert.equal(withPatchy.at(-1), 'noTimes', 'no time at all: last');
+  // Its first status gives it a last change, and it takes its place by that like any other.
+  await tick();
+  send({ type: 'session.status', payload: { sessionId: 'noTimes', status: 'running' } });
+  // (rOld's time, from the other device, is five minutes ahead of this device's clock, so it stays first for now.)
+  assert.deepEqual(everything().slice(0, 2), ['rOld', 'noTimes']);
+
+  // --- when a task was made is kept through the same paths ---------------------------
+  // It no longer decides the order, but settles it between tasks that changed together, and
+  // other lists sort by it: a status and a list read again leave it, the main process's word
+  // replaces a time the window had to assume, and an entry without one does not wipe it.
+  assert.equal(session('g516')?.createdAt, ago(9 * HOUR));
+  send({ type: 'session.status', payload: { sessionId: 'heardLate', status: 'running', title: 'Heard of late', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true } });
+  assert.ok((session('heardLate')?.createdAt ?? 0) >= startedAt, 'first heard of through a status without a time: made now, for now');
+  send({ type: 'session.status', payload: { sessionId: 'heardLate', status: 'running', createdAt: ago(2 * DAY) } });
+  assert.equal(session('heardLate')?.createdAt, ago(2 * DAY), 'the main process names when it was made');
+  send({ type: 'session.list', payload: { sessions: [...mixed(), { ...info('heardLate', 0, ago(1 * MINUTE)), createdAt: undefined as unknown as number }, info('g516', 0, ago(17.5 * MINUTE))] } });
+  assert.equal(session('heardLate')?.createdAt, ago(2 * DAY), 'an entry without it does not wipe it');
+  assert.equal(session('g516')?.createdAt, ago(9 * HOUR), 'nor does a zero');
+  // Two tasks that changed in the same millisecond: the one made later first, whichever came first in the list.
+  const together = ago(3 * MINUTE);
+  // (Their ids would put them the other way round: tieA was made first, tieZ later.)
+  const pair = [info('tieA', ago(5 * DAY), together), info('tieZ', ago(1 * DAY), together)];
+  send({ type: 'session.list', payload: { sessions: [...mixed(), ...pair] } });
+  const tieOrder = () => everything().filter((id) => id.startsWith('tie'));
+  assert.deepEqual(tieOrder(), ['tieZ', 'tieA']);
+  send({ type: 'session.list', payload: { sessions: [...pair.reverse(), ...mixed()] } });
+  assert.deepEqual(tieOrder(), ['tieZ', 'tieA'], 'the same from the other way round');
 
   // --- the main bot's row says where its own conversation stands ----------------
   // Its state is read as any task's is, from what the events leave in the store: while it asks

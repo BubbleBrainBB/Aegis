@@ -232,7 +232,7 @@ export class RemoteHostBridge {
           },
           ...this.settingsOf(session),
           remoteSettings: this.settingsFor(host, session.id, session),
-          // An older Mac does not say when a task was made: such a task goes by its last change.
+          // An older device does not say when a task was made: its last change stands in for it.
           createdAt: session.createdAt ?? session.updatedAt,
           updatedAt: session.updatedAt,
         });

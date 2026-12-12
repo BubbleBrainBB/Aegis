@@ -14,7 +14,7 @@ function isTime(value: unknown): value is number {
 export function broadcastSessionEvent(primary: BrowserWindow, event: ServerEvent): void {
   // A window first hears of a new task through one of many status events; each
   // one carries the task's number and when the task was made, so none of their
-  // senders has to. The sidebar orders tasks by that time, so a sender's value
+  // senders has to. A window keeps that time for the session, so a sender's value
   // that is no time gives way to the row's, as a missing one does.
   if (event.type === 'session.status' && !event.payload.device && (event.payload.number === undefined || !isTime(event.payload.createdAt))) {
     const row = getSession(event.payload.sessionId);
