@@ -197,8 +197,9 @@ export function resolveDeepseekBaseUrl(): string {
 /**
  * Child environment for the runtime process. DSH_CWD anchors the sandbox
  * policy and file tools to the thread workspace; DSH_PERMISSION_MODE selects
- * the sandbox mode (the SDK wire has no approval channel, so escalations
- * fail closed under workspace-write). DSH_REASONING_EFFORT configures the
+ * the sandbox mode (under workspace-write a wider retry is asked on a
+ * permission card when the adapter enabled approvals for this runtime, and
+ * refused otherwise). DSH_REASONING_EFFORT configures the
  * profile's per-runtime conversation default. AEGIS_DSH_AGENT_PRESET selects
  * the model-facing Cordis composition before the SDK handshake begins.
  */

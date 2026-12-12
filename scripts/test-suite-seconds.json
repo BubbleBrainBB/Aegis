@@ -69,6 +69,7 @@
   "verify:deepseek-runtime-upgrade": 4,
   "verify:deepseek-images": 7,
   "verify:deepseek-streaming": 6,
+  "verify:harness-approvals": 8,
   "verify:deepseek-runtime-exit": 2,
   "verify:deepseek-packaging": 2,
   "verify:deepseek-key-source": 2,

@@ -42,8 +42,10 @@ import {
 } from './deepseek-subagent-trace';
 import {
   loadDeepseekSdk,
+  type DshApprovalOutcome,
   type DshContentBlock,
   type DshHarness,
+  type DshHarnessOptions,
   type DshHarnessNotification,
   type DshHarnessSession,
   type DshNotificationSubscription,
@@ -60,6 +62,8 @@ import type {
   ProviderSessionStatus,
 } from './types';
 import type {
+  AcpPermissionInput,
+  AcpPermissionOption,
   DeepseekAgentPreset,
   DeepseekPermissionMode,
   DeepseekReasoningEffort,
@@ -91,15 +95,20 @@ export const DEEPSEEK_INITIALIZE_TIMEOUT_MS = 120_000;
  * so the profile's runtime-stream-shim forwards text/reasoning deltas as
  * `aegis.assistant.stream` notifications on the same subscription.
  *
- * Contract notes (pre-release wire, pinned 0.2.1-rc.5):
+ * Contract notes (pre-release wire, pinned 0.2.2-rc.5):
  * - No mid-turn cancel on the wire: stop = close the runtime (EOF → SIGTERM →
  *   SIGKILL ladder inside the SDK client). session/prompt still creates a
  *   fresh agent for an id the process has not opened, so the Aegis runtime
  *   bin installs a narrow create-or-resume shim before boot. Same-cwd restarts restore the complete
  *   persisted DSH log; missing or wrong-cwd logs fail loudly instead of
  *   silently creating a context-disconnected replacement.
- * - No approval channel: sandbox escalations fail closed (profile pins
- *   approval policy `never`); no permission_request events are ever emitted.
+ * - Approvals: a session with a permission card to answer on enables the
+ *   wire's `approval/request` (0.2.2) and the profile's `ask` policy. Each ask
+ *   (a bash, fs or PTC call retried with `sandbox_permissions`) becomes one
+ *   permission_request, answered allowed-once or rejected; a grant covers that
+ *   call only. Nothing is ever granted without that answer: a request Aegis
+ *   cannot place, a stop, a dead runtime or an ask the runtime withdrew ends
+ *   as rejected or cancelled. One-shots keep the `never` policy.
  * - Model, sandbox mode and reasoning effort are fixed per spawned runtime
  *   (initialize + env); a switch respawns via the ipc config-drift path.
  * - Child-session traces nest under the spawning `subagent` tool_use via
@@ -110,6 +119,40 @@ export const DEEPSEEK_INITIALIZE_TIMEOUT_MS = 120_000;
 
 /** Live text/reasoning deltas; see dev-fixtures/deepseek-harness/runtime-stream-shim.mjs. */
 const DEEPSEEK_ASSISTANT_STREAM_METHOD = 'aegis.assistant.stream';
+
+/** The runtime's request for one decision (dsh-sdk-protocol HarnessSdkClientRequestMap). */
+const APPROVAL_METHOD = 'approval/request';
+
+/**
+ * The wire takes a one-shot decision only, so the card offers exactly these.
+ * Each option id is the wire outcome it stands for.
+ */
+const APPROVAL_OPTIONS: AcpPermissionOption[] = [
+  { optionId: 'allowed-once', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'rejected', name: 'Reject', kind: 'reject_once' },
+];
+
+/** One `approval/request` the runtime is waiting on, shown as a permission card. */
+interface PendingToolApproval {
+  requestId: string;
+  /** The session that asked: the root, or a descendant of it. */
+  sessionId: string;
+  toolName: string;
+  callId: string;
+  /** Answers the runtime, once; later calls do nothing. */
+  settle: (outcome: DshApprovalOutcome) => void;
+}
+
+/** An `approval/asked` audit event until its `approval/decided`. */
+interface ToolApprovalAsk {
+  sessionId: string;
+  toolName: string;
+  callId: string;
+  /** The runtime closed the ask (its `approval/decided` arrived). */
+  decided: boolean;
+  /** The card showing this ask, once its `approval/request` arrived. */
+  requestId?: string;
+}
 
 interface TurnState {
   /** Block-index counter for the renderer's delta coalescer. */
@@ -206,6 +249,14 @@ interface ActiveDeepseekSession {
   closed?: boolean;
   attachmentHome?: string;
   pendingImageResults?: Set<Promise<void>>;
+  /** Open approval cards by Aegis request id. */
+  approvals?: Map<string, PendingToolApproval>;
+  /** Audit asks by the runtime's own id: tells an ask it withdrew from an open one. */
+  approvalAsks?: Map<string, ToolApprovalAsk>;
+  /** Tool calls without a result yet, by session:call, for the card's command or path. */
+  openToolCalls?: Map<string, { name: string; input: Record<string, unknown> }>;
+  /** Child session → the session that started it (subagent.started). */
+  sessionParents?: Map<string, string>;
 }
 
 const CAPABILITIES: ProviderAdapterCapabilities = {
@@ -342,7 +393,9 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
         permissionMode,
         agentPreset,
         reasoningEffort,
-        input.resumeSessionId
+        input.resumeSessionId,
+        // This session has a permission card to answer on.
+        true
       );
     } catch (error) {
       setBrowserUseSessionFullAccess(input.threadId, false);
@@ -377,6 +430,10 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
       subagent: createDeepseekSubagentRuntime(),
       subagentBuffers: new Map(),
       toolBatches: new Map(),
+      approvals: new Map(),
+      approvalAsks: new Map(),
+      openToolCalls: new Map(),
+      sessionParents: new Map(),
     };
     // Never orphan a previous session for the same thread — an undisposed
     // predecessor would leak its runtime subprocess.
@@ -621,6 +678,10 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     } finally {
       turn.closing = true;
       active.turnInFlight = false;
+      // The session is idle or gone: no call of this turn still waits on a card.
+      this.cancelApprovals(active);
+      active.approvalAsks?.clear();
+      active.openToolCalls?.clear();
       admitPrimary();
       if (active.admitPrimary === admitPrimary) active.admitPrimary = undefined;
       endTurn();
@@ -675,6 +736,8 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
         // thread is open fails a turn still waiting on its steer activity.
         if (this.sessions.get(active.threadId) !== active || active.closed) return;
         active.subscriptionError = error;
+        // The runtime is gone and can take no answer: drop its cards.
+        this.cancelApprovals(active);
         active.turn?.onSettled?.reject(error);
       }
     })();
@@ -689,6 +752,11 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     active.closed = true;
     this.sessions.delete(threadId);
     active.turn?.onSettled?.resolve();
+    // A stop withdraws every open ask as cancelled, never as a grant. Let
+    // those answers reach the runtime before its shutdown request does.
+    if (this.cancelApprovals(active)) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     try {
       active.subscription.close();
     } catch {
@@ -718,6 +786,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     active.closed = true;
     this.sessions.delete(threadId);
     active.turn?.onSettled?.resolve();
+    this.cancelApprovals(active);
     try {
       active.subscription.close();
     } catch (error) {
@@ -748,12 +817,178 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
   }
 
   async respondToRequest(
-    _threadId: string,
-    _requestId: string,
-    _decision: PermissionResult
+    threadId: string,
+    requestId: string,
+    decision: PermissionResult
   ): Promise<void> {
-    // The SDK wire has no approval channel (dead capability upstream), so no
-    // permission_request is ever emitted and there is nothing to answer.
+    const pending = this.sessions.get(threadId)?.approvals?.get(requestId);
+    // Already answered, dismissed or withdrawn: there is nothing left to answer.
+    if (!pending) return;
+    const optionId = decision.updatedInput?.optionId;
+    // Only an explicit allow grants the call, and the wire grants it once
+    // (a "for this session" scope is asked again next time). An allow that
+    // names the reject option is a refusal.
+    const allowed = decision.behavior === 'allow' && (optionId === undefined || optionId === 'allowed-once');
+    pending.settle(allowed ? 'allowed-once' : 'rejected');
+  }
+
+  // ── Approvals ──────────────────────────────────────────────────────────────
+
+  /**
+   * The runtime's own requests. Only `approval/request` is answered; any
+   * other method is refused with an error, which the runtime reads as no
+   * answer (fail closed), never as a grant.
+   */
+  private async handleRuntimeRequest(
+    threadId: string,
+    harness: DshHarness,
+    method: string,
+    params: Record<string, unknown>
+  ): Promise<{ outcome: DshApprovalOutcome }> {
+    if (method !== APPROVAL_METHOD) {
+      throw new Error(`Aegis does not answer the runtime request "${method}"`);
+    }
+    return { outcome: await this.requestApproval(threadId, harness, params) };
+  }
+
+  /**
+   * Show one `approval/request` as a permission card and wait for its answer.
+   * Settles without a card, and without a grant, when the request cannot be
+   * placed: no live session on this runtime, a session outside this thread's
+   * tree, a malformed request, or an ask the runtime already closed.
+   */
+  private async requestApproval(
+    threadId: string,
+    harness: DshHarness,
+    params: Record<string, unknown>
+  ): Promise<DshApprovalOutcome> {
+    const sessionId = getString(params.sessionId);
+    const toolName = getString(params.toolName);
+    const callId = getString(params.callId);
+    // The call's tool/call, its approval/asked and any subagent.started come
+    // before this request on the wire, but the subscription hands them over
+    // on microtasks. One macrotask later all of them have been handled.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const active = this.sessions.get(threadId);
+    if (!active || active.harness !== harness || active.closed) return 'cancelled';
+    const approvals: Map<string, PendingToolApproval> = (active.approvals ??= new Map());
+    const asks: Map<string, ToolApprovalAsk> = (active.approvalAsks ??= new Map());
+    if (!sessionId || !toolName) {
+      console.warn('[Tool approval] refused a malformed approval request');
+      return 'rejected';
+    }
+    if (sessionId !== active.providerSessionId && !this.isDescendantSession(active, sessionId)) {
+      console.warn(`[Tool approval] refused an approval request from a session outside thread ${threadId}`);
+      return 'rejected';
+    }
+    let askId: string | undefined;
+    for (const [id, ask] of asks) {
+      if (!ask.requestId && ask.sessionId === sessionId && ask.toolName === toolName && ask.callId === callId) {
+        askId = id;
+        break;
+      }
+    }
+    const ask = askId === undefined ? undefined : asks.get(askId);
+    if (ask?.decided) {
+      // The runtime gave up on this ask before a card could open; an answer
+      // now would be dropped, so no card is shown for it.
+      asks.delete(askId!);
+      return 'cancelled';
+    }
+
+    const requestId = `harness-approval:${threadId}:${uuidv4()}`;
+    if (ask) ask.requestId = requestId;
+    const call = active.openToolCalls?.get(`${sessionId}:${callId}`);
+    const reason = getString(params.reason).trim();
+    const parentToolUseId = active.subagent?.parents.get(sessionId);
+    const input: AcpPermissionInput = {
+      kind: 'acp-permission',
+      provider: 'deepseek',
+      // Shown when the call names neither a command nor a path (PTC's run_code).
+      question: getString(call?.input.description).trim(),
+      title: '',
+      toolName,
+      options: APPROVAL_OPTIONS,
+      ...(reason ? { reason } : {}),
+      toolCall: {
+        toolCallId: callId ? namespaceDeepseekToolId(sessionId, callId) : null,
+        sessionId,
+        // The asking session is a subagent's: the tool_use it runs under.
+        ...(parentToolUseId ? { parentToolUseId } : {}),
+        cwd: active.cwd,
+        ...(call ? { rawInput: call.input } : {}),
+      },
+    };
+    return new Promise<DshApprovalOutcome>((resolve) => {
+      approvals.set(requestId, {
+        requestId,
+        sessionId,
+        toolName,
+        callId,
+        settle: (outcome) => {
+          if (approvals.delete(requestId)) resolve(outcome);
+        },
+      });
+      this.emit({ type: 'permission_request', threadId, requestId, toolName, input });
+    });
+  }
+
+  /** Whether `sessionId` was started, directly or not, by this thread's root session. */
+  private isDescendantSession(active: ActiveDeepseekSession, sessionId: string): boolean {
+    const seen = new Set<string>();
+    let current: string | undefined = sessionId;
+    while (current && !seen.has(current)) {
+      if (current === active.providerSessionId) return true;
+      seen.add(current);
+      current = active.sessionParents?.get(current);
+    }
+    return false;
+  }
+
+  /**
+   * The runtime's audit trail of an ask. `approval/decided` for a card still
+   * open means the runtime closed the ask itself (the call timed out or was
+   * aborted): the wire has no message for that, and an answer would be
+   * dropped, so the card goes.
+   */
+  private noteApprovalEvent(active: ActiveDeepseekSession, sessionId: string, event: unknown): void {
+    const record = getRecord(event);
+    if (record?.type !== 'approval/asked' && record?.type !== 'approval/decided') return;
+    const data = getRecord(record.data);
+    const id = getString(data?.id);
+    if (!id) return;
+    const asks: Map<string, ToolApprovalAsk> = (active.approvalAsks ??= new Map());
+    if (record.type === 'approval/asked') {
+      asks.set(id, {
+        sessionId,
+        toolName: getString(data?.toolName),
+        callId: getString(data?.callId),
+        decided: false,
+      });
+      return;
+    }
+    const ask = asks.get(id);
+    if (!ask) return;
+    if (!ask.requestId) {
+      // No request for it yet (or ever, under the `never` policy).
+      ask.decided = true;
+      return;
+    }
+    asks.delete(id);
+    const pending = active.approvals?.get(ask.requestId);
+    if (!pending) return;
+    pending.settle('cancelled');
+    this.emit({ type: 'permission_dismissed', threadId: active.threadId, requestId: pending.requestId });
+  }
+
+  /** Answer every open ask as cancelled and drop its card; true when there was one. */
+  private cancelApprovals(active: ActiveDeepseekSession): boolean {
+    const pending = [...(active.approvals?.values() ?? [])];
+    for (const approval of pending) {
+      approval.settle('cancelled');
+      this.emit({ type: 'permission_dismissed', threadId: active.threadId, requestId: approval.requestId });
+    }
+    return pending.length > 0;
   }
 
   /** One-shot round trip: boot a runtime, run once, reap it. */
@@ -795,7 +1030,9 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     permissionMode: DeepseekPermissionMode,
     agentPreset: DeepseekAgentPreset,
     reasoningEffort: DeepseekReasoningEffort,
-    resumeSessionId?: string
+    resumeSessionId?: string,
+    /** The caller shows permission cards: let the runtime ask instead of refusing. */
+    approvals = false
   ): Promise<{ harness: DshHarness; disposeRuntimeConfig: () => void }> {
     const profileDir = resolveDeepseekProfileDir();
     if (!profileDir) {
@@ -838,12 +1075,11 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
       disposeComputerUseEntry();
     };
     try {
-      const sdk = await loadDeepseekSdk();
       const runtimeEnv = buildDeepseekEnv({ cwd, permissionMode, agentPreset, reasoningEffort });
       // Codex uses the process-level bearer env var; DeepSeek uses the scoped
       // temporary config and must not inherit the global bearer token.
       delete runtimeEnv[BROWSER_USE_TOKEN_ENV_VAR];
-      const harness = new sdk.DeepSeekHarness({
+      const harness = await this.launchHarness(threadId, {
         dshBin: entry.binPath,
         profile: 'sdk',
         patches: [runtimeConfig.configPath],
@@ -869,13 +1105,46 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
         provider: 'deepseek-official',
         reasoningEffort,
         ...(model ? { model } : {}),
-      });
-      await harness.start();
+      }, approvals);
       return { harness, disposeRuntimeConfig };
     } catch (error) {
       disposeRuntimeConfig();
       throw error;
     }
+  }
+
+  /**
+   * Start one runtime. With `approvals` it may ask: the profile's policy
+   * becomes `ask`, the handshake enables `approval/request`, and this
+   * adapter answers it. The three go together here so none is set alone;
+   * without `approvals` the policy is `never` and every ask is refused.
+   */
+  private async launchHarness(
+    threadId: string,
+    options: DshHarnessOptions,
+    approvals: boolean
+  ): Promise<DshHarness> {
+    const sdk = await loadDeepseekSdk();
+    const harness = new sdk.DeepSeekHarness({
+      ...options,
+      env: { ...options.env, AEGIS_DSH_APPROVAL_POLICY: approvals ? 'ask' : 'never' },
+      approvalRequests: approvals,
+    });
+    try {
+      if (approvals) {
+        // The handler has to be in place before the handshake turns
+        // approval/request on, and can only be installed on a started client.
+        harness.client.start();
+        harness.client.onRequest((method, params) => this.handleRuntimeRequest(threadId, harness, method, params));
+      }
+      await harness.start();
+    } catch (error) {
+      // A failed handshake reaps the runtime itself; this covers a failure
+      // between spawning it and the handshake.
+      void harness.close().catch(() => {});
+      throw error;
+    }
+    return harness;
   }
 
   // ── Notification routing ───────────────────────────────────────────────────
@@ -925,6 +1194,9 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     }
 
     const sessionId = getString(notification.params.sessionId);
+    // Before any child-session buffering: an ask is tracked whether or not
+    // its session's trace has found the tool_use it nests under.
+    this.noteApprovalEvent(active, sessionId, notification.params.event);
     const parentToolUseId = active.subagent.parents.get(sessionId) || null;
     const isRoot = sessionId === active.providerSessionId;
     if (isRoot && isInboxInsertion(notification.params.event)) {
@@ -954,6 +1226,9 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
   ): void {
     const parentSessionId = getString(params.parentSessionId);
     const childSessionId = getString(params.childSessionId);
+    if (parentSessionId && childSessionId && parentSessionId !== childSessionId) {
+      (active.sessionParents ??= new Map()).set(childSessionId, parentSessionId);
+    }
     const boundId = registerDeepseekStarted(active.subagent, parentSessionId, childSessionId);
     if (boundId) {
       this.flushSubagentBuffer(active, childSessionId);
@@ -1272,6 +1547,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     const parsedInput = parseToolCallInput(getString(data.arguments));
     const displayId = namespaceDeepseekToolId(sessionId, rawCallId);
     active.widgetDrafts?.end(displayId);
+    (active.openToolCalls ??= new Map()).set(`${sessionId}:${rawCallId}`, { name, input: parsedInput });
 
     if (isDeepseekSubagentToolName(name)) {
       const boundId = registerDeepseekSpawn(
@@ -1340,9 +1616,13 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     const source = getRecord(message?.source);
     const rawCallId = getString(source?.callId);
     if (!rawCallId || !sessionId) return;
+    active.openToolCalls?.delete(`${sessionId}:${rawCallId}`);
     const displayId = namespaceDeepseekToolId(sessionId, rawCallId);
     const blocks = getArray(message?.content);
-    const isError = data.isError === true || blocks.some((block) => getRecord(block)?.isError === true);
+    // The runtime marks a failed call on the tool message (0.2.x); older logs
+    // marked the nested tool-result block, and PTC dispatches the event itself.
+    const isError = data.isError === true || message?.isError === true ||
+      blocks.some((block) => getRecord(block)?.isError === true);
     const text = extractToolResultText(blocks) || 'Done';
     const streamMessage: StreamMessage = {
       type: 'assistant',

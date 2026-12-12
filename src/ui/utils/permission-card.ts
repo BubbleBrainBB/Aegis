@@ -281,7 +281,8 @@ function fromAcp(input: AcpPermissionInput, agent: string): PermissionCardModel 
     no: 'No',
     note,
   }))));
-  return finish({ agent, action, subject, choices, risky: false }, rejectBase);
+  const reason = input.reason?.trim();
+  return finish({ agent, action, ...(reason ? { reason } : {}), subject, choices, risky: false }, rejectBase);
 }
 
 function acpChoice(

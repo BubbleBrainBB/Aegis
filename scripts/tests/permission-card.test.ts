@@ -211,6 +211,24 @@ const kimi = card({
 assert.deepEqual(kimi.subject, { kind: 'command', command: 'npm run db:migrate' });
 assert.equal(kimi.choices[1].description, 'Allow for this session');
 
+// ── A one-shot grant, with the runtime's reason beside the command
+const oneTimeCard = card({
+  kind: 'acp-permission', provider: 'deepseek', question: 'Write the proof file', title: '', toolName: 'bash',
+  reason: 'escalate sandbox to danger-full-access: Needs to write outside the workspace.',
+  options: [
+    { optionId: 'allowed-once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'rejected', name: 'Reject', kind: 'reject_once' },
+  ],
+  toolCall: { cwd: '/repo', rawInput: { command: 'printf x > /etc/proof', description: 'Write the proof file' } },
+}, 'Agent', 'bash');
+assert.equal(oneTimeCard.action, 'wants to run a command');
+assert.deepEqual(oneTimeCard.subject, { kind: 'command', command: 'printf x > /etc/proof', cwd: '/repo' });
+assert.equal(oneTimeCard.reason, 'escalate sandbox to danger-full-access: Needs to write outside the workspace.', 'why it asks is shown beside what it asks for');
+assert.deepEqual(labels(oneTimeCard), ['Yes, run it', 'No'], 'no "don\'t ask again": the grant covers one call');
+assert.deepEqual(oneTimeCard.choices[0].result, { behavior: 'allow', scope: 'once', updatedInput: { optionId: 'allowed-once' } });
+assert.deepEqual(oneTimeCard.declineResult.updatedInput, { optionId: 'rejected' });
+assert.equal(card({ kind: 'acp-permission', provider: 'grok', question: 'Do it?', title: 'Do it?', toolName: 'Tool', options: [] }, 'Grok').reason, undefined, 'an agent that gives no reason gets no reason line');
+
 const devin = card({
   kind: 'acp-permission', provider: 'devin', question: 'curl https://example.com', title: 'Run curl', toolName: 'exec',
   options: [

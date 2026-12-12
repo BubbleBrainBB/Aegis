@@ -2016,6 +2016,8 @@ export interface AcpPermissionInput {
   toolName: string;
   options: AcpPermissionOption[];
   toolCall?: Record<string, unknown> | null;
+  /** Why the agent asks, in its own words, when it says so apart from the call. */
+  reason?: string;
 }
 
 export interface BrowserNavigationPermissionInput {

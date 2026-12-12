@@ -1,8 +1,85 @@
-# DeepSeek Harness 0.2.1-rc.5
+# Harness SDK 0.2.2-rc.5
 
-Aegis pins its SDK client and bundled runtime to `0.2.1-rc.5` (upstream `next`
-prerelease, published October 29, 2026):
+Aegis pins its SDK client and bundled runtime to `0.2.2-rc.5` (upstream `next`
+prerelease, published November 18, 2026):
 https://github.com/deepseek-ai/deepseek-harness/releases
+
+## 0.2.2-rc.5 upgrade
+
+The wire gains `approval/request` (runtime to client), `user-question/ask` and
+`session/query`. There is still no cancel, so stop is unchanged: close the
+runtime, then resume natively.
+
+### Tool approvals
+
+A session with a permission card to answer on starts its runtime with the
+profile's approval policy set to `ask` (`AEGIS_DSH_APPROVAL_POLICY`), enables
+`approvalRequests` in the handshake and answers `approval/request` through
+`client.onRequest`. The adapter sets the three together in one place. Anything
+else, including the one-shot that names a task, keeps the `never` policy, under
+which the runtime refuses every ask itself.
+
+- What asks: a `bash`, `write`, `edit` or `run_code` call retried with
+  `sandbox_permissions` and a `justification`, after the workspace-write sandbox
+  denied it. Full Access has nothing wider to ask for, so it never asks.
+- One ask is one card: the command or path from the call already in the
+  transcript, the runtime's reason, and two choices. The wire takes
+  `allowed-once`, `rejected` or `cancelled`, and a grant covers the call that
+  asked, so the card offers no "don't ask again". The same command asks again.
+- Nothing is granted without an answer. Only an explicit allow sends
+  `allowed-once`. A decline sends `rejected`. A stop, a closed or replaced
+  runtime and an ask the runtime closed itself send `cancelled` and drop the
+  card; a request that names no tool or a session outside the thread is refused
+  without a card. A request for any other method gets an error, which the
+  runtime reads as no answer.
+- The request names the asking session and the exact call (`callId`). The
+  adapter matches it to the `tool/call` it already showed, and to the runtime's
+  own `approval/asked` and `approval/decided` audit events. The wire has no
+  message for an ask the runtime withdraws; `approval/decided` on an open card
+  is the sign, and the card goes.
+- Subagents: the runtime pins a delegated child to the `never` policy, so a
+  child's ask is refused before it reaches the wire. Should one arrive, it lands
+  on the thread's card with the subagent call it runs under.
+- Stopping with a card open closes the runtime as before. The session resumes;
+  the interrupted call is closed with a result and is not asked again.
+- The runtime does not time out an open ask (a `run_code` deadline does not
+  cover it), so a turn waits on its card until it is answered or stopped.
+
+`verify:harness-approvals` runs all of this against the bundled runtime and its
+real sandbox with a local mock model.
+
+### Runtime changes
+
+- The tool presentation mode left `dsh-tools`. The profile mounts
+  `dsh-tool-executor-native`, or `dsh-tool-executor-ptc` for the `code` preset;
+  both are new profile dependencies. The tool surfaces are unchanged.
+- `session.run()` now goes through `session/query`, which can route `/compact`,
+  `/plan`, `/goal` and permission commands natively when the `commands` service
+  is composed. The profile does not compose it, so text that starts with a slash
+  still reaches the model as a prompt. Empty input is now rejected instead of
+  queued as an empty message.
+- Upstream's base profile now ships `fs-observation-policy` disabled and adds
+  `apply_patch`, an agent-team pair and an automatic search-provider choice.
+  Aegis keeps its own composition: read-before-write stays on, `apply_patch`
+  stays off (the plugin default), and search stays on `deepseek-official`.
+- Subagents get names (`agent-1`, or the `name` argument). A session that
+  starts a subagent after this upgrade writes catalog version 3, which an older
+  Harness cannot open; as with the V4 log format, there is no way back.
+- A failed tool call is marked on the tool message (`message.isError`), as it
+  already was in 0.2.1. The adapter now reads it, so a refused or failed call
+  shows as failed on its tool card.
+- Cordis family pins move to `cordis` 4.1.0, `cordis-plugin-group` 1.1.0,
+  `cosmokit` 1.9.0, `schemastery` 3.19.0 and `cordis-plugin-timer` 1.2.0.
+- `dsh-error` is reachable only through SDK peer edges and is declared as a
+  root dependency.
+- The CLI's `dsh-llm-pi-ai` now needs `@earendil-works/pi-ai` `^1.3.0`. The
+  lockfile keeps `pi-ai`, `pi-telemetry` and `@google/genai` at the versions the
+  Pi provider already used and nests a newer copy under `dsh-llm-pi-ai`, which
+  packaging excludes with the rest of the CLI. The Pi provider is unchanged.
+- The resume and stream shims still wrap the server's private
+  `createSession(sessionId, resume)`, whose signature is unchanged in 0.2.2
+  (0.3.0-alpha.1 adds a third `permissionMode` argument). The project-roots
+  extension still finds the three sandbox methods it wraps.
 
 ## 0.2.1-rc.5 upgrade
 
@@ -161,6 +238,9 @@ npm run prepare:deepseek-runtime
 npm run verify:deepseek-sdk-adapter
 npm run verify:deepseek-packaging
 npm run verify:deepseek-runtime-upgrade
+npm run verify:deepseek-streaming
+npm run verify:harness-approvals
+npm run verify:deepseek-runtime-exit
 npm run verify:deepseek-images
 npm run verify:deepseek-images-ui
 npm run probe:deepseek-presets

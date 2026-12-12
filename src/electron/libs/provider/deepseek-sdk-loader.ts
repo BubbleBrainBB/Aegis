@@ -35,7 +35,25 @@ export interface DshHarnessOptions extends DshHarnessClientOptions {
   model?: string;
   reasoningEffort?: string;
   maxTokens?: number;
+  /**
+   * Let the runtime send `approval/request` to this client. The handler goes
+   * on `client.onRequest` after `client.start()` and before `start()`.
+   */
+  approvalRequests?: boolean;
 }
+
+/** The runtime's `approval/request` params (dsh-sdk-protocol ApprovalRequestParams). */
+export interface DshApprovalRequestParams {
+  /** Session owning the operation: the root, or an in-process descendant. */
+  sessionId: string;
+  toolName: string;
+  /** The exact tool call, when the asker supplied one. */
+  callId?: string;
+  reason?: string;
+}
+
+/** Only `allowed-once` permits the operation; a grant never outlives it. */
+export type DshApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled';
 
 export type DshContentBlock =
   | { type: 'text'; text: string }
@@ -81,6 +99,13 @@ export interface DshNotificationSubscription extends AsyncIterable<DshHarnessNot
 }
 
 export interface DshHarnessClient {
+  /** Spawn the runtime and start reading frames. Idempotent while it lives. */
+  start(): void;
+  /**
+   * Answer the runtime's own requests (all but `user-question/ask`). The
+   * returned value is the JSON-RPC result; a rejection is sent as an error.
+   */
+  onRequest(handler: (method: string, params: Record<string, unknown>) => Promise<unknown>): void;
   /** Queue one prompt (durable enqueue receipt); never waits for the turn. */
   prompt(sessionId: string, contentBlocks: DshContentBlock[]): Promise<string>;
   /** Root session + descendants discovered from subagent.started lineage. */

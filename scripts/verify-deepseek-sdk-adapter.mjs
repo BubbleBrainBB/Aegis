@@ -38,8 +38,8 @@ assert.ok(
     cordisYml.includes('DSH_PERMISSION_MODE') &&
     cordisYml.includes('DSH_REASONING_EFFORT') &&
     cordisYml.includes('DSH_CWD') &&
-    cordisYml.includes('policy: never'),
-  'profile cordis.yml must mount the SDK server, model catalog, env-driven sandbox, and auto-deny approvals'
+    cordisYml.includes("policy: !!js \"process.env.AEGIS_DSH_APPROVAL_POLICY === 'ask' ? 'ask' : 'never'\""),
+  'profile cordis.yml must mount the SDK server, model catalog, env-driven sandbox, and refuse approvals unless Aegis says it can ask'
 );
 assert.ok(
   cordisYml.includes("name: '@deepseek-ai/dsh-skill-filesystem'") &&
@@ -48,7 +48,10 @@ assert.ok(
 );
 assert.ok(
   cordisYml.includes('AEGIS_DSH_AGENT_PRESET') &&
-    cordisYml.includes("=== 'code' ? 'ptc' : 'native'") &&
+    cordisYml.includes("name: '@deepseek-ai/dsh-tool-executor-native'") &&
+    cordisYml.includes("name: '@deepseek-ai/dsh-tool-executor-ptc'") &&
+    profilePkg.dependencies?.['@deepseek-ai/dsh-tool-executor-native'] &&
+    profilePkg.dependencies?.['@deepseek-ai/dsh-tool-executor-ptc'] &&
     cordisYml.includes("name: '@deepseek-ai/dsh-ptc-runtime-node'") &&
     cordisYml.includes("name: '@deepseek-ai/dsh-tool-bash-persistent'") &&
     cordisYml.includes("name: '@deepseek-ai/dsh-tool-str-replace-editor'") &&
@@ -262,6 +265,20 @@ assert.ok(
 assert.ok(
   !adapter.includes('onNotification: (notification)'),
   'events must ride the persistent subscription, never the per-run observer (steer-race safety)'
+);
+// Approvals: the policy, the handshake flag and the handler are set in one
+// place, and only an explicit allow grants a call. verify:harness-approvals
+// exercises the behavior against the real runtime.
+assert.ok(
+  adapter.includes("AEGIS_DSH_APPROVAL_POLICY: approvals ? 'ask' : 'never'") &&
+    adapter.includes('approvalRequests: approvals') &&
+    adapter.includes('harness.client.onRequest(') &&
+    adapter.includes("APPROVAL_METHOD = 'approval/request'") &&
+    adapter.includes("type: 'permission_request'") &&
+    adapter.includes("type: 'permission_dismissed'") &&
+    adapter.includes("pending.settle(allowed ? 'allowed-once' : 'rejected')") &&
+    !/settle\('allowed-once'\)/.test(adapter),
+  'adapter must answer approval/request from a permission card and never grant one on its own'
 );
 
 // ── Provider registration ───────────────────────────────────────────────────
