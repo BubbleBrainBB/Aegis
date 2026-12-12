@@ -343,7 +343,8 @@ try {
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
       reject(Error("Design QA timed out"));
-    }, 150000);
+      // The scenarios together take about 150 s on the macOS CI runner.
+    }, 300000);
     child.on("exit", (code) => {
       clearTimeout(timeout);
       resolve(code);
