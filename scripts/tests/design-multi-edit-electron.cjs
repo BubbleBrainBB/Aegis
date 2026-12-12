@@ -452,6 +452,11 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   const to = await screen(arrangeId, { x: boxes.b2.x + boxes.b2.width + 12, y: Math.max(boxes.b1.y + boxes.b1.height, boxes.b2.y + boxes.b2.height) + 12 });
   let marquee = false;
   for (let attempt = 0; attempt < 3 && !marquee; attempt++) {
+    if (attempt > 0) {
+      // A try whose press was dropped can leave another selection: start again from a layer of this board.
+      await clickRow("c1");
+      await until(() => js(`document.querySelector(${JSON.stringify(row("c1"))})?.getAttribute("aria-selected")==="true" && !document.querySelector(".design-selection.is-multi")`), "c1 selected again");
+    }
     w.focus();
     mouse("mouseMove", from);
     mouse("mouseDown", from, { button: "left", clickCount: 1 });

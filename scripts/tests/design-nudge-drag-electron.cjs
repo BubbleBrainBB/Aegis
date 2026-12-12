@@ -235,7 +235,9 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
     await selectBy("nd-two");
     revision = board().contentRevision;
     await arrows(8, 30);
-    assert.equal((await box("nd-two")).y, start.y + 8, "the run shows");
+    // The preview catches up with the keys on its own time (slower on a CI runner): wait for it, as the steps above do.
+    await until(async () => (await box("nd-two")).y === start.y + 8, "the run shows");
+    assert.equal(board().contentRevision, revision, "the run is not saved yet");
     assert.equal(await fromList("nd-two"), true, "the layer list has the focus when ⌘Z arrives");
     await until(async () => (await box("nd-two")).y === start.y, "undo from the layer list takes the unsaved run back");
     await wait(700);
