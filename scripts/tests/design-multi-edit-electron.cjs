@@ -10,13 +10,28 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   const { readDesignLayers, findDesignLayer, designLayerPath } = require(path.join(process.env.QA_ROOT, "dist-electron/shared/design-layers.js"));
   const { designLogicOf } = require(path.join(process.env.QA_ROOT, "dist-electron/shared/design-component.js"));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // What the page logged, for the report when a step times out.
+  const logged = [];
+  const onConsole = (e) => {
+    if (e.level === "error" || e.level === "warning") logged.push(String(e.message).slice(0, 200));
+    if (logged.length > 12) logged.shift();
+  };
+  w.webContents.on("console-message", onConsole);
   const until = async (fn, label, tries = 160) => {
     for (let i = 0; i < tries; i++) {
       if (await Promise.resolve().then(fn).catch(() => false)) return;
       await wait(50);
     }
     const state = await js('JSON.stringify({error:document.querySelector(".design-error")?.textContent??"",outlined:[...document.querySelectorAll(".design-selection.is-multi")].map(e=>e.dataset.layerId),rows:[...document.querySelectorAll(".design-inspector-layers [data-layer-id][aria-selected=true]")].map(e=>e.dataset.layerId),hint:document.querySelector(".design-canvas-hint")?.textContent})').catch(() => "");
-    throw Error("Design multi-edit timeout: " + label + " | " + state);
+    const more = await js('JSON.stringify({boards:[...document.querySelectorAll("[data-board-id].is-selected")].map(e=>e.dataset.boardId.slice(-6)),single:[...document.querySelectorAll(".design-selection:not(.is-multi)")].map(e=>e.dataset.layerId??"?"),bar:[...document.querySelectorAll(".design-float-bar [aria-label]")].map(e=>e.getAttribute("aria-label")).slice(0,8),meta:document.querySelector(".design-meta")?.textContent??"",focus:document.activeElement?.className?.toString().slice(0,60)??""})').catch((e) => String(e));
+    const versions = (() => {
+      try {
+        return repo.history(sessionId, documentId).slice(0, 4).map((h) => `${h.revision} ${h.author?.kind} ${h.summary}`);
+      } catch (e) {
+        return String(e);
+      }
+    })();
+    throw Error("Design multi-edit timeout: " + label + " | " + state + " | " + more + " | versions " + JSON.stringify(versions) + " | console " + JSON.stringify(logged));
   };
   const started = Date.now();
   const step = (label) => console.log("  multi-edit:", label, `${Date.now() - started}ms`);
@@ -609,5 +624,6 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   await saved("Counter", redo, "redo after reopening");
   assert.equal(parentOf("Counter", "l-inc"), counterGroup);
   step("reopen");
+  w.webContents.off("console-message", onConsole);
   console.log("Design multi-edit: list and canvas multi-select, align, distribute, nudge, group, ungroup, locks, layer list drag, copy, cut, paste across boards, measuring, logic board Play, own words of a layer, undo, redo and reopen passed");
 };
