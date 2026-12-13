@@ -47,7 +47,7 @@ import {
   formatShortDate, parseDateKey,
 } from '../../utils/usage-format';
 import { bubbleModelName, relabelUsageReportModels } from '../../utils/usage-model-labels';
-import { buildUsageOverview, ledgerTotalTokens } from '../../utils/usage-overview-model';
+import { buildUsageOverview, ledgerCacheHit, ledgerTotalTokens } from '../../utils/usage-overview-model';
 import { BUBBLE_PROVIDER_LOGOS } from './bubble-provider-logos';
 import { PreferenceSelect } from './GeneralSettingsContent';
 import { UsageOverviewCards } from './UsageOverview';
@@ -634,7 +634,7 @@ function ModelLedger({ report, yearDaily }: { report: ClaudeUsageReport; yearDai
     tokens: model.totalTokens,
     cost: costKnown && !(unpriced.has(model.model) && model.totalCostUsd <= 0) ? model.totalCostUsd : null,
     sessions: model.sessionCount,
-    cacheHit: model.inputTokens + model.cacheReadTokens > 0 ? model.cacheReadTokens / (model.inputTokens + model.cacheReadTokens) : null,
+    cacheHit: ledgerCacheHit([model]),
     models: [model.model],
     sources: model.sourceModels,
     messages: model.agentMessages ?? 0,
@@ -649,10 +649,7 @@ function ModelLedger({ report, yearDaily }: { report: ClaudeUsageReport; yearDai
         tokens: rest.reduce((sum, model) => sum + model.totalTokens, 0),
         cost: costKnown ? rest.reduce((sum, model) => sum + model.totalCostUsd, 0) : null,
         sessions: null,
-        cacheHit: (() => {
-          const input = rest.reduce((sum, model) => sum + model.inputTokens + model.cacheReadTokens, 0);
-          return input > 0 ? rest.reduce((sum, model) => sum + model.cacheReadTokens, 0) / input : null;
-        })(),
+        cacheHit: ledgerCacheHit(rest),
         models: rest.map((model) => model.model),
         messages: rest.reduce((sum, model) => sum + (model.agentMessages ?? 0), 0),
         credits: rest.reduce((sum, model) => sum + (model.credits ?? 0), 0),

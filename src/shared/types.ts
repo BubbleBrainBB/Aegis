@@ -2571,6 +2571,8 @@ export type ClaudeUsageRangeDays = 7 | 30 | 90 | 365;
 export interface ClaudeUsageModelSummary {
   model: string;
   inputTokens: number;
+  /** Full prompt denominator when inputTokens already includes cache reads (Codex). */
+  cacheInputTokens?: number;
   outputTokens: number;
   totalTokens: number;
   totalCostUsd: number;

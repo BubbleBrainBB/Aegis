@@ -64,6 +64,15 @@ export function ledgerTotalTokens(report: ClaudeUsageReport): number {
   return sum > 0 ? sum : report.totals.totalTokens;
 }
 
+function promptTokens(model: ClaudeUsageModelSummary): number {
+  return model.cacheInputTokens ?? (model.inputTokens + model.cacheReadTokens);
+}
+
+export function ledgerCacheHit(models: ClaudeUsageModelSummary[]): number | null {
+  const input = models.reduce((sum, model) => sum + promptTokens(model), 0);
+  return input > 0 ? models.reduce((sum, model) => sum + model.cacheReadTokens, 0) / input : null;
+}
+
 function hasUsage(report: ClaudeUsageReport): boolean {
   return ledgerTotalTokens(report) > 0
     || report.totals.totalCostUsd > 0
@@ -201,6 +210,8 @@ export function buildUsageOverview(inputs: OverviewAgentInput[], rangeDays: Clau
       const row = models.get(model.model) ?? {
         model: model.model, inputTokens: 0, outputTokens: 0, totalTokens: 0, totalCostUsd: 0, sessionCount: 0, cacheReadTokens: 0,
       };
+      // Same model id across providers can mix inclusive and exclusive inputs.
+      row.cacheInputTokens = (row.cacheInputTokens ?? 0) + promptTokens(model);
       row.inputTokens += model.inputTokens;
       row.outputTokens += model.outputTokens;
       row.totalTokens += model.totalTokens;

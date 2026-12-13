@@ -51,6 +51,7 @@ function runScenario(name) {
   // Never read personal Codex or OpenCode history.
   const home = path.join(tmp, 'home');
   os.homedir = () => home;
+  delete process.env.CODEX_SQLITE_HOME;
   process.env.CODEX_HOME = path.join(home, '.codex');
   fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
   const electron = { app: { getPath: () => tmp, isPackaged: false, getAppPath: () => root } };

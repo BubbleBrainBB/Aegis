@@ -5,6 +5,12 @@
  */
 export const CODEX_API_PRICING_URL = 'https://developers.openai.com/api/docs/pricing';
 export const CODEX_API_PRICING_VERIFIED_AT = '2026-11-26';
+// Independently verified 2026-12-13 against the Standard table above and
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+// Per request above 272K: $16 / $0.80 / $60 (input/read/output), $20 per
+// 30m write. Rollouts identify neither 12h retention ($20/$40) nor a billed
+// service tier reliably. Estimate Standard, not Fast (2x) or Batch (0.5x).
+export const ASTRA_63_PRICING_VERIFIED_AT = '2026-12-13';
 
 interface CodexPrice {
   input: number;
@@ -14,6 +20,7 @@ interface CodexPrice {
   longContext?: boolean;
 }
 const PRICES: Record<string, CodexPrice> = {
+  'gpt-6.3-astra': { input: 8, cached: 0.4, cacheWrite: 10, output: 40, longContext: true },
   'gpt-6.2-astra': { input: 8, cached: 0.4, cacheWrite: 10, output: 40, longContext: true },
   'gpt-6.2-sol': { input: 2, cached: 0.1, cacheWrite: 2.5, output: 10, longContext: true },
   'gpt-6.1-sol': { input: 2, cached: 0.1, cacheWrite: 2.5, output: 10, longContext: true },

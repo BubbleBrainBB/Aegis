@@ -90,6 +90,11 @@ const codex = { fetchedAt: 1, rateLimits: null, rateLimitsByLimitId: { codex: {
 } } } as unknown as CodexRateLimitReport;
 assert.deepEqual(codexPlan(codex)?.windows.map((w) => [w.label, w.remaining]), [['5-hour', 85], ['Weekly', 64]]);
 assert.equal(codexPlan(codex)?.tier, 'Plus');
+// A single weekly primary appears both directly and by id, with no separate premium bucket.
+const weekly = { ...codex.rateLimitsByLimitId.codex, limitId: 'codex', secondary: null,
+  primary: { usedPercent: 71, remainingPercent: 29, windowDurationMins: 10080, resetsAt: null } };
+assert.deepEqual(codexPlan({ ...codex, rateLimits: weekly, rateLimitsByLimitId: { codex: weekly } })?.windows,
+  [{ label: 'Weekly', remaining: 29, resetsAt: null }]);
 const exhausted = { ...codex, rateLimitsByLimitId: { codex: { ...codex.rateLimitsByLimitId.codex, primary: { usedPercent: 110, remainingPercent: -10, windowDurationMins: 60, resetsAt: null }, secondary: null } } };
 assert.deepEqual(codexPlan(exhausted)?.windows, [{ label: '1-hour', remaining: 0, resetsAt: null }], 'actual window, clamped');
 assert.equal(codexPlan({ ...codex, rateLimitsByLimitId: {} }), null);

@@ -30,6 +30,7 @@ const root=process.env.QA_ROOT,temp=process.env.QA_TEMP;
 app.setPath('userData',path.join(temp,'profile'));fs.mkdirSync(app.getPath('userData'),{recursive:true});
 // Isolate both Codex search roots; tests must never read or write personal history.
 require('node:os').homedir=()=>path.join(temp,'home');
+delete process.env.CODEX_SQLITE_HOME;
 process.env.CODEX_HOME=path.join(temp,'home','.codex');fs.mkdirSync(process.env.CODEX_HOME,{recursive:true});
 app.whenReady().then(async()=>{
  let store,db;

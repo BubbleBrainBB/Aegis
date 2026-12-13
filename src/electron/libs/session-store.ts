@@ -1,5 +1,6 @@
 import { addAgentCost, addCostByType, apiCostWeights, emptyCostByType, emptyCostDetails, usageTokenParts, validUsd, type UsageTypeParts } from './agent-cost';
-import { estimateCodexUsageCost, estimateCodexUsageCostParts, CODEX_API_PRICING_VERIFIED_AT } from './codex-pricing';
+import { estimateCodexUsageCost, estimateCodexUsageCostParts, CODEX_API_PRICING_VERIFIED_AT, ASTRA_63_PRICING_VERIFIED_AT } from './codex-pricing';
+import { readCodexUsageThreads } from './codex-usage-threads';
 import { canonicalProjectPath } from './project-paths';
 import type { SessionOrganizationChange, SessionOrganizationSnapshot } from '../../shared/session-organization';
 import type { SessionPullRequest } from '../../shared/types';
@@ -12,7 +13,7 @@ import Database from 'better-sqlite3';
 import { app } from 'electron';
 import { createHash } from 'crypto';
 import { readFile } from 'fs/promises';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -62,15 +63,17 @@ const claudeUsageReportCache = new Map<
   string,
   { version: number; dayStart: number; report: ClaudeUsageReport }
 >();
+// Recheck external state by the next 60s UI poll. Unchanged owned files
+// need no expensive JSONL replay, even if another client has been busy.
+const CODEX_RECHECK_MS = 45_000;
 const codexUsageReportCache = new Map<
   ClaudeUsageRangeDays,
-  { version: number; dayStart: number; report: ClaudeUsageReport }
+  { version: number; dayStart: number; checkedAt: number; signature: string; report: ClaudeUsageReport }
 >();
 const opencodeUsageReportCache = new Map<
   ClaudeUsageRangeDays,
   { version: number; dayStart: number; report: ClaudeUsageReport }
 >();
-let codexRolloutPathIndex: Map<string, string> | null = null;
 let claudeUsageReportDataVersion = 0;
 let codexUsageReportDataVersion = 0;
 let opencodeUsageReportDataVersion = 0;
@@ -2166,6 +2169,7 @@ function writeCodexSessionId(sessionId: string, codexSessionId: string | null): 
 
   db.prepare(`UPDATE sessions SET codex_session_id = ?, updated_at = ? WHERE id = ?`)
     .run(codexSessionId, now, sessionId);
+  codexUsageReportCache.clear();
 }
 
 // 更新 Codex Session ID
@@ -3440,13 +3444,6 @@ type CodexSessionUsageRow = {
   session_model: string | null;
 };
 
-type CodexThreadRow = {
-  id: string;
-  rollout_path: string;
-  model: string | null;
-  tokens_used: number;
-};
-
 type OpencodeSessionUsageRow = {
   session_id: string;
   opencode_session_id: string;
@@ -3619,29 +3616,6 @@ function createEmptyUsageReport(
   };
 }
 
-// Codex can run against more than one CODEX_HOME on this machine: launchers
-// like orca export their own runtime home, while standalone runs use
-// ~/.codex. Sessions (rollouts + state db) land in whichever home the
-// spawning environment had, so usage reporting must scan all of them or
-// whole days silently read as zero.
-function getCodexHomeDirs(): string[] {
-  const homes = new Set<string>();
-  const envHome = process.env.CODEX_HOME?.trim();
-  if (envHome) {
-    homes.add(envHome);
-  }
-  homes.add(join(homedir(), '.codex'));
-  return Array.from(homes);
-}
-
-function getCodexStateDbPaths(): string[] {
-  return getCodexHomeDirs().map((home) => join(home, 'state_5.sqlite'));
-}
-
-function getCodexSessionsRootPaths(): string[] {
-  return getCodexHomeDirs().map((home) => join(home, 'sessions'));
-}
-
 function getOpencodeDbPath(): string {
   return join(homedir(), '.local', 'share', 'opencode', 'opencode.db');
 }
@@ -3704,102 +3678,6 @@ function readOpencodeAssistantUsageRows(
   } finally {
     opencodeDb?.close();
   }
-}
-
-function buildCodexRolloutPathIndex(): Map<string, string> {
-  const result = new Map<string, string>();
-  const queue = getCodexSessionsRootPaths().filter((rootPath) => existsSync(rootPath));
-  while (queue.length > 0) {
-    const currentPath = queue.pop();
-    if (!currentPath) {
-      continue;
-    }
-
-    let entries: Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>;
-    try {
-      entries = readdirSync(currentPath, { withFileTypes: true, encoding: 'utf8' }) as Array<{
-        name: string;
-        isDirectory: () => boolean;
-        isFile: () => boolean;
-      }>;
-    } catch {
-      continue;
-    }
-
-    for (const entry of entries) {
-      const nextPath = join(currentPath, entry.name);
-      if (entry.isDirectory()) {
-        queue.push(nextPath);
-        continue;
-      }
-
-      if (!entry.isFile() || !entry.name.startsWith('rollout-') || !entry.name.endsWith('.jsonl')) {
-        continue;
-      }
-
-      const idMatch = entry.name.match(/-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i);
-      if (!idMatch) {
-        continue;
-      }
-
-      result.set(idMatch[1], nextPath);
-    }
-  }
-
-  return result;
-}
-
-function findCodexRolloutPathById(id: string): string | null {
-  if (!codexRolloutPathIndex) {
-    codexRolloutPathIndex = buildCodexRolloutPathIndex();
-  }
-
-  const cached = codexRolloutPathIndex.get(id);
-  if (cached) {
-    return cached;
-  }
-
-  codexRolloutPathIndex = buildCodexRolloutPathIndex();
-  return codexRolloutPathIndex.get(id) || null;
-}
-
-function readCodexThreadsById(ids: string[]): Map<string, CodexThreadRow> {
-  const result = new Map<string, CodexThreadRow>();
-  if (ids.length === 0) {
-    return result;
-  }
-
-  for (const stateDbPath of getCodexStateDbPaths()) {
-    if (!existsSync(stateDbPath)) {
-      continue;
-    }
-
-    let stateDb: Database.Database | null = null;
-    try {
-      stateDb = new Database(stateDbPath, { readonly: true, fileMustExist: true });
-      const stmt = stateDb.prepare(`
-        SELECT id, rollout_path, model, tokens_used
-        FROM threads
-        WHERE id = ?
-      `);
-
-      for (const id of ids) {
-        if (result.has(id)) {
-          continue;
-        }
-        const row = stmt.get(id) as CodexThreadRow | undefined;
-        if (row) {
-          result.set(id, row);
-        }
-      }
-    } catch {
-      // Skip unreadable state dbs; the remaining homes still contribute.
-    } finally {
-      stateDb?.close();
-    }
-  }
-
-  return result;
 }
 
 function parseCodexSnapshot(value: unknown): CodexUsageSnapshot | null {
@@ -3865,6 +3743,7 @@ function readCodexReportedCosts(sessionId: string): CodexReportedCostWindow[] {
 }
 
 function parseCodexRolloutUsage(params: {
+  threadId: string;
   rolloutPath: string;
   fallbackModel: string;
   rangeStart: number;
@@ -3887,7 +3766,7 @@ function parseCodexRolloutUsage(params: {
   cacheReadTokens: number;
   totalCostUsd: number;
   totalTokens: number;
-} {
+} | null {
   const result = {
     reportedTokens: 0,
     estimatedTokens: 0,
@@ -3899,11 +3778,13 @@ function parseCodexRolloutUsage(params: {
     totalTokens: 0,
   };
 
-  if (!existsSync(params.rolloutPath)) {
-    return result;
+  let content: string;
+  try {
+    content = readFileSync(params.rolloutPath, 'utf8');
+  } catch {
+    return null;
   }
-
-  const content = readFileSync(params.rolloutPath, 'utf8');
+  let firstRecord = true;
   let currentModel = params.fallbackModel;
   let previousSnapshotKey: string | null = null;
   const reportedBuckets = new Map<CodexReportedCostWindow, { tokens: number; entries: Array<{ model: string; date: string; tokens: number; inRange: boolean; weights: UsageTypeParts | null }> }>();
@@ -3920,6 +3801,14 @@ function parseCodexRolloutUsage(params: {
     } catch {
       continue;
     }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    // Validate the original header before updating any shared aggregates.
+    if (firstRecord && parsed.type === 'session_meta') {
+      const id = (parsed.payload as { id?: unknown } | undefined)?.id;
+      if (id && id !== params.threadId) return null;
+    }
+    firstRecord = false;
 
     if (parsed.type === 'turn_context') {
       const payload = parsed.payload as Record<string, unknown> | undefined;
@@ -3995,6 +3884,7 @@ function parseCodexRolloutUsage(params: {
     result.totalTokens += usage.totalTokens;
 
     summary.inputTokens += usage.inputTokens;
+    summary.cacheInputTokens = summary.inputTokens;
     summary.outputTokens += usage.outputTokens;
     summary.totalTokens += usage.totalTokens;
     summary.totalCostUsd += estimatedCostUsd ?? 0;
@@ -5327,17 +5217,19 @@ export function getAgentUsageReport(
 
 export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsageReport {
   const safeDays: ClaudeUsageRangeDays = days === 7 || days === 90 || days === 365 ? days : 30;
-  const todayStart = startOfLocalDay(Date.now());
+  const now = Date.now();
+  const todayStart = startOfLocalDay(now);
   const rangeStart = startOfLocalDayBefore(todayStart, safeDays - 1);
   const cached = codexUsageReportCache.get(safeDays);
-  if (cached && cached.version === codexUsageReportDataVersion && cached.dayStart === todayStart) {
+  const valid = cached && cached.version === codexUsageReportDataVersion && cached.dayStart === todayStart;
+  if (valid && now >= cached.checkedAt && now - cached.checkedAt < CODEX_RECHECK_MS) {
     return cached.report;
   }
 
   const report = createEmptyUsageReport(
     safeDays,
     'estimated',
-    `API-equivalent token cost at current Standard OpenAI API prices (verified ${CODEX_API_PRICING_VERIFIED_AT}), including reported cache reads, cache writes and per-request long-context rates. Excludes tool fees and regional surcharges. This is not a ChatGPT subscription bill.`
+    `Estimate at standard API prices (verified ${CODEX_API_PRICING_VERIFIED_AT}, GPT-6.3 Astra ${ASTRA_63_PRICING_VERIFIED_AT}), including cache reads, 30-minute cache writes and per-request long-context rates. Excludes tool fees, service tier adjustments and regional surcharges. Subscription charges may differ.`
   );
   report.costBasis = 'api-standard';
   const dailyMap = new Map<string, {
@@ -5368,6 +5260,8 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
     codexUsageReportCache.set(safeDays, {
       version: codexUsageReportDataVersion,
       dayStart: todayStart,
+      checkedAt: now,
+      signature: '',
       report,
     });
     return report;
@@ -5383,8 +5277,14 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
     }
   }
 
-  const uniqueThreadIds = Array.from(rowsByThread.keys());
-  const threadsById = readCodexThreadsById(uniqueThreadIds);
+  const { threads, signature } = readCodexUsageThreads(rowsByThread.keys());
+  if (valid && signature === cached.signature) {
+    cached.checkedAt = now;
+    return cached.report;
+  }
+  let skipped = 0;
+  let retryRead = false;
+  const seenPaths = new Set<string>();
   const modelSummaries = new Map<string, ClaudeUsageModelSummary>();
   const modelSessions = new Map<string, Set<string>>();
   const sessionsWithUsage = new Set<string>();
@@ -5393,15 +5293,18 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
   let estimatedTokens = 0;
   const unpricedByModel = new Map<string, number>();
 
-  for (const [threadId, sessionMeta] of rowsByThread.entries()) {
-    const thread = threadsById.get(threadId);
-    const rolloutPath = thread?.rollout_path || findCodexRolloutPathById(threadId);
-    if (!rolloutPath) {
+  for (const [threadId, { rootId, rolloutPath, model }] of threads) {
+    const sessionMeta = rowsByThread.get(rootId)!;
+    const isRoot = threadId === rootId;
+    if (!rolloutPath || seenPaths.has(rolloutPath)) {
+      skipped++;
       continue;
     }
 
-    const fallbackModel = sessionMeta.sessionModel || thread?.model || 'Unknown';
+    // Child models are independent of the task's selected model.
+    const fallbackModel = (isRoot && sessionMeta.sessionModel) || model || 'Unknown';
     const usage = parseCodexRolloutUsage({
+      threadId,
       rolloutPath,
       fallbackModel,
       rangeStart,
@@ -5409,10 +5312,18 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
       modelSummaries,
       modelSessions,
       sessionId: sessionMeta.sessionId,
-      reportedCosts: readCodexReportedCosts(sessionMeta.sessionId),
+      // A root's result belongs to its own turn. Never replay its USD window
+      // once per child just because their requests overlap in time.
+      reportedCosts: isRoot ? readCodexReportedCosts(sessionMeta.sessionId) : [],
       costByType: report.costByType!,
     });
 
+    if (!usage) {
+      retryRead = true;
+      skipped++;
+      continue;
+    }
+    seenPaths.add(rolloutPath);
     if (usage.totalTokens <= 0 && usage.totalCostUsd <= 0) {
       continue;
     }
@@ -5459,12 +5370,15 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
   if (unpricedTokens > 0) {
     report.note += ` Models without configured API prices are excluded: ${unpricedModels.join(', ')}.`;
   }
+  if (skipped) report.note += ` Usage may be incomplete: ${skipped} thread(s) without a readable, distinct rollout.`;
   report.totals.cacheHitRate =
     report.totals.inputTokens > 0 ? report.totals.cacheReadTokens / report.totals.inputTokens : 0;
 
   codexUsageReportCache.set(safeDays, {
     version: codexUsageReportDataVersion,
     dayStart: todayStart,
+    checkedAt: now,
+    signature: retryRead ? '' : signature,
     report,
   });
 
