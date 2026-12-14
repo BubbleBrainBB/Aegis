@@ -10,6 +10,8 @@ import { BotStore, type BotDb, type LegacyBotRoutine } from '../../src/electron/
 import { botDefaults, withBotDefaults } from '../../src/electron/libs/bots/defaults';
 import { describeAutomationSchedule } from '../../src/shared/automations';
 import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_SHAPES,
   BOT_CREATED_LABEL,
   BOT_LIMITS,
   botContextLimit,
@@ -124,6 +126,28 @@ function make(t: ReturnType<typeof setup>, sessionId = 's1', name = 'Release') {
 }
 
 const tests: Array<[string, () => void | Promise<void>]> = [
+  ['more faces leave the name-based defaults unchanged', () => {
+    assert.deepEqual(defaultBotAvatar(''), { shape: 'circle', color: 'orange' });
+    assert.deepEqual(defaultBotAvatar(' Mira '), { shape: 'egg', color: 'purple' });
+    assert.deepEqual(defaultBotAvatar('BOB'), { shape: 'squircle', color: 'purple' });
+    assert.deepEqual(defaultBotAvatar('Hano'), { shape: 'blob', color: 'orange' });
+  }],
+  ['chosen faces survive creation, edits and SQLite reads, including mixed old and new options', async () => {
+    const { service, store } = setup();
+    const created = await service.create({ name: 'Mira', provider: 'codex', avatarShape: 'diamond', avatarColor: 'berry' });
+    assert.ok(created.ok);
+    const { id } = created.bot;
+    assert.equal(store.bot(id)?.avatarShape, 'diamond');
+    assert.equal(store.bot(id)?.avatarColor, 'berry');
+    for (const avatarShape of BOT_AVATAR_SHAPES) {
+      for (const avatarColor of BOT_AVATAR_COLORS) {
+        assert.ok(service.update(id, { name: 'Mira', avatarShape, avatarColor }).ok);
+        const saved = store.bot(id);
+        assert.equal(saved?.avatarShape, avatarShape);
+        assert.equal(saved?.avatarColor, avatarColor);
+      }
+    }
+  }],
   ['a conversation becomes a bot with a folder and a look of its own', () => {
     const t = setup();
     const bot = make(t);

@@ -4,7 +4,6 @@ import { create } from 'zustand';
 import {
   BOT_AVATAR_COLOR_VALUES,
   BOT_AVATAR_COLORS,
-  BOT_AVATAR_RADII,
   BOT_AVATAR_SHAPES,
   BOT_LIMITS,
   defaultBotAvatar,
@@ -20,7 +19,7 @@ import { openTask } from '../../utils/task-state';
 import { AgentProviderLogo } from '../AgentProviderLogo';
 import { Bot, ChevronDown, Folder, Lock } from '../icons';
 import * as Dialog from '../ui/dialog';
-import { BotAvatar } from './BotAvatar';
+import { BotAvatar, BotShapeIcon } from './BotAvatar';
 import { BotChoiceMenu, levelMenuChoices, useBotModelChoices, useEffortDraft } from './BotModelChoices';
 
 type Request =
@@ -138,8 +137,8 @@ function BotDialog({ request }: { request: Request }) {
             </div>
             <div className="flex items-center gap-4" data-bot-look>
               <BotAvatar shape={look.shape} color={look.color} size={52} />
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2.5" role="radiogroup" aria-label="Shape">
+              <div className="flex min-w-0 flex-col gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5" role="radiogroup" aria-label="Shape">
                   {BOT_AVATAR_SHAPES.map((option) => (
                     <button
                       key={option}
@@ -149,12 +148,13 @@ function BotDialog({ request }: { request: Request }) {
                       aria-label={option}
                       title={option}
                       onClick={() => setShape(option)}
-                      className={`h-5 w-5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--popover-bg)] ${look.shape === option ? 'bg-[var(--text-primary)]' : 'bg-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] hover:bg-[color-mix(in_srgb,var(--text-primary)_32%,transparent)]'}`}
-                      style={{ borderRadius: BOT_AVATAR_RADII[option] }}
-                    />
+                      className={`h-5 w-5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--popover-bg)] ${look.shape === option ? 'text-[var(--text-primary)]' : 'text-[color-mix(in_srgb,var(--text-primary)_18%,transparent)] hover:text-[color-mix(in_srgb,var(--text-primary)_32%,transparent)]'}`}
+                    >
+                      <BotShapeIcon shape={option} />
+                    </button>
                   ))}
                 </div>
-                <div className="flex items-center gap-2.5" role="radiogroup" aria-label="Color">
+                <div className="flex flex-wrap items-center gap-2.5" role="radiogroup" aria-label="Color">
                   {BOT_AVATAR_COLORS.map((option) => (
                     <button
                       key={option}

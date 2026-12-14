@@ -7,11 +7,14 @@
 // opens a work session there (start_session). What it does on a schedule is an
 // automation it runs (the Automations page), each run a task of its own.
 
-export const BOT_AVATAR_SHAPES = ['circle', 'squircle', 'blob', 'egg'] as const;
+// Keep the name-based defaults stable as the picker grows. Black is also opt-in.
+const DEFAULT_SHAPES = ['circle', 'squircle', 'blob', 'egg'] as const;
+const DEFAULT_COLORS = ['orange', 'amber', 'green', 'blue', 'purple'] as const;
+
+export const BOT_AVATAR_SHAPES = [...DEFAULT_SHAPES, 'diamond', 'ghost', 'petal', 'cat'] as const;
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
 
-/** One lightness and chroma, different hues, so they sit together; and black. */
-export const BOT_AVATAR_COLORS = ['orange', 'amber', 'green', 'blue', 'purple', 'black'] as const;
+export const BOT_AVATAR_COLORS = [...DEFAULT_COLORS, 'black', 'berry', 'indigo', 'teal', 'clay', 'lake', 'moss'] as const;
 export type BotAvatarColor = (typeof BOT_AVATAR_COLORS)[number];
 
 export const BOT_AVATAR_COLOR_VALUES: Record<BotAvatarColor, string> = {
@@ -21,13 +24,12 @@ export const BOT_AVATAR_COLOR_VALUES: Record<BotAvatarColor, string> = {
   blue: 'oklch(0.62 0.16 255)',
   purple: 'oklch(0.62 0.17 305)',
   black: '#0d0d0d',
-};
-
-export const BOT_AVATAR_RADII: Record<BotAvatarShape, string> = {
-  circle: '50%',
-  squircle: '34%',
-  blob: '58% 42% 52% 48% / 46% 56% 44% 54%',
-  egg: '50% 50% 50% 50% / 62% 62% 38% 38%',
+  berry: 'var(--bot-berry)',
+  indigo: 'var(--bot-indigo)',
+  teal: 'var(--bot-teal)',
+  clay: 'var(--bot-clay)',
+  lake: 'var(--bot-lake)',
+  moss: 'var(--bot-moss)',
 };
 
 export const BOT_LIMITS = {
@@ -205,9 +207,7 @@ export function isBotAvatarColor(value: unknown): value is BotAvatarColor {
 export function defaultBotAvatar(name: string): { shape: BotAvatarShape; color: BotAvatarColor } {
   let hash = 0;
   for (const char of name.trim().toLowerCase()) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
-  // Black is a choice, never a default.
-  const colors = BOT_AVATAR_COLORS.filter((color) => color !== 'black');
-  return { shape: BOT_AVATAR_SHAPES[hash % BOT_AVATAR_SHAPES.length], color: colors[(hash >>> 3) % colors.length] };
+  return { shape: DEFAULT_SHAPES[hash % DEFAULT_SHAPES.length], color: DEFAULT_COLORS[(hash >>> 3) % DEFAULT_COLORS.length] };
 }
 
 /** A folder name made of a bot's name: lowercase letters, digits and hyphens. */

@@ -41,6 +41,13 @@
   --permission-warning: #923b0f;
   --border: rgba(0, 0, 0, 0.06);
 
+  --bot-berry: #C33769;
+  --bot-indigo: #5058C7;
+  --bot-teal: #007E78;
+  --bot-clay: #A15336;
+  --bot-lake: #08749D;
+  --bot-moss: #637A23;
+
   /* Context ring categories: chart series hues (WIDGET_SERIES). Amber and
      red stay free for the near-limit warning. */
   --context-messages: #2f82d6;
@@ -184,6 +191,13 @@
   --warning: #fbbf24;
   --permission-warning: #ff8549;
   --border: rgba(255, 255, 255, 0.06);
+
+  --bot-berry: #DB5584;
+  --bot-indigo: #727BEE;
+  --bot-teal: #159D93;
+  --bot-clay: #CC714F;
+  --bot-lake: #2297C2;
+  --bot-moss: #879E37;
 
   --context-messages: #58a2f2;
   --context-system-tools: #3ab59e;
