@@ -25,7 +25,7 @@ export function MainSheet({
   const hasHeader = header !== undefined && header !== null && header !== false;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="aegis-main-column flex min-h-0 min-w-0 flex-1 flex-col">
       <MainTitlebarRow seamless={!hasHeader}>{header}</MainTitlebarRow>
       <div
         className={`aegis-sheet relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${

@@ -93,10 +93,24 @@ app.whenReady().then(async()=>{
   // a section is there once its own page is on screen under a title bar.
   const section=async name=>{await js('qa.app.getState().setActiveWorkspace('+JSON.stringify(name)+')');await until('!!document.querySelector("[data-main-titlebar]")&&!!document.querySelector("[data-tasks-view]")==='+(name==='tasks'),'the '+name+' section');await delay(100)};
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),true);
+  assert.equal(await js('!!document.querySelector("[data-main-bot-title]")'),false,'tasks keep their own title layout');
   assert.equal(await rowLine(),false,'a task has no line under its title');
   await js('qa.app.setState({mainBotSessionId:"s1"})');await delay(200);
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),false,'the main bot is not a task in a list');
   assert.equal(await rowLine(),false,'nor has the main bot');
+  assert.equal(await js('('+function mainBotTitleLayout(){
+    const row=document.querySelector('[data-main-titlebar]');
+    const sheet=row.nextElementSibling.getBoundingClientRect();
+    const faces=row.querySelectorAll('[data-bot-avatar]');
+    const names=row.querySelectorAll('button[aria-label^="Rename conversation"]');
+    if(faces.length!==1||names.length!==1)return false;
+    const face=faces[0].getBoundingClientRect(),name=names[0].getBoundingClientRect();
+    const centered=rect=>Math.abs(rect.left+rect.width/2-(sheet.left+sheet.width/2))<1;
+    return centered(face)&&centered(name)&&face.bottom<=name.top&&name.bottom<=sheet.top;
+  }+')()'),true,'one avatar above the editable name, centered on the chat');
+  await click('[data-main-bot-title] button');
+  assert.equal(await js('document.activeElement.matches(\'[data-main-bot-title] input\')'),true,'clicking the centered name starts renaming');
+  await key('Escape');
   await home(true);
   await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','plain home landing');
   assert.equal(await rowLine(),false,'nor the new-task page');

@@ -98,10 +98,27 @@ export function SessionTitleActions({ session, className = '', showMenu = true, 
 }) {
   // The main bot is a place of its own, not a task in a list.
   const isMainBot = useAppStore((state) => Boolean(session) && state.mainBotSessionId === session?.id);
+  const singlePane = useAppStore((state) => state.chatLayoutMode === 'single');
   // A bot is a place of its own too: its face leads its title, and it has no task number.
   const bot = useBotOfSession(session?.id);
   // A task a bot does says whose it is.
   const doneBy = useBotOfTask(session?.id);
+
+  // Only the standalone conversation owns the full width of the main title bar.
+  if (isMainBot && tasksCrumb && singlePane) {
+    return (
+      <div
+        className="pointer-events-none absolute inset-x-4 bottom-0.5 flex flex-col items-center"
+        data-session-title-actions
+        data-main-bot-title
+        data-titlebar-seamless
+      >
+        <BotAvatar shape="circle" color="black" size={34} className="ring-1 ring-[var(--border)]" />
+        <SessionTitleEditor session={session} className={`pointer-events-auto ${className}`} />
+      </div>
+    );
+  }
+
   const showTasksCrumb = Boolean(session && tasksCrumb && !isMainBot && !bot && !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm');
   // In the main title bar a task, a bot's conversation and a chat not yet sent
   // sit on one surface with their title: no line under the row (index.css).

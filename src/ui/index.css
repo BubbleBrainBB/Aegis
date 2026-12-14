@@ -632,6 +632,24 @@ body {
   box-shadow: inset 0 -1px 0 var(--panel-soft-divider);
 }
 
+/* Measure the chat column independently of the sidebar and docked panes. */
+.aegis-main-column:has([data-main-bot-title]) {
+  container: main-bot / inline-size;
+}
+
+/* Keep the controls in their 40px row, with the editable name below them. */
+.aegis-titlebar-row:has([data-main-bot-title]) {
+  box-sizing: content-box;
+  padding-bottom: 28px;
+}
+
+/* When the controls reach the center, move the face below them too. */
+@container main-bot (width < 300px) {
+  .aegis-titlebar-row:has([data-main-bot-title]) {
+    padding-bottom: 62px;
+  }
+}
+
 /* So does Pages, until its content has scrolled under the row. */
 .aegis-titlebar-row:has([data-pages-titlebar]:not([data-scrolled])) {
   box-shadow: none;
