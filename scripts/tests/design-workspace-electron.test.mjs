@@ -89,7 +89,9 @@ app.whenReady().then(async()=>{
   assert.equal(await js('qa.app.getState().sidebarCollapsed'),false,'the saved sidebar state is left alone');
   assert.equal(await js('!!document.querySelector("nav[aria-label=\'Sections\'] button[aria-label=\'Design\']")'),true,'the rail stays');
   await until('!!document.querySelector(\''+card(atlas.id)+'\')','Atlas card');
-  assert.match(await js('document.querySelector("[data-design-home]").textContent'),/Designs[\s\S]*workflow-test[\s\S]*Atlas website[\s\S]*Edited/);
+  assert.equal(await js('document.querySelector("[data-main-titlebar] h1[data-titlebar-seamless]")?.textContent'),'Design');
+  assert.equal(await js('document.querySelector("[data-design-home] .design-library-heading").textContent.trim()'),'New design');
+  assert.match(await js('document.querySelector("[data-design-home]").textContent'),/workflow-test[\s\S]*Atlas website[\s\S]*Edited/);
   await until('document.querySelectorAll(\''+card(atlas.id)+' .design-cover-board\').length===2','the card shows the canvas');
   assert.equal(await js('!!document.querySelector("[data-design-library]")'),false,'no separate design list in the sidebar');
   await shot('design-home');

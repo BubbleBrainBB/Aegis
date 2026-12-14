@@ -275,8 +275,10 @@
 .design-document-item:hover .design-document-delete, .design-document-item .design-document-delete:focus-visible { opacity: 1; }
 .design-panel .design-document-item .design-document-delete:hover { color: var(--d-text); background: var(--d-popover); }
 /* The Design section's home: every design, by project. */
-.design-panel.design-home { overflow-y: auto; padding: 28px 32px 40px; }
+.design-panel.design-home { overflow-y: auto; padding: 12px 32px 40px; }
+.design-home .design-library-heading { justify-content: flex-end; }
 .design-home-group { margin-top: 26px; }
-.design-home-group > h3 { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--d-muted); }
+.design-home .design-library-heading + .design-home-group { margin-top: 12px; }
+.design-home-group > h2 { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--d-muted); }
 .design-home-group .design-document-list { margin-top: 12px; }
 .design-panel .design-document-list .design-document-card { width: 100%; }

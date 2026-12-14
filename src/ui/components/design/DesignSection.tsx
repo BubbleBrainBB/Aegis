@@ -31,11 +31,15 @@ export function DesignSection({ codexModelConfig }: { codexModelConfig: CodexMod
       header={
         target?.documentId ? (
           <div ref={setToolbarHost} className="flex h-full min-w-0 flex-1 items-center" data-design-titlebar />
-        ) : (
+        ) : target ? (
           <div className="flex min-w-0 items-baseline gap-2 text-[13.5px]">
-            <span className="font-semibold text-[var(--text-primary)]">{target ? "New design" : "Designs"}</span>
-            {target && project ? <span className="truncate text-[var(--text-muted)]">{leaf(project)}</span> : null}
+            <span className="font-semibold text-[var(--text-primary)]">New design</span>
+            {project ? <span className="truncate text-[var(--text-muted)]">{leaf(project)}</span> : null}
           </div>
+        ) : (
+          <h1 className="text-[13.5px] font-semibold text-[var(--text-primary)]" data-titlebar-seamless>
+            Design
+          </h1>
         )
       }
     >
@@ -90,10 +94,6 @@ function DesignHome() {
   return (
     <section className="design-panel design-library design-home" aria-label="Designs" data-design-home>
       <div className="design-library-heading">
-        <div>
-          <h2>Designs</h2>
-          <p>{designs.length} {designs.length === 1 ? "design" : "designs"}</p>
-        </div>
         <button type="button" className="design-library-new" onClick={() => startNewDesign()}>
           <Plus size={14} />
           New design
@@ -101,7 +101,7 @@ function DesignHome() {
       </div>
       {groups.map(([project, rows]) => (
         <div key={project || "none"} className="design-home-group" data-design-project={project || ""}>
-          <h3>{leaf(project) || "No project"}</h3>
+          <h2>{leaf(project) || "No project"}</h2>
           <DesignCards designs={rows} onOpen={(d) => openDesignInSection(d)} onDelete={(d) => void deleteDesign(d)} />
         </div>
       ))}
