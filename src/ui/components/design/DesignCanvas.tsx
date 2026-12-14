@@ -189,11 +189,11 @@ type Props = {
   editable: boolean;
   onSelectionChange(ids: string[]): void;
   onAwarenessChange?(value: DesignCanvasAwareness): void;
-  /** `comment`: picked in comment mode; `edit`: double-clicked to edit text. */
+  /** `comment`: picked in comment mode; `edit`: double-clicked; `refresh`: a requested measurement. */
   onElementSelect(
     board: DesignBoard,
     anchor: DesignAnchor,
-    intent?: "comment" | "edit",
+    intent?: "comment" | "edit" | "refresh",
   ): void;
   /** Enter / double-click on the current selection: edit its text in place. */
   onEditRequest?(): boolean;
@@ -2353,10 +2353,14 @@ export function DesignCanvas(props: Props) {
                     inspectors.current.get(b.id)?.selectNode(t.nodeId);
                 }}
                 onInspect={(anchor, hovering, requested) => {
-                  const expected = expectedLayer.current;
-                  if (requested && (!expected || expected.boardId !== b.id || expected.nodeId !== anchor.nodeId)) return;
+                  if (requested) {
+                    const expected = expectedLayer.current;
+                    if (expected?.boardId === b.id && expected.nodeId === anchor.nodeId)
+                      onElementSelect(b, anchor, "refresh");
+                    return;
+                  }
                   const adding = additiveClick.current;
-                  if (!hovering && !requested && adding?.boardId === b.id && Date.now() - adding.at < 1500) {
+                  if (!hovering && adding?.boardId === b.id && Date.now() - adding.at < 1500) {
                     additiveClick.current = undefined;
                     if (anchor.nodeId) props.onLayerToggle?.(b, anchor);
                     return;
@@ -2385,7 +2389,7 @@ export function DesignCanvas(props: Props) {
                       commentClick.current && Date.now() - commentClick.current.at < 1500
                         ? commentClick.current
                         : undefined;
-                    // Only a real click comments; re-reports after reloads just reselect.
+                    // Only a real click comments.
                     const commenting = mode === "comment" && click?.boardId === b.id;
                     if (commenting && anchor.rect) {
                       anchor = {

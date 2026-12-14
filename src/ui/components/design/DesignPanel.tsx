@@ -1969,17 +1969,34 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
             if (!ids.length) setActiveCommentId(undefined);
           }}
           onElementSelect={(board, anchor, intent) => {
-            const comment = intent === "comment";
             const next = { boardId: board.id, revision: board.contentRevision, anchor };
+            if (intent === "refresh") {
+              // An edit (e.g. ungroup) may already have queued a different selection
+              // before the frame replies. Only refresh the layer still selected.
+              const refresh = (current: Selection | undefined) => {
+                if (
+                  !anchor.nodeId ||
+                  current?.boardId !== board.id ||
+                  current.anchor.nodeId !== anchor.nodeId ||
+                  current.revision > next.revision
+                ) return current;
+                return current.anchor.offset
+                  ? { ...next, anchor: { ...anchor, offset: current.anchor.offset } }
+                  : next;
+              };
+              setSelectionState(refresh);
+              setComposer(refresh);
+              return;
+            }
+            const comment = intent === "comment";
             if (intent === "edit") startTextEdit({ ...next, caret: canvas.current?.lastDoubleClick() });
             else if (textEdit && textEdit.anchor.nodeId !== anchor.nodeId) setTextEdit(undefined);
             setSelectedIds([board.id]);
             setSelection(next);
-            // Frames re-report the selected layer after reloads; that is not a new selection.
-            const reReport =
+            const sameLayer =
               selection?.boardId === board.id && !!anchor.nodeId && selection.anchor.nodeId === anchor.nodeId;
             const keepThread =
-              reReport ||
+              sameLayer ||
               doc?.comments.find((c) => c.id === activeCommentId)?.anchor.nodeId === anchor.nodeId;
             if (!keepThread) {
               setActiveCommentId(undefined);
@@ -1997,10 +2014,10 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
                 nodeId: anchor.nodeId,
                 request: Date.now(),
               });
-            // The bridge re-reports the same node after reloads; keep its composer.
+            // Picking the same layer keeps its composer.
             setComposer((open) => {
               const same = open?.boardId === board.id && open.anchor.nodeId === anchor.nodeId;
-              // Re-reports of the same layer keep the clicked point.
+              // Keep the original point unless a new one was picked.
               const kept = same && !anchor.offset ? { ...next, anchor: { ...next.anchor, offset: open!.anchor.offset } } : next;
               return (comment && editable) || same ? kept : undefined;
             });

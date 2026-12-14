@@ -151,6 +151,25 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   step("boards ready");
 
   // ── Several layers from the layer list ────────────────────────────────────
+  // Let the first layer's measurement arrive while a new multi-selection is
+  // queued, before React commits it. A frame reply must never act as a click.
+  await js(`(() => {
+    const frame = document.querySelector('[data-board-id="${arrangeId}"] iframe');
+    const addSecond = (event) => {
+      const data = event.data;
+      if (event.source !== frame.contentWindow || data?.type !== "aegis-design-select" ||
+          !data.requested || data.anchor?.nodeId !== "b1") return;
+      window.removeEventListener("message", addSecond, true);
+      event.stopImmediatePropagation();
+      document.querySelector(${JSON.stringify(row("b2") + " .design-layer-name")})
+        .dispatchEvent(new MouseEvent("click", ${JSON.stringify({ bubbles: true, cancelable: true, ...mod })}));
+      window.dispatchEvent(new MessageEvent("message", { data, source: event.source, origin: event.origin }));
+    };
+    window.addEventListener("message", addSecond, true);
+  })()`);
+  await clickRow("b1");
+  await until(async () => JSON.stringify(await multiIds()) === '["b1","b2"]', "a late single-layer reply preserves the new selection");
+  assert.deepEqual(await selectedRows(), ["b1", "b2"]);
   await pickSeveral(["b1", "b2", "b3"]);
   assert.deepEqual(await selectedRows(), ["b1", "b2", "b3"], "the list marks every selected layer");
   assert.equal(await js('!!document.querySelector(".design-multi-bounds")'), true, "one box around the selection");
@@ -223,6 +242,7 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   await saved("Arrange", () => viewportKey({ key: "g", code: "KeyG", shiftKey: true, ...mod }), "ungroup saved");
   assert.equal(board("Arrange").html, beforeGroup.html, "ungrouping a fresh group gives back the same board");
   await until(async () => JSON.stringify(await multiIds()) === '["b1","b2","b3"]', "the ungrouped layers are selected");
+  assert.deepEqual(await selectedRows(), ["b1", "b2", "b3"], "the list also selects the ungrouped layers");
   await saved("Arrange", undo, "undo ungroup");
   assert.deepEqual(kids("Arrange", groupId), ["b1", "b2", "b3"], "undo brings the group back");
   await saved("Arrange", undo, "undo group");
