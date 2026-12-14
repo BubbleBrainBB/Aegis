@@ -1249,6 +1249,20 @@ export const useAppStore = create<Store>()(
         });
         break;
 
+      case 'codex.question.resolved': {
+        const { sessionId, messageId, resolution } = event.payload;
+        set(state => {
+          const session = state.sessions[sessionId];
+          if (!session) return state;
+          const messages = session.messages.map(message =>
+            message.type === 'assistant' && message.uuid === messageId && message.codexQuestion
+              ? { ...message, codexQuestion: { ...message.codexQuestion, resolution } }
+              : message);
+          return { sessions: { ...state.sessions, [sessionId]: { ...session, messages } } };
+        });
+        break;
+      }
+
       case 'permission.request':
         handlePermissionRequest(event.payload, set);
         break;

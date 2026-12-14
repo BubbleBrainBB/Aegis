@@ -1396,6 +1396,8 @@ contextBridge.exposeInMainWorld('electron', {
 
 
 
+  replyToCodexQuestion: (reply: import('../shared/codex-async-questions').CodexQuestionReply) =>
+    ipcRenderer.invoke('reply-to-codex-question', reply),
   getSessionGoal: (sessionId: string) => ipcRenderer.invoke('get-session-goal', sessionId),
   changeSessionGoal: (sessionId: string, action: import('../shared/session-goal').GoalAction, settings?: import('../shared/session-goal').GoalSettings) => ipcRenderer.invoke('change-session-goal', sessionId, action, settings),
   onSessionGoalChanged: (callback: (snapshot: import('../shared/session-goal').SessionGoalSnapshot) => void) => {

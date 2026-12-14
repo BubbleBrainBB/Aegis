@@ -39,6 +39,8 @@ import { GeneratedMediaGallery } from './GeneratedMediaGallery';
 import { EMPTY_GENERATED_MEDIA, extractGeneratedMediaFromMessages } from '../utils/generated-media';
 import { StructuredResponse } from './StructuredResponse';
 import { LiveWidgetDrafts, WorkingFooter } from './AssistantWorkstream';
+import { CodexQuestionCard } from './CodexQuestionCard';
+import { pendingCodexQuestions } from '../../shared/codex-async-questions';
 import { PromptInput } from './PromptInput';
 import { NewThreadLanding } from './NewThreadLanding';
 import { NewThreadProjectHeading } from './NewThreadProjectHeading';
@@ -1051,6 +1053,19 @@ export function ChatPane({
   // A tool call to open inside the work group that holds it. Named by session
   // and tool call, not by position, and dropped once the group has run it.
   const [workReveal, setWorkReveal] = useState<{ sessionId: string; toolUseId: string; nonce: number } | null>(null);
+  const codexQuestions = useMemo(() => {
+    if (!session || session.provider !== 'codex' || session.isDraft || session.device) return [];
+    const pending = pendingCodexQuestions(session.messages, session.id);
+    // A live turn can only accept its own questions. Other pending cards
+    // become answerable as new messages once the conversation is idle.
+    return session.status === 'running' && session.activeCodexTurnId
+      ? pending.filter(({ question }) => question.turnId === session.activeCodexTurnId)
+      : pending;
+  }, [session?.messages, session?.provider, session?.isDraft, session?.device, session?.id, session?.status, session?.activeCodexTurnId]);
+  const permissionQueue = session?.permissionRequests || [];
+  const activePermissionRequest = permissionQueue[0] || null;
+  const asyncQuestion = session?.readOnly || approvalsOnly ? undefined : codexQuestions[0];
+  const displayedQuestionId = activePermissionRequest ? undefined : asyncQuestion?.uuid;
   const activePlanMessage = useMemo(() => {
     if (!session || session.provider !== 'codex' || session.status !== 'running') {
       return null;
@@ -1317,11 +1332,12 @@ export function ChatPane({
       session
         ? deriveTranscriptTimelineItems(session.messages, {
             activeTurnStartIndex,
+            displayedQuestionId,
             sessionRunning: session.status === 'running',
             groupAntigravityContinuations: session.provider === 'antigravity',
           })
         : [],
-    [activeTurnStartIndex, session?.messages, session?.provider, session?.status]
+    [activeTurnStartIndex, displayedQuestionId, session?.messages, session?.provider, session?.status]
   );
   // Each work group's disclosure names, recomputed only when the transcript changes.
   const disclosureScopes = useMemo(() => {
@@ -2037,14 +2053,10 @@ export function ChatPane({
     removePermissionRequest(sessionId, toolUseId);
   };
 
-  // The permission card's Stop turn: the request is declined first, then
-  // the turn stops the same way the composer's stop button stops it.
+  // Stopping an async question's turn does not answer or decline it.
   const stopTurn = useCallback(() => {
     if (sessionId) sendEvent({ type: 'session.stop', payload: { sessionId } });
   }, [sessionId]);
-
-  const permissionQueue = session?.permissionRequests || [];
-  const activePermissionRequest = permissionQueue[0] || null;
 
   // Side chat panes (right-panel forks) are direct-conversation surfaces, not
   // new-task surfaces — they never use the New Thread landing.
@@ -2681,9 +2693,16 @@ export function ChatPane({
                   onClick={() => void window.electron.stopComputerUse(sessionId)}>Stop Computer Use</button>
               )}
               {sessionId ? <ComputerUseGrantBadge sessionId={sessionId} grants={session?.computerUseGrants || []} /> : null}
-              {!activePermissionRequest && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
-              <PromptInput sessionId={sessionId} approvalPending={!!activePermissionRequest}
-                approvalPanel={activePermissionRequest ? <ComposerPendingPermissionPanel request={activePermissionRequest} pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} /> : undefined} />
+              {!activePermissionRequest && !asyncQuestion && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
+              <PromptInput sessionId={sessionId} approvalPending={!!(activePermissionRequest || asyncQuestion)}
+                approvalPanel={<>
+                  {activePermissionRequest && <ComposerPendingPermissionPanel request={activePermissionRequest}
+                    pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />}
+                  {/* Keep a partial answer mounted while a formal request takes priority. */}
+                  {asyncQuestion && <CodexQuestionCard key={asyncQuestion.uuid} messageId={asyncQuestion.uuid}
+                    question={asyncQuestion.question} pendingCount={codexQuestions.length} hidden={!!activePermissionRequest}
+                    onStop={session.status === 'running' ? stopTurn : undefined} />}
+                </>} />
             </div>
             </ImageStudioComposerHome>
           )}

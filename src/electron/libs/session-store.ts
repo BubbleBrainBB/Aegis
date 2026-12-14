@@ -2789,6 +2789,18 @@ export function getStoredMessage(sessionId: string, id: string): StreamMessage |
   return row ? readStoredMessagePayload(row.data, row.created_at) : null;
 }
 
+// Mutate only the payload. Re-inserting an older assistant message would
+// replace the sidebar preview and could move it past the user's answer.
+export function resolveCodexQuestion(sessionId: string, messageId: string, resolution: 'answered' | 'skipped'): void {
+  const message = getStoredMessage(sessionId, messageId);
+  if (message?.type !== 'assistant' || !message.codexQuestion || message.codexQuestion.resolution) return;
+  message.codexQuestion.resolution = resolution;
+  const record = buildMessagePersistenceRecord(sessionId, getSessionSourceOrigin(sessionId), message);
+  getDb().prepare('UPDATE messages SET data = ? WHERE session_id = ? AND id = ?')
+    .run(record.data, sessionId, messageId);
+  if (record.artifact) upsertMessagePayloadArtifact(sessionId, messageId, record.artifact);
+}
+
 /** Only the stored command referenced by this preview can be read, never a path supplied by the renderer. */
 export async function readCommandOutput(sessionId: string, messageId: string, toolUseId: string): Promise<string | null> {
   const row = getDb().prepare(`

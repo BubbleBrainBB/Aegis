@@ -139,6 +139,7 @@ export interface DerivedSummaryRow {
 
 // Runner 相关类型
 export interface RunnerOptions {
+  codexQuestionThreadId?: string;
   codexGoal?: import('../shared/session-goal').GoalAction;
   prompt: string;
   attachments?: import('../shared/types').Attachment[];
@@ -246,6 +247,8 @@ export interface RewindFilesResult {
 }
 
 export interface RunnerHandle {
+  /** Acceptance of an initial question reply, before retiring its card. */
+  questionAccepted?: Promise<boolean>;
   abort: () => void;
   /**
    * Tear down this runner's event subscription and abort gate WITHOUT the
@@ -343,7 +346,7 @@ export interface RunnerHandle {
     // The full per-turn option envelope (one named type across the dispatch
     // site, this handle, and agent-loop's merge — see warm-send-options.ts).
     options?: import('./libs/warm-send-options').WarmSendOptions
-  ) => void;
+  ) => void | Promise<boolean>;
 }
 
 // 内部会话状态

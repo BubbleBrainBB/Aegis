@@ -183,6 +183,7 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
       cwd: options.session.cwd || process.cwd(),
       prompt: options.prompt,
       codexGoal: options.codexGoal,
+      codexQuestionThreadId: options.codexQuestionThreadId,
       attachments: options.attachments,
       model: options.model,
       resumeSessionId: options.resumeSessionId,
@@ -224,6 +225,7 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
   });
 
   return {
+    questionAccepted: options.codexQuestionThreadId ? startPromise.then(Boolean, () => false) : undefined,
     // Two-phase stop (codex, P0-6): request the interrupt and wait for the
     // provider's stop_settled on a DIRECT service.events subscription — the
     // per-runner forwarder above dies with abort() and can't carry it.
@@ -314,15 +316,16 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
       // a rapid follow-up send could otherwise hit a session that is not
       // registered yet (or still stopping). Chaining off startPromise keeps
       // sends ordered (then-callbacks run in attach order).
-      startPromise
+      const dispatch = startPromise
         .catch(() => undefined) // a start failure was already reported above
-        .then(() => {
-          if (abortController.signal.aborted) return;
-          return service.sendTurn({
+        .then(async () => {
+          if (abortController.signal.aborted) return false;
+          await service.sendTurn({
             threadId,
             prompt,
             attachments,
             model,
+            codexQuestionThreadId: sendOptions?.codexQuestionThreadId,
             codexExecutionMode: sendOptions?.codexExecutionMode ?? options.codexExecutionMode,
             codexPermissionMode: sendOptions?.codexPermissionMode ?? options.codexPermissionMode,
             codexReasoningEffort: sendOptions?.codexReasoningEffort ?? options.codexReasoningEffort,
@@ -361,12 +364,15 @@ function runProviderServiceAgent(options: RunnerOptions): RunnerHandle {
             codexSkills,
             codexMentions,
           });
+          return true;
         })
         .catch((error) => {
           if (!abortController.signal.aborted) {
             options.onError?.(error instanceof Error ? error : new Error(String(error)));
           }
+          return false;
         });
+      if (sendOptions?.codexQuestionThreadId) return dispatch;
     },
   };
 }

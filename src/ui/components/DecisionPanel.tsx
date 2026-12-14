@@ -9,6 +9,8 @@ interface DecisionPanelProps {
   agentName?: string;
   /** Requests waiting behind this one (shown as 1/N when more than one). */
   pendingCount?: number;
+  /** An async question uses wire order for answers and leaves the turn running. */
+  asyncQuestion?: { hidden: boolean; sending: boolean; onStop?: () => void };
 }
 
 const ACCENT_TINT = 'color-mix(in srgb, var(--accent) 9%, transparent)';
@@ -19,7 +21,7 @@ const ACCENT_TINT = 'color-mix(in srgb, var(--accent) 9%, transparent)';
  * single-choice option moves on by itself; the last step sends every answer.
  * The accent follows the theme.
  */
-export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendingCount = 1 }: DecisionPanelProps) {
+export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendingCount = 1, asyncQuestion }: DecisionPanelProps) {
   const questions = input.questions;
   const [step, setStep] = useState(0);
   // Picked option labels per question, kept as an array so a label may
@@ -32,21 +34,25 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
   const advance = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const question = questions[Math.min(step, questions.length - 1)];
-  const key = question.question;
+  const answerKey = (q: AskUserQuestion, index: number) => asyncQuestion ? String(index) : q.question;
+  const key = answerKey(question, step);
   const options = question.options ?? [];
   const last = step >= questions.length - 1;
 
-  const answered = (q: AskUserQuestion) => !!(selections[q.question]?.length || otherInputs[q.question]?.trim());
+  const answered = (q: AskUserQuestion, index = step) => {
+    const id = answerKey(q, index);
+    return !!(selections[id]?.length || otherInputs[id]?.trim());
+  };
   const isSelected = (label: string) => (selections[key] || []).includes(label);
 
-  // Keys work as soon as the card shows, and on every step.
+  // Reclaim focus after a higher-priority request or a failed send.
+  const typingAnswer = otherOpen[key] || (!!asyncQuestion && !options.length);
   useEffect(() => {
-    if (!otherOpen[key]) root.current?.focus({ preventScroll: true });
-  }, [step, key, otherOpen]);
+    if (asyncQuestion?.hidden || asyncQuestion?.sending) return;
+    if (typingAnswer) otherField.current?.focus();
+    else root.current?.focus({ preventScroll: true });
+  }, [step, key, otherOpen, typingAnswer, asyncQuestion?.hidden, asyncQuestion?.sending]);
   useEffect(() => () => clearTimeout(advance.current), []);
-  useEffect(() => {
-    if (otherOpen[key]) otherField.current?.focus();
-  }, [otherOpen, key]);
 
   const goTo = (next: number) => {
     clearTimeout(advance.current);
@@ -83,12 +89,13 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
     // that map labels back to option ids.
     const finalAnswers: Record<string, string> = {};
     const questionAnswers: Record<string, QuestionAnswerSelection> = {};
-    for (const q of questions) {
-      const selected = selections[q.question] || [];
-      const other = otherInputs[q.question]?.trim() || '';
+    for (const [index, q] of questions.entries()) {
+      const id = answerKey(q, index);
+      const selected = selections[id] || [];
+      const other = otherInputs[id]?.trim() || '';
       if (selected.length === 0 && !other) continue;
       finalAnswers[q.question] = [...selected, ...(other ? [other] : [])].join(',');
-      questionAnswers[q.question] = { selected, ...(other ? { other } : {}) };
+      questionAnswers[id] = { selected, ...(other ? { other } : {}) };
     }
     onSubmit({ behavior: 'allow', updatedInput: { ...input, answers: finalAnswers }, questionAnswers });
   };
@@ -101,6 +108,10 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (asyncQuestion?.sending || asyncQuestion?.hidden) return;
+    // Let a focused Stop turn or Skip button handle Enter itself.
+    if (asyncQuestion && event.key === 'Enter' && event.target instanceof HTMLButtonElement &&
+        !event.target.hasAttribute('data-decision-option')) return;
     const typing = event.target instanceof HTMLInputElement;
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -161,7 +172,7 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
                 <i
                   key={i}
                   className="h-[3px] w-4 rounded-full"
-                  style={{ background: i <= step ? 'var(--accent)' : 'color-mix(in srgb, var(--text-primary) 14%, transparent)', opacity: i < step && !answered(q) ? 0.45 : 1 }}
+                  style={{ background: i <= step ? 'var(--accent)' : 'color-mix(in srgb, var(--text-primary) 14%, transparent)', opacity: i < step && !answered(q, i) ? 0.45 : 1 }}
                 />
               ))}
             </span>
@@ -172,7 +183,7 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
         ) : null}
       </div>
 
-      <div className="flex min-h-0 flex-col gap-2.5 px-3.5 py-3">
+      <div inert={asyncQuestion?.sending} className="flex min-h-0 flex-col gap-2.5 px-3.5 py-3">
         <div>
           {question.header ? <div className="text-[11.5px] text-[var(--text-muted)]">{question.header}</div> : null}
           <div className="text-[13.5px] font-semibold leading-normal text-[var(--text-primary)]" data-decision-question>
@@ -202,7 +213,7 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
               </button>
             );
           })}
-          {otherOpen[key] ? (
+          {typingAnswer ? (
             <div className="flex min-h-[34px] items-center gap-2.5 rounded-[7px] px-2 py-[5px]" style={{ background: ACCENT_TINT }}>
               {keyBadge(true, String(options.length + 1))}
               <input
@@ -238,13 +249,20 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
       </div>
 
       <div className="flex h-11 flex-none items-center gap-2 border-t border-[var(--border)] pl-3.5 pr-2.5 text-[12.5px]">
-        <button type="button" onClick={skip} className="h-7 rounded-[7px] px-2.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]">
+        <button type="button" disabled={asyncQuestion?.sending} onClick={skip} className="h-7 rounded-[7px] px-2.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]">
           Skip
         </button>
+        {asyncQuestion?.onStop && (
+          <button type="button" onClick={asyncQuestion.onStop}
+            className="h-7 whitespace-nowrap rounded-[7px] px-2.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]">
+            Stop turn
+          </button>
+        )}
         <span className="flex-1" />
         {step > 0 ? (
           <button
             type="button"
+            disabled={asyncQuestion?.sending}
             onClick={() => goTo(step - 1)}
             className="h-7 rounded-[7px] border border-[color-mix(in_srgb,var(--text-primary)_14%,transparent)] px-2.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]"
           >
@@ -255,7 +273,7 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
           type="button"
           data-decision-next
           onClick={next}
-          disabled={!answered(question)}
+          disabled={asyncQuestion?.sending || !answered(question)}
           className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-3 font-medium transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
           style={{ background: 'var(--accent)', color: 'var(--accent-foreground)' }}
         >

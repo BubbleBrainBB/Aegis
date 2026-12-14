@@ -84,6 +84,7 @@ export interface ProviderEmbeddedResource {
 }
 
 export interface ProviderSessionStartInput {
+  codexQuestionThreadId?: string;
   codexGoal?: import('../../../shared/session-goal').GoalAction;
   provider: ProviderKind;
   threadId: string;
@@ -134,6 +135,7 @@ export interface ProviderSessionStartInput {
 }
 
 export interface ProviderSendTurnInput {
+  codexQuestionThreadId?: string;
   threadId: string;
   prompt: string;
   attachments?: Attachment[];

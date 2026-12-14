@@ -1105,6 +1105,7 @@ export type ServerEvent =
   // Incremental stdout/stderr from a tool that is still running (codex
   // commandExecution). Transient display data — never persisted.
   | { type: 'stream.tool_output_delta'; payload: { sessionId: string; toolUseId: string; delta: string } }
+  | { type: 'codex.question.resolved'; payload: { sessionId: string; messageId: string; resolution: 'answered' | 'skipped' } }
   | { type: 'permission.request'; payload: PermissionRequestPayload }
   // The provider resolved/abandoned a pending permission request (process
   // death, stop, server-side resolution) — the card must be dropped.
@@ -2297,7 +2298,15 @@ export type StreamMessage =
        */
       requestUsage?: boolean;
     })
-  | (StreamMessageBase & { type: 'assistant'; uuid: string; message: AssistantMessage; streaming?: boolean; phase?: 'commentary' | 'final_answer'; interrupted?: boolean })
+  | (StreamMessageBase & {
+      type: 'assistant';
+      uuid: string;
+      message: AssistantMessage;
+      streaming?: boolean;
+      phase?: 'commentary' | 'final_answer';
+      interrupted?: boolean;
+      codexQuestion?: import('./codex-async-questions').CodexAsyncQuestion;
+    })
   | (StreamMessageBase & {
       type: 'user'; uuid: string; message: UserMessage;
       /** The host's own echo of a prompt it sent (the SDK does not echo streaming input). */

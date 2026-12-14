@@ -18,6 +18,7 @@ import type { ProviderSendTurnInput } from './provider/types';
  */
 export type WarmSendOptions = Pick<
   ProviderSendTurnInput,
+  | 'codexQuestionThreadId'
   | 'codexExecutionMode'
   | 'codexPermissionMode'
   | 'codexReasoningEffort'
@@ -48,6 +49,7 @@ export type WarmSendOptions = Pick<
 
 export function buildWarmSendOptions(next: WarmSendOptions): WarmSendOptions {
   const envelope: { [K in keyof Required<WarmSendOptions>]: WarmSendOptions[K] } = {
+    codexQuestionThreadId: next.codexQuestionThreadId,
     codexExecutionMode: next.codexExecutionMode,
     codexPermissionMode: next.codexPermissionMode,
     codexReasoningEffort: next.codexReasoningEffort || undefined,

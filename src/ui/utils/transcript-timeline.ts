@@ -827,11 +827,35 @@ function collectResolvedToolUseIds(messages: StreamMessage[]): Set<string> {
   return resolved;
 }
 
+// Only the visible card can stand in for the app-server's literal question
+// list. Keep the stored transcript, block metadata and original indices intact.
+function omitDisplayedQuestions(blocks: ContentBlock[], questions: NonNullable<AssistantMessage['codexQuestion']>['questions']) {
+  // Don't guess at Markdown examples, split messages or partial option lists.
+  const texts = blocks.filter(isTextBlock);
+  if (texts.length !== 1 || /^ {0,3}(?:```|~~~)/m.test(texts[0].text)) return blocks;
+  // For a textless item the manager supplies just the titles as a fallback.
+  if (texts[0].text === questions.map(q => q.title).join('\n\n')) {
+    return blocks.filter(block => block !== texts[0]);
+  }
+  const lines = texts[0].text.split(/\r?\n/);
+  for (const { title, options } of questions) {
+    const expected = [title, ...(options ?? []).map(label => `- ${label}`)];
+    const start = lines.findIndex((line, i) =>
+      line === title && expected.every((part, offset) => lines[i + offset] === part));
+    if (start < 0 || /^[-*+] /.test(lines[start + expected.length] ?? '')) continue;
+    lines.splice(start, expected.length);
+  }
+  const text = lines.join('\n');
+  return blocks.map(block => block === texts[0] ? { ...texts[0], text } : block);
+}
+
 export function deriveTranscriptTimelineItems(
   messages: StreamMessage[],
   options: {
     activeTurnStartIndex?: number;
     sessionRunning?: boolean;
+    /** The async question currently occupying the composer, if any. */
+    displayedQuestionId?: string;
     /**
      * Subagent detail scope: when set, render ONLY the messages belonging to
      * this subagent (parentToolUseId === scope) as the top-level transcript,
@@ -929,7 +953,10 @@ export function deriveTranscriptTimelineItems(
       continue;
     }
 
-    const blocks = getMessageContentBlocks(message);
+    const content = getMessageContentBlocks(message);
+    const blocks = options.displayedQuestionId && message.uuid === options.displayedQuestionId && message.codexQuestion
+      ? omitDisplayedQuestions(content, message.codexQuestion.questions)
+      : content;
     const messageHasToolUse = hasWorkToolUseBlock(blocks);
     let traceBuffer: ContentBlock[] = [];
     let textBuffer: ContentBlock[] = [];

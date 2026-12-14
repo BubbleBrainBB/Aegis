@@ -1,3 +1,4 @@
+import { readAsyncQuestion, type CodexAsyncQuestion } from '../../../shared/codex-async-questions';
 import { questionAnswerValues, resolveQuestionAnswer } from '../../../shared/question-answers';
 import { getCodexMcpServers, userCodexConfigPath } from '../codex-mcp-settings';
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
@@ -207,6 +208,8 @@ interface CodexSession {
   generation: number;
   cwd: string;
   activeTurnId?: string;
+  completedQuestions?: Set<string>;
+  lastCompletedTurnId?: string;
   status: 'connecting' | 'ready' | 'running' | 'interrupting' | 'error';
   lastError?: string;
   goal?: ThreadGoal | null;
@@ -1594,6 +1597,30 @@ export class CodexAppServerManager extends EventEmitter {
     return Boolean(session && session.status === 'running' && session.activeTurnId);
   }
 
+  /** Never retarget an answer, even if the next turn starts while the RPC is in flight. */
+  async steerQuestion(question: CodexAsyncQuestion, text: string): Promise<'steered' | 'ended'> {
+    const session = this.sessions.get(question.sessionId);
+    if (!session) return 'ended';
+    if (session.generation !== this.generation || session.providerThreadId !== question.threadId)
+      throw new Error('This question belongs to another Codex thread.');
+    if (session.status === 'ready' && !session.activeTurnId) return 'ended';
+    if (session.status !== 'running' || session.activeTurnId !== question.turnId)
+      throw new Error('A different turn is active. Wait for it to finish before replying.');
+    try {
+      await this.sendRequest('turn/steer', {
+        threadId: question.threadId, expectedTurnId: question.turnId, input: [{ type: 'text', text }],
+      }, REQUEST_TIMEOUT_MS);
+      return 'steered';
+    } catch (error) {
+      // Only an explicit rejection and an observed end permit a new turn.
+      // A timeout may mean the server accepted the answer and lost the ack.
+      const current = this.sessions.get(question.sessionId);
+      if (error instanceof CodexRpcError && current === session && current.status === 'ready' &&
+          !current.activeTurnId && current.lastCompletedTurnId === question.turnId) return 'ended';
+      throw error;
+    }
+  }
+
   async sendTurn(
     threadId: string,
     prompt: string,
@@ -2949,6 +2976,7 @@ export class CodexAppServerManager extends EventEmitter {
           if (session) {
             session.status = 'ready';
             session.activeTurnId = undefined;
+            session.lastCompletedTurnId = status === 'completed' ? this.readString(turn, 'id') ?? undefined : undefined;
           }
           // The turn reported its own end: what it held the desktop for is
           // over. A hold taken for another turn is not this terminal's to end.
@@ -3142,6 +3170,9 @@ export class CodexAppServerManager extends EventEmitter {
             break;
           }
           case 'agentMessage': {
+            // Async questions arrive as complete items (no token stream).
+            // Do not publish their text separately before the metadata.
+            if (item.delivery === 'async' && Array.isArray(item.questions)) break;
             this.emit('agent_message_started', { threadId, phase: item.phase });
             const text = this.extractTextContent(item);
             if (text) {
@@ -3176,7 +3207,23 @@ export class CodexAppServerManager extends EventEmitter {
         switch (itemType) {
           case 'agentMessage': {
             const text = this.extractTextContent(item);
-            this.emit('agent_message_done', { threadId, text: text ?? '', phase: item.phase });
+            const session = this.sessions.get(threadId);
+            if (!session) break;
+            const codexQuestion = readAsyncQuestion(
+              threadId, session.providerThreadId, this.readString(params, 'turnId') || this.readString(item, 'turnId'), item
+            );
+            if (codexQuestion) {
+              const key = JSON.stringify([codexQuestion.turnId, codexQuestion.itemId]);
+              const completed = session.completedQuestions ??= new Set();
+              if (completed.has(key)) break;
+              completed.add(key);
+            }
+            // A structured item can carry the questions without a prose
+            // rendering. Give the transcript a body so it survives hydration.
+            const body = codexQuestion && !text?.trim()
+              ? codexQuestion.questions.map(q => q.title).join('\n\n')
+              : text ?? '';
+            this.emit('agent_message_done', { threadId, text: body, phase: item.phase, codexQuestion });
             break;
           }
           case 'toolCall': {

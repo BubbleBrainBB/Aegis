@@ -42,6 +42,7 @@ import {
 } from '../../../shared/computer-use';
 import { homedir } from 'os';
 import { join } from 'path';
+import type { CodexAsyncQuestion } from '../../../shared/codex-async-questions';
 import { withGeneratedMediaInput } from '../../../shared/generated-media';
 import type {
   CodexApprovalKind,
@@ -547,8 +548,8 @@ export class CodexAdapter implements ProviderAdapter {
       }
     });
 
-    on('agent_message_done', ({ threadId, text, phase }) => {
-      this.finalizeStreamingAssistant(threadId, text, phase);
+    on('agent_message_done', ({ threadId, text, phase, codexQuestion }) => {
+      this.finalizeStreamingAssistant(threadId, text, phase, codexQuestion);
       this.clearStreamingState(threadId);
     });
 
@@ -1153,7 +1154,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.emit({ type: 'message', threadId, message });
   }
 
-  private finalizeStreamingAssistant(threadId: string, fallbackText = '', phase?: unknown): void {
+  private finalizeStreamingAssistant(threadId: string, fallbackText = '', phase?: unknown, codexQuestion?: CodexAsyncQuestion): void {
     const textState = this.streamingText.get(threadId);
     const thinkingState = this.streamingThinking.get(threadId);
     if (!textState && !thinkingState && !fallbackText.trim()) {
@@ -1208,7 +1209,7 @@ export class CodexAdapter implements ProviderAdapter {
     if (!finalText && !finalThinking) {
       return;
     }
-    if (!textState && !thinkingState && finalText && this.finalizedStreamingText.get(threadId) === finalText) {
+    if (!codexQuestion && !textState && !thinkingState && finalText && this.finalizedStreamingText.get(threadId) === finalText) {
       return;
     }
 
@@ -1224,7 +1225,7 @@ export class CodexAdapter implements ProviderAdapter {
         hasFlushed: false,
       } satisfies StreamingTextState);
     if (phase === 'commentary' || phase === 'final_answer') finalState.phase = phase;
-    this.emitAssistantTextComplete(threadId, finalState, finalText, finalThinking);
+    this.emitAssistantTextComplete(threadId, finalState, finalText, finalThinking, codexQuestion);
     if (finalText) {
       this.finalizedStreamingText.set(threadId, finalText);
     }
@@ -1321,7 +1322,8 @@ export class CodexAdapter implements ProviderAdapter {
     threadId: string,
     state: StreamingTextState,
     finalText: string,
-    finalThinking = ''
+    finalThinking = '',
+    codexQuestion?: CodexAsyncQuestion
   ): void {
     const content: ContentBlock[] = [];
     if (finalThinking) {
@@ -1340,6 +1342,7 @@ export class CodexAdapter implements ProviderAdapter {
         createdAt: state.createdAt,
         streaming: false,
         phase: state.phase,
+        ...(codexQuestion ? { codexQuestion } : {}),
         message: { content },
       },
     });
@@ -1871,6 +1874,9 @@ export class CodexAdapter implements ProviderAdapter {
         startAbort.signal
       );
       this.assertLifecycleCurrent(input.threadId, threadEpoch, adapterEpoch, manager);
+      if (input.codexQuestionThreadId && created.providerThreadId !== input.codexQuestionThreadId) {
+        throw new Error('Could not resume the Codex thread that asked the question.');
+      }
       this.assertProviderThreadAvailable(created.providerThreadId, input.threadId);
     } catch (error) {
       if (manager) {
@@ -1912,7 +1918,7 @@ export class CodexAdapter implements ProviderAdapter {
     };
     this.sessions.set(input.threadId, session);
     if (!input.ephemeral) {
-      this.lastStartInput.set(input.threadId, { ...input, codexGoal: undefined });
+      this.lastStartInput.set(input.threadId, { ...input, codexGoal: undefined, codexQuestionThreadId: undefined });
     }
 
     // Emit system init
@@ -1952,6 +1958,7 @@ export class CodexAdapter implements ProviderAdapter {
 	        prompt: input.prompt,
 	        attachments: input.attachments,
 	        model: input.model || model,
+	        codexQuestionThreadId: input.codexQuestionThreadId,
 	        codexExecutionMode: input.codexExecutionMode,
 	        codexPermissionMode: input.codexPermissionMode,
 	        codexReasoningEffort: input.codexReasoningEffort,
@@ -1968,6 +1975,11 @@ export class CodexAdapter implements ProviderAdapter {
       status: 'running',
       model,
     };
+  }
+
+  async steerQuestion(question: CodexAsyncQuestion, text: string): Promise<'steered' | 'ended'> {
+    const manager = this.runtimeManagers.get(question.sessionId);
+    return manager ? manager.steerQuestion(question, text) : 'ended';
   }
 
   hasActiveGoalTurn(threadId: string): boolean {
@@ -2004,6 +2016,10 @@ export class CodexAdapter implements ProviderAdapter {
 
   async sendTurn(input: ProviderSendTurnInput): Promise<void> {
     let session = this.sessions.get(input.threadId);
+    if (input.codexQuestionThreadId && (!session || session.providerThreadId !== input.codexQuestionThreadId ||
+        this.hasActiveGoalTurn(input.threadId))) {
+      throw new Error('The Codex thread changed before the answer could start a turn.');
+    }
 
     // Auto-rebuild after auth recovery: handleAuthFailure() clears sessions but
     // keeps lastStartInput, so a resend can transparently reattach to a fresh

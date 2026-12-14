@@ -23,6 +23,9 @@ import { parseTurnReport, type TurnReport } from '../shared/turn-report';
 import { setShortcutCaptureActive } from './libs/keyboard-shortcuts';
 import { getSystemFonts, getSystemFontFamilies } from './libs/system-fonts';
 import { getAppPreferences, setAppPreferences, getTerminalShellOptions, trackTaskPowerState } from './libs/app-preferences';
+import { replyToCodexQuestion } from './ipc/codex-question';
+import type { CodexQuestionReply } from '../shared/codex-async-questions';
+import { CodexAdapter } from './libs/provider/codex-adapter';
 import { setupSessionGoalIPC, getCachedSessionGoal, publishSessionGoal, rejectSessionGoalStart } from './ipc/session-goal';
 import { setupWorkflowIPC } from './ipc/workflows';
 import { WorkflowService } from './libs/workflow/workflow-service';
@@ -6627,6 +6630,15 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   setPagesChangedListener((pageId) => broadcast(mainWindow, { type: 'pages.changed', payload: { pageId, at: Date.now() } }));
   setupPagesIPC();
   automationScheduler.start();
+  ipcMainHandle('reply-to-codex-question', (_, reply: CodexQuestionReply) =>
+    replyToCodexQuestion(reply, {
+      blocked: id => sessionDispatchLeases.has(id) || stoppingCodexSessions.has(id) ||
+        hasActiveDelegationForParent(id) || Boolean(sessionStates.get(id)?.pendingPermissions.size) ||
+        Boolean(mainBotSwitchPromise && mainBotSession()?.id === id),
+      start: (sessionId, prompt, question) => handleSessionContinue(mainWindow,
+        { sessionId, prompt, provider: 'codex' }, { questionThreadId: question.threadId }, 'user'),
+      emit: event => broadcast(mainWindow, event),
+    }));
   setupSessionGoalIPC({
     changeClaudeGoal: async (sessionId, action, settings) => {
       const session = sessions.getSession(sessionId);
@@ -11477,10 +11489,17 @@ const sessionDispatchLeases = new Set<string>();
  * need of a restart, and ran the stopped message on a new one.
  */
 const stoppedDispatches = new Set<string>();
+interface ContinueOptions {
+  hideGoalPrompt?: boolean;
+  silentHandoff?: boolean;
+  /** A reply to a finished question may start a turn but never steer. */
+  questionThreadId?: string;
+}
+
 async function handleSessionContinue(
   mainWindow: BrowserWindow,
   payload: SessionContinuePayload,
-  internal?: { hideGoalPrompt?: boolean; silentHandoff?: boolean },
+  internal?: ContinueOptions,
   /** Who wrote the prompt. Only the composer's client event says `user`. */
   origin: PromptOrigin = 'app',
 ): Promise<boolean> {
@@ -11551,7 +11570,7 @@ async function handleSessionContinue(
 async function handleSessionContinueImpl(
   mainWindow: BrowserWindow,
   payload: SessionContinuePayload,
-  internal?: { hideGoalPrompt?: boolean; silentHandoff?: boolean },
+  internal?: ContinueOptions,
 ): Promise<boolean> {
   const {
     sessionId,
@@ -11973,6 +11992,15 @@ async function handleSessionContinueImpl(
     });
   }
 
+  if (internal?.questionThreadId) {
+    const current = sessions.getSession(sessionId);
+    const adapter = getProviderService().getAdapter('codex');
+    if (nextProvider !== 'codex' || current?.provider !== 'codex' ||
+        current.codex_session_id !== internal.questionThreadId || current.status === 'running' ||
+        stoppingCodexSessions.has(sessionId) || stoppedDispatches.has(sessionId) ||
+        (adapter instanceof CodexAdapter && adapter.hasActiveGoalTurn(sessionId))) return false;
+  }
+
   if (providerChanged) {
     sessions.updateSessionProvider(sessionId, nextProvider);
   }
@@ -12022,7 +12050,10 @@ async function handleSessionContinueImpl(
   const isSilentHandoff = Boolean(internal?.silentHandoff && session.session_role === 'main');
   sessions.updateSessionStatus(sessionId, 'running');
   const hideGoalPrompt = internal?.hideGoalPrompt && nextProvider === 'claude' && parseGoalInput(prompt, false).isGoal;
-  if (!hideGoalPrompt && !isSilentHandoff) sessions.updateLastPrompt(sessionId, outgoingPrompt);
+  // Question replies are echoed by their IPC handler after Codex accepts
+  // them. A rejected start must not leave a phantom reply in the transcript.
+  const echoPrompt = !hideGoalPrompt && !isSilentHandoff && !internal?.questionThreadId;
+  if (echoPrompt) sessions.updateLastPrompt(sessionId, outgoingPrompt);
   // Claude: a deferred prompt's id on the SDK wire (its uuid, echoed by the
   // runner): how the CLI's lifecycle frames and the turn ledger name it.
   const nextClaudePromptId = claudeDeferred ? uuidv4() : undefined;
@@ -12068,7 +12099,7 @@ async function handleSessionContinueImpl(
 
   // 广播用户 prompt（在运行时检查之前，让用户消息立即显示）
   let persistedUserPrompt: Extract<StreamMessage, { type: 'user_prompt' }> | undefined;
-  if (!hideGoalPrompt && !isSilentHandoff) {
+  if (echoPrompt) {
     const createdAt = Date.now();
     broadcast(mainWindow, {
       type: 'stream.user_prompt',
@@ -12316,7 +12347,9 @@ async function handleSessionContinueImpl(
       // Unconditional full envelope — per-provider assembly here is how
       // grok's permission-mode switch got silently dropped. Non-active
       // providers' fields are undefined by construction of the next* locals.
+      const nextCodexQuestionThreadId = internal?.questionThreadId;
       const sendOptions = buildWarmSendOptions({
+        codexQuestionThreadId: nextCodexQuestionThreadId,
         codexExecutionMode: nextCodexExecutionMode,
         codexPermissionMode: nextCodexPermissionMode,
         codexReasoningEffort: nextCodexReasoningEffort,
@@ -12347,7 +12380,7 @@ async function handleSessionContinueImpl(
       // A steer keeps the live turn on the model it started with.
       const sendModel = claudePlan ? claudePlan.sendModel : nextModel;
       if (claudePlan) existingEntry.claudeModel = sendModel;
-      existingEntry.handle.send(
+      const dispatched = existingEntry.handle.send(
         runnerPrompt,
         outgoingAttachments,
         sendModel,
@@ -12355,6 +12388,7 @@ async function handleSessionContinueImpl(
         nextProvider === 'codex' ? codexMentions : undefined,
         sendOptions
       );
+      if (nextCodexQuestionThreadId && !(await dispatched)) return false;
       if (nextProvider === 'codex') {
         existingEntry.codexExecutionMode = nextCodexExecutionMode;
         existingEntry.codexPermissionMode = nextCodexPermissionMode;
@@ -12570,8 +12604,10 @@ async function handleSessionContinueImpl(
     nextAntigravityPermissionMode ?? (nextProvider === 'antigravity' ? normalizeAntigravityPermissionMode(session.antigravity_permission_mode) : undefined),
     nextAntigravityThoughtLevel,
     nextEmbeddedResources,
-    isSilentHandoff
+    isSilentHandoff,
+    internal?.questionThreadId
   );
+  if (internal?.questionThreadId) return (await runnerHandles.get(sessionId)?.handle.questionAccepted) === true;
   return true;
 }
 
@@ -12630,7 +12666,8 @@ function startRunner(
   antigravityPermissionMode?: import('../shared/types').AntigravityPermissionMode,
   antigravityThoughtLevel?: string,
   embeddedResources?: import('./libs/provider/types').ProviderEmbeddedResource[],
-  silentHandoff = false
+  silentHandoff = false,
+  codexQuestionThreadId?: string
 ): void {
   if (!session) return;
 
@@ -12717,6 +12754,7 @@ function startRunner(
   }
 
   const handle = runAgentLoop({
+    codexQuestionThreadId,
     codexGoal: provider === 'codex' ? codexGoal : undefined,
     prompt,
     claudePromptId: provider === 'claude' ? claudePromptId : undefined,
