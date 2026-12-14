@@ -165,7 +165,11 @@ app.whenReady().then(async()=>{
   await click(slider);await focusSlider();await press('Home','qa.efforts.codex','low');
   await clickUntil('[aria-label="Reset reasoning to default"]','qa.efforts.codex','high','reset returns to the default effort');
   const fastBtnRect=await js('(()=>{const r=document.querySelector(\'[aria-label="Fast mode"]\').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');
-  win.webContents.sendInputEvent({type:'mouseMove',x:fastBtnRect.x,y:fastBtnRect.y});
+  // Wait for Chromium to deliver the pointer movement in the hidden window.
+  // Check the hover target separately from the tooltip's delayed appearance.
+  for(const x of [fastBtnRect.x-3,fastBtnRect.x])
+   await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x,y:fastBtnRect.y,button:'none',buttons:0});
+  assert.ok(await js('document.querySelector(\'[aria-label="Fast mode"]\').matches(":hover")'),'pointer reaches Fast mode');
   await settle('document.querySelector(".effort-picker-fast-tooltip-title")?.textContent','2x speed','fast mode hover shows speed tooltip');
   assert.equal(await js('document.querySelector(".effort-picker-fast-tooltip-subtitle")?.textContent'),'Increased usage');
   await clickUntil('[aria-label="Fast mode"]','qa.fast',true,'fast mode turns on');
