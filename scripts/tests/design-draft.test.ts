@@ -78,6 +78,36 @@ async function main() {
   assert.deepEqual(drafts.map((d) => [d.boards[0].html, d.boards[0].complete]), [['<h1>Ho', false], ['<h1>Home</h1>', true]]);
 }
 
+// Placement-only argument deltas must reach the canvas even after the HTML arrived.
+{
+  const events: DesignDraftMessage[] = [];
+  const tracker = new WidgetDraftTracker(m => m.type === 'design_draft' && events.push(m), 2);
+  const send = (row: string) => tracker.replaceFields('late', {
+    documentId: 'd', operationId: 'op',
+    operations: [{ type: 'add', pageId: 'b', row, html: '<main>Preview</main>' }],
+  }, 'design_update');
+  const saved: DesignBoard[] = [
+    { id: 'first', name: 'One', html: '', x: 4000, y: 20, width: 1000, height: 600, contentRevision: 1, placementRevision: 1 },
+    { id: 'anchor', name: 'Two', html: '', pageId: 'b', x: -20, y: -40, width: 500, height: 300, contentRevision: 1, placementRevision: 1 },
+  ];
+  const pages = [{ id: 'a', name: 'First' }, { id: 'b', name: 'Next' }];
+  send('anch');
+  await wait(10);
+  assert.equal(boardsWithDrafts(saved, events, pages).length, 2, 'unfinished anchor never falls back to the first page');
+  send('anchor');
+  await wait(10);
+  assert.equal(events.length, 2);
+  assert.equal(events[1].operationId, 'op');
+  const preview = boardsWithDrafts(saved, [events[1]], pages).at(-1)!;
+  assert.deepEqual([preview.pageId, preview.x, preview.y], ['b', 560, -40]);
+  tracker.end('late');
+  const creating = designDraftFromArgs({ operations: [
+    { type: 'canvas', pages }, { type: 'add', pageId: 'b', row: 'new', html: '<main/>' },
+  ] }, null, true);
+  assert.equal(boardsWithDrafts(saved, [{ type: 'design_draft', toolUseId: 'new-page', ...creating }], pages.slice(0, 1)).length, 2,
+    'wait for a new page to commit instead of leaking its draft onto the first page');
+}
+
 // The canvas: rewrites show new HTML in place, adds appear right of everything.
 {
   const board = (id: string, x: number, width = 1440): DesignBoard => ({ id, name: id, x, y: 0, width, height: 900, contentRevision: 3, placementRevision: 1, html: `<p>${id}</p>` });
@@ -111,8 +141,19 @@ async function main() {
   store.put('s1', msg('b', 'des_1', false));
   store.put('s1', msg('c', 'des_2', true));
   assert.deepEqual(selectDesignDrafts(useDesignDraftStore.getState(), 's1', 'des_1').map((d) => d.toolUseId), ['a', 'b']);
-  useDesignDraftStore.getState().settle('des_1');
+  useDesignDraftStore.getState().settle('des_1', 's1');
   assert.deepEqual(selectDesignDrafts(useDesignDraftStore.getState(), 's1').map((d) => d.toolUseId), ['b', 'c'], 'unfinished and other designs stay');
+  store.put('s1', { ...msg('x', 'des_1', true), operationId: 'op' });
+  store.put('s1', { ...msg('y', 'des_1', true), operationId: 'other' });
+  store.put('s2', { ...msg('z', 'des_1', true), operationId: 'op' });
+  store.settle('des_1', 's1', 'op');
+  const ids = (session: string) => selectDesignDrafts(useDesignDraftStore.getState(), session, 'des_1').map(d => d.toolUseId);
+  store.put('s1', { ...msg('retry', 'des_1', true), operationId: 'op' });
+  assert.deepEqual(ids('s1'), ['b', 'y'], 'a retry of a saved operation never draws another board');
+  assert.deepEqual(ids('s2'), ['z']);
+  store.finish('s1', 'y');
+  assert.deepEqual(ids('s1'), ['b'], 'rejected or replayed write with no change event');
+  store.clear('s2');
   useDesignDraftStore.getState().clear('s1');
   assert.equal(selectDesignDrafts(useDesignDraftStore.getState(), 's1').length, 0);
 }

@@ -1,3 +1,4 @@
+import type { DesignAddPlacement, DesignPage } from './design-types';
 import type { ComputerUseGrantView, ComputerUseLiveFrame, ComputerUseMediaRef } from './computer-use';
 import type { ReviewComment, ReviewCommentSide } from './review-comments';
 export type { ReviewComment, ReviewCommentSide };
@@ -1315,16 +1316,21 @@ export interface BubbleRewindInput {
   dryRun?: boolean;
 }
 
+/** Geometry needed to place later adds in a mixed batch. Never apply these edits to the saved boards. */
+export type DesignDraftLayout =
+  | { index: number; op: 'canvas'; pages: DesignPage[] }
+  | { index: number; op: 'remove' | 'duplicate'; boardId: string }
+  | ({ index: number; op: 'placement'; boardId: string } & DesignAddPlacement)
+  | ({ index: number; op: 'blank' } & DesignAddPlacement);
+
 /** One board of a design call still being written (see `design_draft`). */
-export interface DesignDraftBoard {
+export interface DesignDraftBoard extends DesignAddPlacement {
   /** The operation index in the call. */
   index: number;
   /** add: a new board; content: new HTML for an existing one. */
   op: 'add' | 'content';
   boardId?: string;
   name?: string;
-  width?: number;
-  height?: number;
   html: string;
   /** The model finished writing this board's HTML. */
   complete: boolean;
@@ -2387,7 +2393,7 @@ export type StreamMessage =
   // A design_create / design_update call's boards while the model is still
   // writing them. Transient like widget drafts: the canvas draws them until
   // the call's real version lands.
-  | (StreamMessageBase & { type: 'design_draft'; toolUseId: string; documentId?: string; title?: string; boards: DesignDraftBoard[] })
+  | (StreamMessageBase & { type: 'design_draft'; toolUseId: string; documentId?: string; operationId?: string; layout?: DesignDraftLayout[]; title?: string; boards: DesignDraftBoard[] })
   | (StreamMessageBase & { type: 'mcp_status'; servers: McpServerStatus[] });
 
 // 简化的 Anthropic API 类型

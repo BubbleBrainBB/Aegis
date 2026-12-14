@@ -8,6 +8,8 @@ import { FONT_LIBRARY } from './font-library';
 export const DESIGN_GUIDE_TOPICS = ['treatment', 'options', 'structure', 'components', 'decks', 'tokens', 'type', 'color', 'avoid', 'content', 'review'] as const;
 export type DesignGuideTopic = (typeof DESIGN_GUIDE_TOPICS)[number];
 
+export const BOARD_ROW_GUIDE = 'Start each new design round with design_update add row:"new". Put pageId, row and size before html. For more alternatives in that round, even in a later message, set row to an existing board id from that row on the same page (use boards[].id from design_read or the last result). In one batch row:"previous" continues the preceding add on that page. Omit row for explicit x/y.';
+
 const sections: Record<DesignGuideTopic, string> = {
   treatment: `## Read the request first
 Decide the treatment before drawing anything. When the user names a direction, their words win over everything here.
@@ -40,14 +42,18 @@ Precedence: the user's words, then the style guide in <design_context>, then the
 - Responsive variants are separate boards with the same content, not a squeezed copy.
 - When a screen should read as a real device or app (a flow, a concept, a presentation), frame it with design_starter (ios-phone, android-phone, browser-window, macos-window) and design only what goes in its content layer. Never hand-draw bezels, status bars, browser toolbars or title bars; a half-right frame cheapens the whole board. A bare board at the device size is fine when the user just wants the screen.
 - When <design_context> asks for several variations, make that many boards side by side, each a distinct direction, named "Home · A", "Home · B". That is for whole-page directions; a question about one part of a screen gets an option sheet (see Option sheets).
+- ${BOARD_ROW_GUIDE}
+- Decide from the requested change. A fresh exploration starts below the page. "Add C beside A and B" continues their row. Revise an existing board in place. Never infer rounds from titles, counts or the visible viewport.
 - Build one board at a time: add it, preview it, then do the next.
 - Settle the hero before building below it: for long landing or editorial pages, establish the nav and hero cleanly (and preview early when the visual direction is new) so palette, type contrast and atmosphere lock in before propagating through the rest of the page.
+- When fitting sizes, wait for the fitted result before adding a neighboring board.
 - Fit boards to their content: pass fitToContent ("height" for scrolling pages, "both" for standalone cards/components) on design_update instead of guessing pixel heights that clip content or leave dead space below.
 - For several pages, finish one representative board first and settle its type, spacing and components there; then build the others from it.
 - A new design from an open-ended request starts with one focused round of questions (purpose and audience, visual direction, fidelity, how many variations and of what), asked with your question tool when you have one; end your turn and build from the answers. Skip it when the request already settles these, or for a change to existing boards.
 - Later, when something is unclear but doesn't change the goal, make a sensible assumption, say it in one line, and keep going. Ask only when the answer would change what you build.`,
   options: `## Option sheets
 When the user asks how one part of a screen should look or work ("how should the three pages switch", "how should the selected option show"), or a local decision has several good answers, don't settle it silently: lay the candidates out on one option sheet, so they can compare them and mix parts.
+- ${BOARD_ROW_GUIDE}
 - One board per round, about 1200 wide, height following the content. Name it with the round number, the question and the options in brief, within 120 characters: "Round 1 · Settings page switching (1a title tabs · 1b More row · 1c cards)".
 - Open with the question as a heading and a short paragraph: what is wrong now, what stays fixed in every option, and which one you would pick and why, if you have a view.
 - Give every option a stable id, round number plus letter (1a, 1b, 1c…), as a small badge on its card. Ids never change and are never reused; use them in chat ("1b") and expect the user to.

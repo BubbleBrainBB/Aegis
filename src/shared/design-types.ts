@@ -149,8 +149,17 @@ export type DesignSummary = Pick<
   /** In list(): whether the asking chat is one of the design's chats. */
   member?: boolean;
 };
+export interface DesignAddPlacement {
+  pageId?: string;
+  /** "new", "previous" (same batch and page), or an existing board id. Exclusive with x/y. */
+  row?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
 export type DesignOperation =
-  | {
+  | (DesignAddPlacement & {
       type: "add";
       name?: string;
       html?: string;
@@ -158,13 +167,7 @@ export type DesignOperation =
       js?: string;
       /** The board's props definition. */
       props?: Record<string, unknown>;
-      /** Canvas position; defaults to the right of the existing boards. */
-      x?: number;
-      y?: number;
-      width?: number;
-      height?: number;
-      pageId?: string;
-    }
+    })
   | { type: "patch"; boardId: string; expectedRevision: number; find: string; replace: string }
   | {
       type: "content";
@@ -205,6 +208,8 @@ export interface DesignUpdate {
 }
 export interface DesignEvent {
   sessionId: string;
+  /** Match a committed write to its own streaming draft. */
+  operationId?: string;
   documentId: string;
   title: string;
   revision: number;

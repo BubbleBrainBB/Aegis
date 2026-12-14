@@ -373,16 +373,21 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   const drafts = useDesignDraftStore(useShallow((s) => selectDesignDrafts(s, sessionId, doc?.id ?? "")));
   const writing = !historical && drafts.length > 0;
   const canvasBoards = useMemo(
-    () => (doc ? (historical ? doc.boards : boardsWithDrafts(doc.boards, drafts)).filter(board => designPageId(doc, board) === activePageId).map(board => tweakPreview?.boardId === board.id && tweakPreview.revision === board.contentRevision ? { ...board, html: tweakPreview.html } : board) : []),
+    () => (doc ? (historical ? doc.boards : boardsWithDrafts(doc.boards, drafts, doc.pages)).filter(board => designPageId(doc, board) === activePageId).map(board => tweakPreview?.boardId === board.id && tweakPreview.revision === board.contentRevision ? { ...board, html: tweakPreview.html } : board) : []),
     [doc, drafts, historical, activePageId, tweakPreview],
   );
-  // A board the agent starts writing comes into view.
-  const seenDraftBoards = useRef(new Set<string>());
+  // Follow a new draft, including a placement that arrives after its HTML.
+  // Further HTML deltas at the same location must not interrupt a pan.
+  const seenDraftBoards = useRef(new Map<string, string>());
   useEffect(() => {
     if (hidden) return;
-    const added = canvasBoards.filter((b) => isDraftBoardId(b.id) && !seenDraftBoards.current.has(b.id));
-    for (const b of added) seenDraftBoards.current.add(b.id);
-    const latest = added.at(-1);
+    const latest = canvasBoards.filter((b) => {
+      if (!isDraftBoardId(b.id)) return false;
+      const location = JSON.stringify([b.pageId, b.x, b.y]);
+      if (seenDraftBoards.current.get(b.id) === location) return false;
+      seenDraftBoards.current.set(b.id, location);
+      return true;
+    }).at(-1);
     if (latest) setFocusTarget({ boardId: latest.id, nonce: Date.now() });
   }, [canvasBoards, hidden]);
   // Hand edits wait while the agent writes, so neither overwrites the other.
@@ -464,11 +469,9 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   useEffect(() => {
     void reload();
     return window.electron.design?.onChanged((e) => {
-      if (
-        e.sessionId !== sessionId ||
-        (documentId && e.documentId !== documentId)
-      )
-        return;
+      // Another chat can change this same page while our add is streaming.
+      // Refresh the shared geometry, but keep the library scoped to its chat.
+      if (documentId ? e.documentId !== documentId : e.sessionId !== sessionId) return;
       void reload();
       if (historyOpen && e.scope !== "comments") void loadHistory();
     });

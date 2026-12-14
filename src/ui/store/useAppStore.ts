@@ -1186,6 +1186,15 @@ export const useAppStore = create<Store>()(
           useDesignDraftStore.getState().put(event.payload.sessionId, event.payload.message);
           break;
         }
+        if (event.payload.message.type === 'user' || event.payload.message.type === 'assistant') {
+          const { message, sessionId } = event.payload;
+          const drafts = useDesignDraftStore.getState();
+          if (drafts.drafts[sessionId] && Array.isArray(message.message.content)) {
+            for (const block of message.message.content) {
+              if (block.type === 'tool_result') drafts.finish(sessionId, block.tool_use_id);
+            }
+          }
+        }
         if (event.payload.message.type === 'system' && event.payload.message.subtype === 'background_tasks') {
           // The running background tasks, replaced whole: live state, not
           // transcript. Every turn opens with an init, so the list must not

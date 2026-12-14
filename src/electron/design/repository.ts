@@ -1,3 +1,4 @@
+import { afterBoardX, DESIGN_COORDINATE_LIMIT, placeAddedBoard } from "../../shared/design-placement";
 import { normalizeBoardName, nextBoardName, copyBoardName } from "../../shared/design-names";
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "crypto";
@@ -39,7 +40,7 @@ const name = z.string().trim().min(1).max(160);
 const id = z.string().min(1).max(200);
 const revision = z.number().int().nonnegative();
 const size = z.number().int().min(100).max(4096);
-const point = z.number().finite().min(-100000).max(100000);
+const point = z.number().finite().min(-DESIGN_COORDINATE_LIMIT).max(DESIGN_COORDINATE_LIMIT);
 const pagesSchema = z.array(z.object({ id, name: z.string().trim().min(1).max(120) }).strict())
   .max(40).refine((pages) => new Set(pages.map((page) => page.id)).size === pages.length, "Page IDs must be unique.");
 const marksSchema = z.array(z.unknown()).max(MAX_DESIGN_MARKS).transform(validateDesignMarks);
@@ -97,6 +98,7 @@ const operations = z
       z
         .object({
           type: z.literal("add"),
+          row: id.optional(),
           name: boardName.optional(),
           html: z.string().optional(),
           js: z.string().max(200_000).optional(),
@@ -750,6 +752,7 @@ export class DesignRepository {
     documentId: string,
     scope: "document" | "comments" | "chats",
     created = false,
+    operationId?: string,
   ) {
     try {
       const row = this.db
@@ -762,6 +765,7 @@ export class DesignRepository {
         title: row.title,
         revision: row.revision,
         created,
+        operationId,
         scope,
       });
     } catch (error) {
@@ -869,7 +873,7 @@ export class DesignRepository {
       committed = true;
       return next;
     })();
-    if (committed) this.emit(sessionId, d.id, "document", d.revision === 1);
+    if (committed) this.emit(sessionId, d.id, "document", d.revision === 1, operationId);
     return d;
   }
   create(
@@ -1216,6 +1220,7 @@ export class DesignRepository {
         if (!meta.summary?.trim()) meta.summary = summarizeOperations(ops, d);
         this.handOutcomes.delete(outcomeKey);
         seenAfter.clear();
+        const added = new Set<string>();
         for (const [index, op] of ops.entries()) {
           if (op.type === "canvas") {
             if (d.revision !== op.expectedRevision) conflict();
@@ -1234,18 +1239,11 @@ export class DesignRepository {
             continue;
           }
           if (op.type === "add") {
-            const firstPage = d.pages?.[0]?.id ?? "page-1";
-            const pageOf = (pageId?: string) => d.pages?.some((page) => page.id === pageId) ? pageId : firstPage;
-            const siblings = d.boards.filter((board) => pageOf(board.pageId) === pageOf(op.pageId));
+            const boardId = `brd_${randomUUID()}`;
             d.boards.push({
-              id: `brd_${randomUUID()}`,
+              id: boardId,
               name: op.name ?? nextBoardName(d.boards),
-              ...(op.pageId !== undefined ? { pageId: op.pageId } : {}),
-              // Each page has its own world: place after that page's boards.
-              x: op.x ?? (siblings.length ? Math.max(...siblings.map((b) => b.x + b.width)) + 80 : 0),
-              y: op.y ?? (siblings.length ? Math.min(...siblings.map(b => b.y)) : 0),
-              width: op.width ?? 880,
-              height: op.height ?? 640,
+              ...placeAddedBoard(d, op, added),
               contentRevision: 1,
               placementRevision: 1,
               html: componentHtml(
@@ -1255,6 +1253,7 @@ export class DesignRepository {
                 op.props,
               ),
             });
+            added.add(boardId);
             continue;
           }
           const b = d.boards.find((b) => b.id === op.boardId);
@@ -1307,7 +1306,7 @@ export class DesignRepository {
               handEdits: { ...(this.handEditsFor(input.documentId, b) ?? { layers: {} }), origin: [b.id, ...(b.handEdits?.origin ?? [])].slice(0, 8) },
               id: `brd_${randomUUID()}`,
               name: copyBoardName(b.name, d.boards),
-              x: b.x + b.width + 80,
+              x: afterBoardX(b),
               contentRevision: 1,
               placementRevision: 1,
             });

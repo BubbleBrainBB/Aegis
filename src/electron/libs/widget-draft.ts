@@ -8,7 +8,7 @@
 import { isShowWidgetToolName } from '../../shared/widget';
 import { DESIGN_UPDATE_TOOL, designToolNameOf } from '../../shared/design-tools';
 import type { StreamMessage } from '../types';
-import type { DesignDraftBoard } from '../../shared/types';
+import type { DesignDraftBoard, DesignDraftLayout } from '../../shared/types';
 
 const THROTTLE_MS = 120;
 
@@ -165,22 +165,40 @@ export function designDraftFromArgs(args: unknown, closed: WeakSet<object> | nul
   const record = args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
   const operations = Array.isArray(record.operations) ? record.operations : [];
   const boards: DesignDraftBoard[] = [];
+  const layout: DesignDraftLayout[] = [];
   operations.forEach((raw, index) => {
     if (!raw || typeof raw !== 'object') return;
     const op = raw as Record<string, unknown>;
+    const geometry = {
+      ...(typeof op.pageId === 'string' ? { pageId: op.pageId } : {}),
+      ...(typeof op.row === 'string' ? { row: op.row } : {}),
+      ...(typeof op.x === 'number' ? { x: op.x } : {}),
+      ...(typeof op.y === 'number' ? { y: op.y } : {}),
+      ...(typeof op.width === 'number' ? { width: op.width } : {}),
+      ...(typeof op.height === 'number' ? { height: op.height } : {}),
+    };
+    if (op.type === 'canvas' && Array.isArray(op.pages)) {
+      const pages = op.pages.filter(p => typeof p?.id === 'string').map(p => ({ id: p.id, name: typeof p.name === 'string' ? p.name : '' }));
+      layout.push({ index, op: 'canvas', pages });
+    } else if ((op.type === 'remove' || op.type === 'duplicate' || op.type === 'placement') && typeof op.boardId === 'string') {
+      layout.push({ index, op: op.type, boardId: op.boardId, ...geometry });
+    } else if (op.type === 'add' && !op.html) {
+      layout.push({ index, op: 'blank', ...geometry });
+    }
     if ((op.type !== 'add' && op.type !== 'content') || typeof op.html !== 'string' || !op.html) return;
     boards.push({
       index,
       op: op.type,
       ...(typeof op.boardId === 'string' ? { boardId: op.boardId } : {}),
       ...(typeof op.name === 'string' ? { name: op.name } : {}),
-      ...(typeof op.width === 'number' ? { width: op.width } : {}),
-      ...(typeof op.height === 'number' ? { height: op.height } : {}),
+      ...geometry,
       html: op.html,
       complete: final || Boolean(closed?.has(op)),
     });
   });
   return {
+    ...(layout.length ? { layout } : {}),
+    ...(typeof record.operationId === 'string' ? { operationId: record.operationId } : {}),
     ...(typeof record.documentId === 'string' ? { documentId: record.documentId } : {}),
     boards,
   };
@@ -283,7 +301,9 @@ export class WidgetDraftTracker {
       const parsed = draft.fields ? { value: draft.fields, closed: null } : parsePartialJson(draft.json);
       const design = designDraftFromArgs(parsed.value, parsed.closed, final);
       if (!design.boards.length) return;
-      const key = JSON.stringify([design.documentId, design.boards.map((b) => [b.index, b.html.length, b.complete, b.name])]);
+      // Providers can send placement fields after the HTML without changing its length.
+      const key = JSON.stringify([design.documentId, design.operationId, design.layout,
+        design.boards.map(({ html, ...fields }) => [fields, html.length])]);
       if (key === draft.sent) return;
       draft.sent = key;
       this.emit({ type: 'design_draft', toolUseId: callId, ...design });

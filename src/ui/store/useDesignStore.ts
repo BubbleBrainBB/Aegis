@@ -240,7 +240,7 @@ export function subscribeDesignChanges() {
     if (event.scope !== "comments") {
       void design.refreshLibrary();
       // The saved version replaces the boards drawn while it was written.
-      useDesignDraftStore.getState().settle(event.documentId);
+      useDesignDraftStore.getState().settle(event.documentId, event.sessionId, event.operationId);
     }
     const store = useAppStore.getState();
     // The Design section's new design shows the canvas its first message made.
