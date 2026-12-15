@@ -53,9 +53,9 @@ export function MainTitlebarRow({
 
   return (
     <div
-      // Collapsed, the 52px rail plus this padding clears the traffic lights.
+      // Keep the controls at the same window offset as in the expanded sidebar.
       className={`aegis-titlebar-row drag-region relative flex h-10 flex-shrink-0 items-center gap-2 pr-2 ${
-        sidebarCollapsed ? 'pl-8' : 'pl-3'
+        sidebarCollapsed ? 'pl-[calc(var(--traffic-lights-inset)-var(--app-rail-width))]' : 'pl-3'
       }`}
       data-main-titlebar
     >

@@ -52,6 +52,7 @@ import { useSidebarViewStore } from '../store/useSidebarViewStore';
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../store/useWorkflowStore';
 import { deriveSidebarSessionState } from '../utils/sidebar-view';
 
+const SIDEBAR_NAV_ICON_CLASS = 'h-[15px] w-[15px]';
 const SIDEBAR_TRIGGER_CLASS =
   'no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] active:scale-95';
 function SidebarToggleIcon({ className }: { className?: string }) {
@@ -500,7 +501,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
         {/* Title bar row over the rail and panel: traffic lights, then the
             toggle and history. Collapsed, the main column's row hosts them. */}
         <div
-          className={`drag-region flex h-10 flex-shrink-0 items-center ${sidebarCollapsed ? '' : 'pl-[84px] pr-2'}`}
+          className={`drag-region flex h-10 flex-shrink-0 items-center ${sidebarCollapsed ? '' : 'pl-[var(--traffic-lights-inset)] pr-2'}`}
         >
           {!sidebarCollapsed ? <TitlebarControls /> : null}
         </div>
@@ -536,7 +537,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
 
               <div className="flex flex-col gap-0.5 px-2 pt-2">
                 <SidebarNavRow
-                  icon={<SquarePen className="h-[15px] w-[15px]" />}
+                  icon={<SquarePen className={SIDEBAR_NAV_ICON_CLASS} />}
                   label="New Task"
                   onClick={() => {
                     goToWorkspace('chat');
@@ -544,13 +545,13 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                   }}
                 />
                 <SidebarNavRow
-                  icon={<Search className="h-[15px] w-[15px]" />}
+                  icon={<Search className={SIDEBAR_NAV_ICON_CLASS} />}
                   label="Search"
                   title={['Search', shortcutLabel('search', shortcuts)].filter(Boolean).join(' · ')}
                   onClick={() => setSearchPaletteOpen(true)}
                 />
                 <SidebarNavRow
-                  icon={<ListChecks className="h-[15px] w-[15px]" strokeWidth={1.5} />}
+                  icon={<ListChecks className={SIDEBAR_NAV_ICON_CLASS} strokeWidth={1.5} />}
                   label="My Tasks"
                   active={activeWorkspace === 'tasks'}
                   badge={needsInputCount}
@@ -599,7 +600,7 @@ const RAIL_BUTTON_CLASS =
 const RAIL_BUTTON_ACTIVE = 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]';
 const RAIL_BUTTON_IDLE =
   'text-[var(--text-muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]';
-const RAIL_ICON = { className: 'h-[18px] w-[18px]', strokeWidth: 1.6 };
+const RAIL_ICON = { className: SIDEBAR_NAV_ICON_CLASS, strokeWidth: 1.6 };
 
 /** The sections the More menu lists; pinned ones also show under the rail's divider. */
 const PINNABLE_SECTIONS: Record<PinnableRailSection, { label: string; icon: typeof GitPullRequest }> = {
@@ -665,7 +666,7 @@ function SidebarRail({
   return (
     <nav
       aria-label="Sections"
-      className="flex h-full w-[52px] flex-shrink-0 flex-col items-center gap-2 pb-1 pt-1"
+      className="flex h-full w-[var(--app-rail-width)] flex-shrink-0 flex-col items-center gap-2 pb-1 pt-1"
     >
       {item('chat', 'Home', <Home {...RAIL_ICON} />, <HomeFilled className={RAIL_ICON.className} />, showRunningDot)}
       {item('pages', 'Pages', <FileText {...RAIL_ICON} />)}

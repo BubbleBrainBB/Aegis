@@ -601,6 +601,8 @@ body {
 }
 
 :root {
+  --app-rail-width: 44px;
+  --traffic-lights-inset: 84px;
   --app-sidebar-panel: color-mix(in srgb, var(--bg-primary) 45%, var(--app-sidebar-surface));
   /* What the icon rail sits on while the sidebar is collapsed. */
   --app-rail-surface: var(--bg-primary);
