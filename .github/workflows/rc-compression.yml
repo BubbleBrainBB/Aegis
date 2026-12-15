@@ -46,7 +46,7 @@ jobs:
             export ELECTRON_BUILDER_COMPRESSION_LEVEL=5
             level=normal
           fi
-          echo "const c=require('./electron-builder.config.cjs'); c.compression='$level'; c.directories.output='$out'; module.exports=c" > bench.cjs
+          echo "const c=require('./electron-builder.config.cjs'); c.dmg={...c.dmg,format:'UDBZ'}; c.compression='$level'; c.directories.output='$out'; module.exports=c" > bench.cjs
           start=$(date +%s)
           node_modules/.bin/electron-builder --config bench.cjs --mac zip dmg --arm64 --prepackaged "$PWD/inputs/Aegis.app" --publish never
           seconds=$(( $(date +%s) - start ))
@@ -56,16 +56,14 @@ jobs:
           xcrun stapler validate "$RUNNER_TEMP/$out/Aegis.app"
           hdiutil verify "$out"/*.dmg
           SCRIPT
-      - name: Normal
-        run: bash "$RUNNER_TEMP/measure" normal
-      - name: Level 5
-        run: bash "$RUNNER_TEMP/measure" fast
-      - name: Maximum
-        run: bash "$RUNNER_TEMP/measure" maximum
+      - name: Level 5 ZIP with UDBZ disk image
+        run: |
+          bash "$RUNNER_TEMP/measure" fast
+          hdiutil imageinfo fast/*.dmg | grep -E 'Format:|Format Description:'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: compression-metrics
+          name: hybrid-metrics
           path: |
             metrics.jsonl
             */latest-mac.yml
