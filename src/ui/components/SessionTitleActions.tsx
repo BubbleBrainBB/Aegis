@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import { toast } from 'sonner';
+import { useAppReducedMotion } from '../hooks/useAppReducedMotion';
 import { useAppStore } from '../store/useAppStore';
 import { useBotOfSession, useBotOfTask } from '../store/useBotStore';
 import { MAIN_BOT_TEAM_ROLE } from '../../shared/main-bot';
@@ -84,6 +86,155 @@ function TaskNumber({ number }: { number: number }) {
   );
 }
 
+const MAIN_BOT_GAZE_RADIUS = 48;
+const MAIN_BOT_GAZE_FALLOFF = 14;
+const MAIN_BOT_GAZE_SCALE_X = 0.12;
+const MAIN_BOT_GAZE_SCALE_Y = 0.085;
+const NON_MOUSE_COOLDOWN_MS = 500;
+
+/**
+ * The main bot's centered face tracks a nearby mouse pointer smoothly and
+ * returns to center when the pointer leaves, keeping the editable title fixed.
+ */
+function MainBotTitle({ session, className }: { session: SessionView | null | undefined; className: string }) {
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = useAppReducedMotion();
+
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    let captionActive = false;
+    let lastNonMouseAt = -Infinity;
+    const rest = () => {
+      captionActive = false;
+      anchor.style.removeProperty('--gaze');
+    };
+    if (reducedMotion) {
+      rest();
+      return;
+    }
+    const header = anchor.closest<HTMLElement>('[data-main-titlebar]') ?? anchor.parentElement;
+    if (!header) return;
+    const listeners = new AbortController();
+    const options: AddEventListenerOptions = { signal: listeners.signal, passive: true };
+
+    const applyPoint = (clientX: number, clientY: number) => {
+      const face = anchor.querySelector<HTMLElement>('[data-bot-avatar]');
+      if (!face) return;
+      // Offsets come from layout, before the face's translation. No moving hit target.
+      const box = anchor.getBoundingClientRect();
+      const x = clientX - box.left - face.offsetLeft - face.offsetWidth / 2;
+      const y = clientY - box.top - face.offsetTop - face.offsetHeight / 2;
+      const distance = Math.hypot(x, y);
+      if (distance >= MAIN_BOT_GAZE_RADIUS) {
+        anchor.style.removeProperty('--gaze');
+        return;
+      }
+      // Soften the last 14 px of the fixed radius instead of snapping at its edge.
+      const weight = Math.min(1, (MAIN_BOT_GAZE_RADIUS - distance) / MAIN_BOT_GAZE_FALLOFF);
+      anchor.style.setProperty(
+        '--gaze',
+        `${x * weight * MAIN_BOT_GAZE_SCALE_X}px ${y * weight * MAIN_BOT_GAZE_SCALE_Y}px`
+      );
+    };
+
+    const followDom = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') {
+        lastNonMouseAt = performance.now();
+        rest();
+        return;
+      }
+      captionActive = false;
+      applyPoint(event.clientX, event.clientY);
+    };
+
+    const handleHeaderLeave = (event: PointerEvent) => {
+      // On Windows, crossing from a `no-drag` child into the surrounding `drag-region`
+      // (`HTCAPTION`) synthesizes a client `pointerleave` with `relatedTarget === null`.
+      // Keep tracking when the main process is actively streaming caption moves.
+      if (captionActive && event.relatedTarget === null) return;
+      rest();
+    };
+
+    const handleDocumentMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') {
+        lastNonMouseAt = performance.now();
+        rest();
+        return;
+      }
+      // Leaving Windows `HTCAPTION` into client content delivers `pointermove` outside
+      // the title bar without firing `pointerleave` on `header`.
+      if (captionActive && !header.contains(event.target as Node | null)) {
+        rest();
+      }
+    };
+
+    const handleDocumentPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') {
+        lastNonMouseAt = performance.now();
+        rest();
+      }
+    };
+
+    header.addEventListener('pointerenter', followDom, options);
+    header.addEventListener('pointermove', followDom, options);
+    header.addEventListener('pointerleave', handleHeaderLeave, options);
+    header.addEventListener('pointercancel', rest, options);
+    document.addEventListener('pointermove', handleDocumentMove, options);
+    document.addEventListener('pointerdown', handleDocumentPointerDown, options);
+    window.addEventListener('blur', rest, options);
+    window.addEventListener('resize', rest, options);
+    document.addEventListener('visibilitychange', rest, options);
+
+    const resizeObserver = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => rest())
+      : null;
+    resizeObserver?.observe(header);
+
+    const unsubscribeTitlebarPointer = window.electron?.onTitlebarPointer?.((event) => {
+      if (event.type === 'leave') {
+        rest();
+        return;
+      }
+      if (performance.now() - lastNonMouseAt < NON_MOUSE_COOLDOWN_MS) {
+        return;
+      }
+      const headerRect = header.getBoundingClientRect();
+      if (
+        event.x < headerRect.left ||
+        event.x > headerRect.right ||
+        event.y < headerRect.top ||
+        event.y > headerRect.bottom
+      ) {
+        rest();
+        return;
+      }
+      captionActive = true;
+      applyPoint(event.x, event.y);
+    });
+
+    return () => {
+      listeners.abort();
+      resizeObserver?.disconnect();
+      unsubscribeTitlebarPointer?.();
+      rest();
+    };
+  }, [reducedMotion]);
+
+  return (
+    <div
+      ref={anchorRef}
+      className="pointer-events-none absolute inset-x-4 bottom-0.5 flex flex-col items-center"
+      data-session-title-actions
+      data-main-bot-title
+      data-titlebar-seamless
+    >
+      <BotAvatar shape="circle" color="black" size={34} className="ring-1 ring-[var(--border)]" />
+      <SessionTitleEditor session={session} className={`pointer-events-auto ${className}`} />
+    </div>
+  );
+}
+
 /**
  * Keep the conversation menu beside its title, including in split panes. The
  * main title bar sets `showMenu={false}` and puts the menu with its other
@@ -106,17 +257,7 @@ export function SessionTitleActions({ session, className = '', showMenu = true, 
 
   // Only the standalone conversation owns the full width of the main title bar.
   if (isMainBot && tasksCrumb && singlePane) {
-    return (
-      <div
-        className="pointer-events-none absolute inset-x-4 bottom-0.5 flex flex-col items-center"
-        data-session-title-actions
-        data-main-bot-title
-        data-titlebar-seamless
-      >
-        <BotAvatar shape="circle" color="black" size={34} className="ring-1 ring-[var(--border)]" />
-        <SessionTitleEditor session={session} className={`pointer-events-auto ${className}`} />
-      </div>
-    );
+    return <MainBotTitle session={session} className={className} />;
   }
 
   const showTasksCrumb = Boolean(session && tasksCrumb && !isMainBot && !bot && !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm');

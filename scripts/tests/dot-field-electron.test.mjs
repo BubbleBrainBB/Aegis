@@ -101,10 +101,14 @@ app.whenReady().then(async()=>{
   assert.equal(await js('('+function mainBotTitleLayout(){
     const row=document.querySelector('[data-main-titlebar]');
     const sheet=row.nextElementSibling.getBoundingClientRect();
+    const anchor=row.querySelector('[data-main-bot-title]');
     const faces=row.querySelectorAll('[data-bot-avatar]');
     const names=row.querySelectorAll('button[aria-label^="Rename conversation"]');
-    if(faces.length!==1||names.length!==1)return false;
-    const face=faces[0].getBoundingClientRect(),name=names[0].getBoundingClientRect();
+    if(!anchor||faces.length!==1||names.length!==1)return false;
+    // Measure resting layout geometry before any hover translate so a stray physical cursor cannot skew centering.
+    const box=anchor.getBoundingClientRect();
+    const face={left:box.left+faces[0].offsetLeft,width:faces[0].offsetWidth,bottom:box.top+faces[0].offsetTop+faces[0].offsetHeight};
+    const name=names[0].getBoundingClientRect();
     const centered=rect=>Math.abs(rect.left+rect.width/2-(sheet.left+sheet.width/2))<1;
     return centered(face)&&centered(name)&&face.bottom<=name.top&&name.bottom<=sheet.top;
   }+')()'),true,'one avatar above the editable name, centered on the chat');

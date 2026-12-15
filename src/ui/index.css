@@ -650,6 +650,32 @@ body {
   }
 }
 
+/* The main bot's centered face follows a nearby mouse pointer and returns smoothly. */
+[data-main-bot-title] [data-bot-avatar] {
+  translate: var(--gaze, 0px 0px);
+  transition: translate 240ms cubic-bezier(0.2, 0.75, 0.3, 1);
+}
+
+[data-main-bot-title][style*='--gaze'] [data-bot-avatar] {
+  transition-duration: 100ms;
+}
+
+/* data-reduce-motion resolves the app setting against the system's; fall back
+   to the media query only before AppearancePreferences has stamped the root. */
+:root[data-reduce-motion='true'] [data-main-bot-title] [data-bot-avatar],
+:root[data-reduce-motion='true'] [data-main-bot-title][style*='--gaze'] [data-bot-avatar] {
+  translate: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion='false']) [data-main-bot-title] [data-bot-avatar],
+  :root:not([data-reduce-motion='false']) [data-main-bot-title][style*='--gaze'] [data-bot-avatar] {
+    translate: none;
+    transition: none;
+  }
+}
+
 /* So does Pages, until its content has scrolled under the row. */
 .aegis-titlebar-row:has([data-pages-titlebar]:not([data-scrolled])) {
   box-shadow: none;

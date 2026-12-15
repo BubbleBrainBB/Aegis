@@ -134,6 +134,9 @@ declare global {
       onEvent: (callback: (event: TerminalEventPayload) => void) => () => void;
     };
     onWindowShellState: (callback: (state: { rounded: boolean; fullScreen: boolean; focused?: boolean }) => void) => () => void;
+    onTitlebarPointer: (
+      callback: (event: { type: 'move'; x: number; y: number } | { type: 'leave' }) => void
+    ) => () => void;
     registerProjectEditorFlushHandler: (
       callback: () => { ok: boolean; message?: string } | Promise<{ ok: boolean; message?: string }>
     ) => () => void;

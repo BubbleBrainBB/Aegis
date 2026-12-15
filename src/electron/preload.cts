@@ -98,6 +98,10 @@ const DESIGN_CHANNELS = {
 
 const PROJECT_EDITOR_FLUSH_REQUEST_CHANNEL = 'project-editor-flush-request';
 const PROJECT_EDITOR_FLUSH_RESPONSE_CHANNEL = 'project-editor-flush-response';
+const TITLEBAR_POINTER_CHANNEL = 'window-titlebar-pointer';
+const TITLEBAR_POINTER_WATCH_CHANNEL = 'window-titlebar-pointer-watch';
+
+let titlebarPointerSubscribers = 0;
 
 type ProjectEditorFlushResult = { ok: boolean; message?: string };
 type ProjectEditorFlushHandler = () => ProjectEditorFlushResult | Promise<ProjectEditorFlushResult>;
@@ -215,6 +219,28 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('window-shell-state', handler);
     return () => {
       ipcRenderer.removeListener('window-shell-state', handler);
+    };
+  },
+
+  onTitlebarPointer: (callback: (event: { type: 'move'; x: number; y: number } | { type: 'leave' }) => void) => {
+    let active = true;
+    const handler = (_: unknown, event: { type: 'move'; x: number; y: number } | { type: 'leave' }) => {
+      callback(event);
+    };
+
+    ipcRenderer.on(TITLEBAR_POINTER_CHANNEL, handler);
+    titlebarPointerSubscribers += 1;
+    if (titlebarPointerSubscribers === 1) {
+      ipcRenderer.send(TITLEBAR_POINTER_WATCH_CHANNEL, true);
+    }
+    return () => {
+      if (!active) return;
+      active = false;
+      ipcRenderer.removeListener(TITLEBAR_POINTER_CHANNEL, handler);
+      titlebarPointerSubscribers = Math.max(0, titlebarPointerSubscribers - 1);
+      if (titlebarPointerSubscribers === 0) {
+        ipcRenderer.send(TITLEBAR_POINTER_WATCH_CHANNEL, false);
+      }
     };
   },
 

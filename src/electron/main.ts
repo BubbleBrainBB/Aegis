@@ -1,5 +1,5 @@
 import { setupSessionWindowsIPC, sessionWindows } from './ipc/session-windows';
-import { app, autoUpdater as nativeUpdater, BrowserWindow, Menu, dialog, shell, ipcMain, nativeTheme, powerMonitor, safeStorage, session } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, Menu, dialog, screen, shell, ipcMain, nativeTheme, powerMonitor, safeStorage, session } from 'electron';
 import { queueSessionLink } from './ipc/session-links';
 import {
   applyWindowMaterial,
@@ -13,6 +13,11 @@ import {
   watchFullScreen,
 } from './window-glass';
 import { isWindowInFront, watchWindowFocus } from './window-focus';
+import {
+  registerTitlebarPointer,
+  setTitlebarPointerWatching,
+  TITLEBAR_POINTER_WATCH_CHANNEL,
+} from './titlebar-pointer';
 import * as fs from 'fs';
 import * as path from 'path';
 import { setupIPCHandlers, cleanup } from './ipc-handlers';
@@ -321,6 +326,7 @@ function registerWindowShellState(win: BrowserWindow): void {
     emit();
   });
   win.webContents.on('did-finish-load', emit);
+  registerTitlebarPointer(win, { screenApi: screen });
 }
 
 function logDevLifecycle(event: string, details?: unknown): void {
@@ -1100,6 +1106,9 @@ app.whenReady().then(() => {
   ipcMainHandle('get-window-shell-state', async event => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win ? getWindowShellState(win) : { rounded: process.platform === 'darwin', fullScreen: false, focused: true };
+  });
+  ipcMainOn(TITLEBAR_POINTER_WATCH_CHANNEL, (event, watching: unknown) => {
+    setTitlebarPointerWatching(event.sender.id, watching === true);
   });
   ipcMainHandle('set-theme', async (_event, theme: 'light' | 'dark' | 'system', look?: { variant?: unknown; background?: unknown; material?: unknown }) => {
     nativeTheme.themeSource = theme;
