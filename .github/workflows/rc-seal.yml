@@ -1,0 +1,86 @@
+name: RC seal and replay
+on:
+  push:
+    branches: [test/aegis-rc-bench-1215]
+    paths: [.github/workflows/rc-seal.yml, .github/rc/pins.json, .github/rc/fetch.py]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  seal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: workflow
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: 010e384afcba98611e149856bd0165455b9d45f1
+          persist-credentials: false
+      - name: Check the eight exact jobs and four immutable artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp -R workflow/.github/rc audit
+          cd candidate
+          python3 ../audit/fetch.py
+      - name: Verify and seal update set
+        working-directory: candidate
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          env GITHUB_SHA="$(git rev-parse HEAD)" python3 .github/rc/stage.py seal
+          cp ../audit/pins.json .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt
+          if-no-files-found: error
+          path: |
+            candidate/receipt.json
+            candidate/pins.json
+            candidate/staged/latest*.yml
+            candidate/staged/*.blockmap
+  replay:
+    needs: seal
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: workflow
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: 010e384afcba98611e149856bd0165455b9d45f1
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: receipt
+          path: candidate/receipt
+      - name: Retrieve the approved files by ID without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp -R workflow/.github/rc audit
+          cd candidate
+          cmp receipt/pins.json ../audit/pins.json
+          python3 ../audit/fetch.py
+      - name: Stop at the public upload boundary
+        working-directory: candidate
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          env GITHUB_SHA="$(git rev-parse HEAD)" python3 .github/rc/stage.py check
+          for feed in latest.yml latest-linux.yml latest-mac.yml; do
+            cmp "receipt/staged/$feed" "staged/$feed"
+          done
+          echo 'READY: 15 files, identical bytes, no public upload'
+      - name: Confirm that a changed approval SHA is rejected
+        working-directory: candidate
+        run: |
+          mv staged verified
+          if python3 .github/rc/stage.py check 2>failure.log; then exit 1; fi
+          grep -F 'ValueError: candidate mismatch' failure.log
