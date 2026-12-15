@@ -1,4 +1,4 @@
-name: RC x64 retry
+name: RC Mac fast package
 on:
   push:
     branches: [test/aegis-rc-bench-1215]
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-26, key: x64}
+          - {os: macos-26, key: arm64}
 
 
     steps:
@@ -141,12 +141,14 @@ jobs:
           test -f "$npm_execpath"
           export npm_execpath
           node "$npm_execpath" --version
+          echo "const c=require('./.github/rc/mac.cjs'); c.dmg={...c.dmg, format:'UDBZ'}; module.exports=c" > rc-mac.cjs
+          export ELECTRON_BUILDER_COMPRESSION_LEVEL=5
           for attempt in 1 2; do
-            if node_modules/.bin/electron-builder --config .github/rc/mac.cjs --mac zip dmg --"$RC_ARCH" --publish never; then
+            if node_modules/.bin/electron-builder --config rc-mac.cjs --mac zip dmg --"$RC_ARCH" --publish never; then
               exit 0
             fi
             if [ "$attempt" = 2 ]; then exit 1; fi
-            echo "::warning::Retrying only the Intel package after failure"
+            echo "::warning::Retrying only the selected architecture after failure"
             sleep 20
           done
         env:
@@ -210,8 +212,9 @@ jobs:
           spctl --assess --type execute --verbose "$app"
           target="$RC_ARCH"
           if [ "$target" = x64 ]; then target=x86_64; fi
-          lipo -verify_arch "$target" "$app/Contents/MacOS/Aegis"
+          lipo -archs "$app/Contents/MacOS/Aegis" | grep -w "$target"
           hdiutil verify release/*-"$RC_ARCH"-mac.dmg
+          hdiutil imageinfo release/*-"$RC_ARCH"-mac.dmg | grep -E "Format: +UDBZ"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
