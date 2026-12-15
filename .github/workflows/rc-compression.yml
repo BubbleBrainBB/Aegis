@@ -1,0 +1,72 @@
+name: RC compression control
+on:
+  push:
+    branches: [test/aegis-rc-bench-1215]
+    paths: [.github/workflows/rc-compression.yml, .github/rc/compare.cjs]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: macos-15
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify pinned inputs and signed app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir inputs
+          for v in 0.1.9 0.1.10; do
+            gh release download "v$v" -p "Aegis-$v-arm64-mac.zip*" -D inputs
+          done
+          shasum -a 256 -c <<'HASHES'
+          598da6998ffdb1dc9d4e253ca21ccc4568cce3f9cdaa1b509da0eb6f8e2c2c83  inputs/Aegis-0.1.9-arm64-mac.zip
+          fe7811c451dbde24c4d57a417b93029434b3c61b373a7a9f18ff6beb26fb2cf6  inputs/Aegis-0.1.9-arm64-mac.zip.blockmap
+          8ac1bc1e619fa94501ada70f9eecf0095dede3c126bf85711069c7edc99b0fb8  inputs/Aegis-0.1.10-arm64-mac.zip
+          5b62951a178da93058804746bc5facadafdf38533f91da331a9d8aeab41f98ee  inputs/Aegis-0.1.10-arm64-mac.zip.blockmap
+          HASHES
+          ditto -x -k inputs/Aegis-0.1.10-arm64-mac.zip inputs
+          codesign --verify --deep --strict inputs/Aegis.app
+          xcrun stapler validate inputs/Aegis.app
+          node .github/rc/compare.cjs inputs 0
+      - name: Prepare identical packaging commands
+        run: |
+          cat > "$RUNNER_TEMP/measure" <<'SCRIPT'
+          set -euo pipefail
+          level=$1
+          out=$1
+          if [ "$1" = fast ]; then
+            export ELECTRON_BUILDER_COMPRESSION_LEVEL=5
+            level=normal
+          fi
+          echo "const c=require('./electron-builder.config.cjs'); c.compression='$level'; c.directories.output='$out'; module.exports=c" > bench.cjs
+          start=$(date +%s)
+          node_modules/.bin/electron-builder --config bench.cjs --mac zip dmg --arm64 --prepackaged "$PWD/inputs/Aegis.app" --publish never
+          seconds=$(( $(date +%s) - start ))
+          node .github/rc/compare.cjs "$out" "$seconds"
+          ditto -x -k "$out"/*.zip "$RUNNER_TEMP/$out"
+          codesign --verify --deep --strict "$RUNNER_TEMP/$out/Aegis.app"
+          xcrun stapler validate "$RUNNER_TEMP/$out/Aegis.app"
+          hdiutil verify "$out"/*.dmg
+          SCRIPT
+      - name: Normal
+        run: bash "$RUNNER_TEMP/measure" normal
+      - name: Level 5
+        run: bash "$RUNNER_TEMP/measure" fast
+      - name: Maximum
+        run: bash "$RUNNER_TEMP/measure" maximum
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compression-metrics
+          path: |
+            metrics.jsonl
+            */latest-mac.yml
+            */*.blockmap
