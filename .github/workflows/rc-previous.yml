@@ -1,0 +1,44 @@
+name: RC previous update baseline
+on:
+  push:
+    branches: [test/aegis-rc-bench-1215]
+    paths: [.github/workflows/rc-previous.yml]
+permissions:
+  contents: read
+jobs:
+  previous:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Check signed, unmodified v0.1.9 payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.9 -p 'Aegis-0.1.9-arm64-mac.zip'
+          echo '598da6998ffdb1dc9d4e253ca21ccc4568cce3f9cdaa1b509da0eb6f8e2c2c83  Aegis-0.1.9-arm64-mac.zip' | shasum -a 256 -c -
+          ditto -x -k Aegis-0.1.9-arm64-mac.zip inputs
+          codesign --verify --deep --strict inputs/Aegis.app
+          xcrun stapler validate inputs/Aegis.app
+      - name: Model an earlier install made at the same compression setting
+        run: |
+          for out in normal fast; do
+            if [ "$out" = fast ]; then export ELECTRON_BUILDER_COMPRESSION_LEVEL=5; fi
+            echo "const c=require('./electron-builder.config.cjs'); c.extraMetadata.version='0.1.9'; c.compression='normal'; c.directories.output='$out'; module.exports=c" > bench.cjs
+            node_modules/.bin/electron-builder --config bench.cjs --mac zip --arm64 --prepackaged "$PWD/inputs/Aegis.app" --publish never
+            shasum -a 256 "$out"/*.zip
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: previous-sidecars
+          path: |
+            */latest-mac.yml
+            */*.blockmap
+          if-no-files-found: error
