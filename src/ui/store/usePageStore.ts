@@ -15,12 +15,19 @@ export interface PageCommentAsk {
   sessionId: string;
 }
 
+type PageReadingPosition = {
+  scrollTop: number;
+  anchor: { pos: number; offset: number; revision: number } | null;
+};
+
 type PageState = {
   /** Every page, without its text. */
   pages: PageInfo[];
   loaded: boolean;
   /** The page open in the Pages view; null while it shows all pages. */
   activePageId: string | null;
+  readingPosition: (pageId: string) => PageReadingPosition | undefined;
+  rememberPosition: (pageId: string, position: PageReadingPosition | null) => void;
   /** Pages whose subpages are folded away in the list of all pages. */
   collapsed: string[];
   /** Whether the sidebar is open in Pages. Kept from one visit to the next: it is how pages are moved between. */
@@ -57,6 +64,8 @@ type PageState = {
 };
 
 let loading: Promise<void> | null = null;
+// Local to this renderer. Saving on the way out needs neither a render nor a storage write.
+const readingPositions = new Map<string, PageReadingPosition>();
 
 export const usePageStore = create<PageState>()(
   persist(
@@ -64,6 +73,11 @@ export const usePageStore = create<PageState>()(
       pages: [],
       loaded: false,
       activePageId: null,
+      readingPosition: (pageId) => readingPositions.get(pageId),
+      rememberPosition: (pageId, position) => {
+        if (position && get().pages.some((page) => page.id === pageId)) readingPositions.set(pageId, position);
+        else readingPositions.delete(pageId);
+      },
       collapsed: [],
       sidebarOpen: false,
       setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
@@ -98,6 +112,7 @@ export const usePageStore = create<PageState>()(
         try {
           const pages = await window.electron.pages.list();
           const alive = new Set(pages.map((page) => page.id));
+          for (const id of readingPositions.keys()) if (!alive.has(id)) readingPositions.delete(id);
           set((state) => ({
             pages,
             loaded: true,

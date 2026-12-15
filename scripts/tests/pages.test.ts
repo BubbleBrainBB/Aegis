@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { PageStore, type PageDb } from '../../src/electron/libs/pages/store';
 import { forgetPageFocus, grantCommentWrites, isGrantedCommentWrite, moveCommentGrants, movePageFocus, pageContextText, setPageFocus } from '../../src/electron/libs/pages/focus';
 import { MAIN_BOT_PAGE_TOOLS, PAGE_TOOL_SPECS, createMainBotPageTools, createNativePageTools, createPiPageTools, pageMcpContent, pageToolAnnotations, runPageTool, setPageEditorSource } from '../../src/electron/libs/pages/tools';
+import { usePageStore } from '../../src/ui/store/usePageStore';
 import { describePageEdited, pageAncestors, pageFamilyRows, pageTreeRows, recentPages } from '../../src/ui/utils/page-tree';
 import { isRemotePageImage, pagePreviewBlocks } from '../../src/ui/utils/page-preview';
 import { pageChangesInMessages } from '../../src/ui/utils/page-entries';
@@ -383,6 +384,33 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.deepEqual(recentPages([]), []);
     assert.equal(b.parentId, a.id);
     assert.equal(c.parentId, null);
+  }],
+  ['reading positions follow each page in memory and clear independently at the top', () => {
+    const { make, store } = setup();
+    const a = make('A');
+    const b = make('B');
+    const previous = usePageStore.getState();
+    const { open, readingPosition, rememberPosition } = previous;
+    const position = { scrollTop: 1710, anchor: { revision: a.revision, pos: 86, offset: -7 } };
+    try {
+      usePageStore.setState({ pages: store.list() });
+      open(a.id);
+      rememberPosition(a.id, position);
+      open(b.id);
+      assert.equal(readingPosition(b.id), undefined);
+      rememberPosition(b.id, { scrollTop: 800, anchor: null });
+      open(a.id);
+      assert.deepEqual(readingPosition(a.id), position);
+      rememberPosition(a.id, null);
+      assert.equal(readingPosition(a.id), undefined);
+      assert.equal(readingPosition(b.id)?.scrollTop, 800);
+      const persisted = usePageStore.persist.getOptions().partialize!(usePageStore.getState());
+      assert.doesNotMatch(JSON.stringify(persisted), /scrollTop|readingPosition/);
+    } finally {
+      rememberPosition(a.id, null);
+      rememberPosition(b.id, null);
+      usePageStore.setState(previous, true);
+    }
   }],
   ['the family of a page: the top page it sits under and all under that one', () => {
     const { store, make } = setup();

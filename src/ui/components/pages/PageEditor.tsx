@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
@@ -100,6 +100,7 @@ const versionTime = (at: number) => new Date(at).toLocaleString('en-US', { month
 export function PageEditor({
   page,
   pages,
+  rememberPosition,
   titleHost,
   toolbarHost,
   onAsk,
@@ -108,6 +109,8 @@ export function PageEditor({
 }: {
   page: PageInfo;
   pages: PageInfo[];
+  /** Only the Pages workspace remembers positions; a chat's side panel scrolls independently. */
+  rememberPosition?: boolean;
   /** Where the page's name goes: a pill with the page's menu, and the field to rename it in. */
   titleHost?: HTMLElement | null;
   toolbarHost?: HTMLElement | null;
@@ -438,6 +441,51 @@ export function PageEditor({
       setSteps({ undo: false, redo: false });
     }
   }, []);
+
+  // The canvas arrives with the loaded editor. Its parent scrolls independently
+  // of CodeMirror's own scrollDOM. Restore once so later navigation takes precedence.
+  useLayoutEffect(() => {
+    if (!rememberPosition || !cardsHost) return;
+    const view = viewRef.current;
+    const scroller = cardsHost.closest<HTMLElement>('.aegis-md-main');
+    if (!view || !scroller) return;
+
+    const saved = usePageStore.getState().readingPosition(pageId);
+    let pending = false;
+    if (saved && !scroller.scrollTop && !view.state.selection.main.head) {
+      // Virtualized lines above the viewport may have different estimated heights
+      // on remount. Ask CodeMirror to place the same line at the same offset.
+      const { anchor } = saved;
+      if (anchor && anchor.revision === storedRef.current?.revision && anchor.pos <= view.state.doc.length) {
+        pending = true;
+        view.dispatch({ effects: EditorView.scrollIntoView(anchor.pos, { y: 'start', yMargin: anchor.offset }) });
+        view.requestMeasure({ read: () => { pending = false; } });
+      } else {
+        scroller.scrollTop = saved.scrollTop;
+        view.requestMeasure();
+      }
+    }
+
+    // Layout cleanup runs before detachment, even if the last scroll event is still queued.
+    return () => {
+      if (!scroller.isConnected || !scroller.clientHeight) return;
+      const scrollTop = scroller.scrollTop;
+      const store = usePageStore.getState();
+      if (!scrollTop) {
+        // A second switch before the first measurement must not erase the saved position.
+        if (!pending) store.rememberPosition(pageId, null);
+        return;
+      }
+      const top = scroller.getBoundingClientRect().top;
+      const pos = view.lineBlockAtHeight(top - view.documentTop).from;
+      const coords = view.coordsAtPos(pos);
+      const doc = storedRef.current;
+      store.rememberPosition(pageId, {
+        scrollTop,
+        anchor: coords && doc ? { pos, offset: coords.top - top, revision: doc.revision } : null,
+      });
+    };
+  }, [cardsHost, pageId, rememberPosition]);
 
   const handleText = useCallback(
     (next: string) => {

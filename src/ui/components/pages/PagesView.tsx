@@ -73,6 +73,7 @@ export function PagesView({ codexModelConfig }: { codexModelConfig: CodexModelCo
             key={page.id}
             page={page}
             pages={pages}
+            rememberPosition
             titleHost={titleHost}
             toolbarHost={toolbarHost}
             onAsk={(about: { passage?: string; comment?: PageComment }) => askInPageDock(page, about)}
