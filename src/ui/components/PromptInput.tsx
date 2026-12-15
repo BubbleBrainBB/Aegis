@@ -23,7 +23,7 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from 'react';
-import { ArrowElbowRight, CornerDownRight, MousePointer, Plus, Square, Trash2 } from './icons';
+import { CornerDownRight, MousePointer, Plus, Square, Trash2 } from './icons';
 import { toast } from 'sonner';
 import { isHumanDrivenOnlyProvider } from '../../shared/human-driven-providers';
 import { getSessionReferenceCapabilityError, supportsSessionReferences } from '../../shared/session-links';
@@ -48,6 +48,7 @@ import { useAttachmentImport } from '../hooks/useAttachmentImport';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
 import { TaskMentionMenu } from './TaskMentionMenu';
+import { TaskReferenceText } from './TaskReference';
 import { RemoteModelControl, RemotePermissionControl, useRemoteSelection } from './RemoteAgentPicker';
 import { useRemoteTarget } from '../hooks/useRemoteHosts';
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from './ComposerPromptEditor';
@@ -1734,14 +1735,12 @@ export function PromptInput({
         {queuedMessages.length > 0 ? (
           // Codex-Desktop-style queue bar: a card tucked BEHIND the composer
           // (the composer's top edge overlaps its extra bottom padding), one
-          // row per queued message with a branch glyph, a plain-text Steer
-          // action, and a flat trash button.
+          // row per queued message with trailing Steer and remove actions.
           <div className="-mb-4 mx-1.5 rounded-t-[18px] border border-b-0 border-[var(--border)] bg-[var(--bg-primary)] px-1.5 pb-5 pt-1 shadow-[0_-4px_16px_rgba(15,23,42,0.04)]">
             {queuedMessages.map((item) => (
               <div key={item.id} className="flex items-center gap-2.5 py-1 pl-2.5 pr-1">
-                <ArrowElbowRight className="h-4 w-4 flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate text-[13.5px] text-[var(--text-primary)]">
-                  {item.displayPrompt || 'Queued message'}
+                  <TaskReferenceText text={item.displayPrompt || 'Queued message'} />
                 </span>
                 {item.designSelection ? (
                   <span className="flex max-w-[40%] flex-shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]" title={`Selected on canvas: ${item.designSelection.label}`}>
