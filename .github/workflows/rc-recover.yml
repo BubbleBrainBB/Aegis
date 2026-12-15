@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, key: x64}
+          - {os: macos-15, key: arm64}
 
 
     steps:
