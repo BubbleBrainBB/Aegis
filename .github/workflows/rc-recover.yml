@@ -1,4 +1,4 @@
-name: RC test retry
+name: RC x64 retry
 on:
   push:
     branches: [test/aegis-rc-bench-1215]
@@ -9,20 +9,19 @@ permissions:
   contents: read
   actions: read
 jobs:
-  test:
-    name: ${{ matrix.name }}
+  build:
+    name: Package (${{ matrix.key }})
     runs-on: ${{ matrix.os }}
-    # A job takes ~7 min; a hung Electron test should fail fast, not hold the
-    # runner for GitHub's 6-hour default.
-    timeout-minutes: 30
+    if: github.repository == 'BubbleBrainBB/Aegis' && github.ref == 'refs/heads/test/aegis-rc-bench-1215'
+    timeout-minutes: 90
+    env:
+      RC_ARCH: ${{ matrix.key }}
     strategy:
       fail-fast: false
-      # macOS arm64 runners are scarce and jobs can queue for them, so anything
-      # that does not start Electron runs on Linux. jobs is how many suites run at
-      # once: Linux has 4 cores, and Electron suites interfere with each other.
       matrix:
         include:
-          - { name: "Test (macOS, shard 3/3)", os: macos-26, group: macos, shard: 3/3, jobs: 1 }
+          - {os: macos-26, key: x64}
+
 
     steps:
       - name: Checkout
@@ -46,6 +45,13 @@ jobs:
           echo "PYTHON=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
           echo "npm_config_python=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
 
+      - name: Configure MSVC for node-gyp
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "GYP_MSVS_VERSION=2022" >> $env:GITHUB_ENV
+          "npm_config_msvs_version=2022" >> $env:GITHUB_ENV
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -55,14 +61,171 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test
-        run: npm test
-        env:
-          AEGIS_TEST_GROUP: ${{ matrix.group }}
-          AEGIS_TEST_SHARD: ${{ matrix.shard }}
-          AEGIS_TEST_JOBS: ${{ matrix.jobs }}
+      - name: Install macOS x64 Claude runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          CLAUDE_AGENT_SDK_VERSION="$(node -p "require('./node_modules/@anthropic-ai/claude-agent-sdk/package.json').version")"
+          CLAUDE_X64_PACKAGE="@anthropic-ai/claude-agent-sdk-darwin-x64"
+          CLAUDE_X64_DIR="node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64"
+          CLAUDE_X64_TARBALL="$(npm pack --force "$CLAUDE_X64_PACKAGE@$CLAUDE_AGENT_SDK_VERSION" --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          rm -rf "$CLAUDE_X64_DIR"
+          mkdir -p "$CLAUDE_X64_DIR"
+          tar -xzf "$RUNNER_TEMP/$CLAUDE_X64_TARBALL" -C "$CLAUDE_X64_DIR" --strip-components=1
+          chmod +x "$CLAUDE_X64_DIR/claude"
 
-      # Only one job needs this.
+      # The iOS Simulator pane's native helper: idb's frameworks need Xcode
+      # 26 or later and XcodeGen; the build is universal, so both mac
+      # architectures ship the same helper.
+      - name: Build iOS Simulator helper
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then echo "No Xcode 26+ on this runner"; ls -d /Applications/Xcode*.app; exit 1; fi
+          echo "Using $XCODE_APP"
+          export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          brew install xcodegen
+          npm run build:ios-sim-helper
+
+      # Computer use's driver ships inside the macOS app. The script downloads
+      # the one pinned cua-driver release, checks its SHA-256 and runs it once.
+      - name: Fetch cua-driver
+        if: runner.os == 'macOS'
+        run: npm run fetch:cua-driver
+
       - name: Build (Vite + TS)
-        if: matrix.group == 'linux'
         run: npm run build
+        env:
+          # The macOS runner's default heap (about 2 GB) is too small for the Vite build.
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Use the temporary keychain password for the partition list
+        shell: bash
+        run: |
+          # Only the ephemeral runner dependency changes. No certificates are loaded yet.
+          node <<'NODE'
+          const fs = require('node:fs')
+          const file = 'node_modules/app-builder-lib/out/codeSign/macCodeSign.js'
+          if (require('app-builder-lib/package.json').version !== '26.15.7') throw Error('recheck upstream')
+          let s = fs.readFileSync(file,'utf8')
+          for (const [oldText, newText] of [
+            ['importCerts(keychainFile, certPaths, cscPasswords)', 'importCerts(keychainFile, certPaths, cscPasswords, keychainPassword)'],
+            ['function importCerts(keychainFile, paths, keyPasswords)', 'function importCerts(keychainFile, paths, keyPasswords, keychainPassword)'],
+            ['"apple-tool:,apple:", "-s", "-k", password, keychainFile', '"apple-tool:,apple:", "-s", "-k", keychainPassword, keychainFile'],
+            ['const keychainPassword = (0, crypto_1.randomBytes)(32).toString("base64");', 'const keychainPassword = (0, crypto_1.randomBytes)(32).toString("base64"); console.log("::add-mask::" + keychainPassword);']
+          ]) {
+            if (s.split(oldText).length !== 2) throw Error('unexpected builder source')
+            s = s.replace(oldText, newText)
+          }
+          fs.writeFileSync(file,s)
+          NODE
+          node --check node_modules/app-builder-lib/out/codeSign/macCodeSign.js
+
+      - name: Write App Store Connect API key
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+          echo "APPLE_API_KEY=$KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Package (electron-builder, signed + notarized)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          npm run prebuild:electron
+          npm_execpath="$(node -p 'require("node:fs").realpathSync(process.argv[1])' "$(command -v npm)")"
+          test -f "$npm_execpath"
+          export npm_execpath
+          node "$npm_execpath" --version
+          for attempt in 1 2; do
+            if node_modules/.bin/electron-builder --config .github/rc/mac.cjs --mac zip dmg --"$RC_ARCH" --publish never; then
+              exit 0
+            fi
+            if [ "$attempt" = 2 ]; then exit 1; fi
+            echo "::warning::Retrying only the Intel package after failure"
+            sleep 20
+          done
+        env:
+          # Developer ID Application certificate, exported as .p12 and base64-encoded
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+      - name: Package (electron-builder)
+        if: runner.os != 'macOS'
+        run: npm run build:electron -- --publish never
+        env:
+          # Windows and Linux builds stay unsigned
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Verify macOS signature and notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for app in release/mac*/Aegis.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose "$app"
+            # The iOS Simulator helper starts from the signed app (its
+            # frameworks load from this layout), in both architectures.
+            helper="$app/Contents/Resources/ios-sim-helper/aegis-sim-helper"
+            lipo -archs "$helper" | grep -q arm64
+            lipo -archs "$helper" | grep -q x86_64
+            codesign --verify --strict --verbose=2 "$helper"
+            "$helper" --version
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 "$helper" --version; fi
+            # Computer use's driver and its cursor overlay: there, universal,
+            # signed with the app, and answering as the pinned version when
+            # started from inside the signed app.
+            driver_version="$(node -p "/export const VERSION = '([^']+)'/.exec(require('fs').readFileSync('scripts/fetch-cua-driver.mjs', 'utf8'))[1]")"
+            app_team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            for name in cua-driver cua-cursor-theme; do
+              binary="$app/Contents/Resources/cua-driver/$name"
+              test -x "$binary"
+              lipo -archs "$binary" | grep -q arm64
+              lipo -archs "$binary" | grep -q x86_64
+              codesign --verify --strict --verbose=2 "$binary"
+              test "$(codesign -dv "$binary" 2>&1 | sed -n 's/^TeamIdentifier=//p')" = "$app_team"
+            done
+            driver="$app/Contents/Resources/cua-driver/cua-driver"
+            env -i PATH=/usr/bin:/bin HOME="$HOME" CUA_DRIVER_RS_TELEMETRY_ENABLED=false CUA_TELEMETRY_ENABLED=false CUA_DRIVER_RS_UPDATE_CHECK=false "$driver" --version | grep -F "cua-driver $driver_version"
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              env -i PATH=/usr/bin:/bin HOME="$HOME" CUA_DRIVER_RS_TELEMETRY_ENABLED=false CUA_TELEMETRY_ENABLED=false CUA_DRIVER_RS_UPDATE_CHECK=false arch -x86_64 "$driver" --version | grep -F "cua-driver $driver_version"
+            fi
+          done
+
+      - name: Verify signed update ZIP and disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -x -k release/*-"$RC_ARCH"-mac.zip "$RUNNER_TEMP/update"
+          app="$RUNNER_TEMP/update/Aegis.app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose "$app"
+          target="$RC_ARCH"
+          if [ "$target" = x64 ]; then target=x86_64; fi
+          lipo -verify_arch "$target" "$app/Contents/MacOS/Aegis"
+          hdiutil verify release/*-"$RC_ARCH"-mac.dmg
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc-${{ matrix.key }}
+          compression-level: 0
+          retention-days: 5
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+            release/*.zip
+            release/*.blockmap
+            release/latest*.yml
+            release/latest*.yaml
