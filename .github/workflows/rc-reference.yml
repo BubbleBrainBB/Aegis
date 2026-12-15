@@ -1,0 +1,47 @@
+name: RC reference replay
+on:
+  push:
+    branches: [test/aegis-rc-bench-1215]
+    paths: [.github/workflows/rc-reference.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check selected SHA and production gates
+        run: |
+          for run in 49477934367 49481900408; do
+            gh api "repos/BubbleBrainBB/Aegis/actions/runs/$run" | jq -e '.head_sha=="9cf6291a84b1dfe940a3a78be031b6c5f352103a" and .conclusion=="success"'
+            gh api "repos/BubbleBrainBB/Aegis/actions/runs/$run/jobs" > "$run.json"
+          done
+          jq -e '[.jobs[] | select(.conclusion=="success") | .steps[] | select(.name=="Test" and .conclusion=="success")] | length==4' 49477934367.json
+          jq -e '[.jobs[] | select(.conclusion=="success") | .steps[] | select(.name=="Verify macOS signature and notarization" and .conclusion=="success")] | length==1' 49481900408.json
+          gh api repos/BubbleBrainBB/Aegis/releases/tags/v0.1.10 --jq '.assets|map({key:.name,value:.digest})|from_entries' > expected.json
+      - name: Fetch the three prebuilt archives
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 49481900408
+          github-token: ${{ github.token }}
+          artifact-ids: '16855392335,16852986759,16851809399'
+          path: staged
+          merge-multiple: true
+      - name: Verify all bytes and stop before upload
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json
+          expected=json.loads(Path('expected.json').read_text())
+          def digest(p):
+              with p.open('rb') as f:
+                  return 'sha256:'+hashlib.file_digest(f,'sha256').hexdigest()
+          files={p.name:digest(p) for p in Path('staged').iterdir()}
+          if files!=expected or len(files)!=15:
+              raise SystemExit('artifact mismatch')
+          print('READY: identical to all 15 files published from 9cf6291a')
+          print(json.dumps(files,indent=2))
+          PY
