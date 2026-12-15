@@ -767,7 +767,7 @@ function ModelLedger({ report, yearDaily }: { report: ClaudeUsageReport; yearDai
                   <td className={`${cell} text-right`}>{costKnown ? formatCurrency(report.totals.totalCostUsd, estimated) : 'Unavailable'}</td>
                 )}
                 <td className={`${cell} text-right`}>{report.totals.sessionCount.toLocaleString('en-US')}</td>
-                <td className={`${cell} text-right`}>{formatPercent(report.totals.cacheHitRate)}</td>
+                <td className={`${cell} text-right`}>{report.totals.cacheHitRate === null ? '—' : formatPercent(report.totals.cacheHitRate)}</td>
                 <td className={cell} />
                 <td className={`${cell} text-right`}>{lastUsedLabel(yearDaily, (point) => point.totalTokens > 0)}</td>
               </tr>

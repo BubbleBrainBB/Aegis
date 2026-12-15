@@ -391,7 +391,7 @@ export interface MimoTurnUsage {
   reasoningTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  costUsd: number;
+  costUsd: number | null;
 }
 
 /**
@@ -414,7 +414,9 @@ export function readMimoTurnUsage(sessionId: string, since: number): MimoTurnUsa
            COALESCE(SUM(json_extract(data, '$.tokens.reasoning')), 0) AS reasoning,
            COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0) AS cacheRead,
            COALESCE(SUM(json_extract(data, '$.tokens.cache.write')), 0) AS cacheWrite,
-           COALESCE(SUM(json_extract(data, '$.cost')), 0) AS cost
+           CASE WHEN COUNT(*) = SUM(CASE WHEN json_type(data, '$.cost') IN ('integer','real')
+             AND json_extract(data, '$.cost') >= 0 THEN 1 ELSE 0 END)
+             THEN SUM(json_extract(data, '$.cost')) END AS cost
          FROM message
          WHERE session_id = ? AND time_created >= ? AND json_extract(data, '$.role') = 'assistant'`
       )
@@ -427,7 +429,7 @@ export function readMimoTurnUsage(sessionId: string, since: number): MimoTurnUsa
       reasoningTokens: row.reasoning,
       cacheReadTokens: row.cacheRead,
       cacheWriteTokens: row.cacheWrite,
-      costUsd: row.cost,
+      costUsd: row.cost ?? null,
     };
   } catch (error) {
     console.warn('[MiMo] could not read the turn usage:', error instanceof Error ? error.message : error);

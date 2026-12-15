@@ -159,9 +159,9 @@ interface TurnState {
   nextBlockIndex: number;
   currentThinking?: { blockIndex: number };
   currentText?: { blockIndex: number };
-  usage: { input: number; output: number; cacheRead: number; reasoning: number };
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number };
   /** The SDK emits the same sample as a usage chunk and committed message. */
-  usageByStep: Map<string, { input: number; output: number; cacheRead: number; reasoning: number; atMs: number }>;
+  usageByStep: Map<string, { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; atMs: number }>;
   latestUsageKey?: string;
   endReason?: { kind: string; message?: string };
   startedAt: number;
@@ -574,7 +574,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     active.turnEnded = new Promise<void>((resolve) => { endTurn = resolve; });
     const turn: TurnState = {
       nextBlockIndex: 0,
-      usage: { input: 0, output: 0, cacheRead: 0, reasoning: 0 },
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
       usageByStep: new Map(),
       startedAt: Date.now(),
       steers: { submitting: 0, owed: new Set(), received: new Map() },
@@ -623,6 +623,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
             input_tokens: turn?.usage.input ?? 0,
             output_tokens: turn?.usage.output ?? 0,
             cache_read_input_tokens: turn?.usage.cacheRead ?? 0,
+            ...(turn?.usage.cacheWrite ? { cache_creation_input_tokens: turn.usage.cacheWrite } : {}),
             reasoning_output_tokens: turn?.usage.reasoning ?? 0,
           },
           model: active.model,
@@ -664,6 +665,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
             input_tokens: active.turn?.usage.input ?? 0,
             output_tokens: active.turn?.usage.output ?? 0,
             cache_read_input_tokens: active.turn?.usage.cacheRead ?? 0,
+            ...(active.turn?.usage.cacheWrite ? { cache_creation_input_tokens: active.turn.usage.cacheWrite } : {}),
             reasoning_output_tokens: active.turn?.usage.reasoning ?? 0,
           },
           usageAccounting: 'deepseek-step-last-wins-v1',
@@ -1679,12 +1681,14 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
       input: getNumber(usage.inputTokens),
       output: getNumber(usage.outputTokens),
       cacheRead: getNumber(usage.cacheReadTokens),
+      cacheWrite: getNumber(usage.cacheWriteTokens),
       reasoning: getNumber(usage.reasoningTokens),
     };
     if (previous) {
       turn.usage.input -= previous.input;
       turn.usage.output -= previous.output;
       turn.usage.cacheRead -= previous.cacheRead;
+      turn.usage.cacheWrite -= previous.cacheWrite;
       turn.usage.reasoning -= previous.reasoning;
     }
     turn.usageByStep.set(key, next);
@@ -1692,6 +1696,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     turn.usage.input += next.input;
     turn.usage.output += next.output;
     turn.usage.cacheRead += next.cacheRead;
+    turn.usage.cacheWrite += next.cacheWrite;
     turn.usage.reasoning += next.reasoning;
     this.emitTokenUsage(active);
   }
@@ -1704,7 +1709,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     let usd = 0;
     for (const usage of turn.usageByStep.values()) {
       const estimate = estimateDeepseekUsageCost(active.model, {
-        inputTokens: usage.input, outputTokens: usage.output, cacheReadTokens: usage.cacheRead,
+        inputTokens: usage.input, outputTokens: usage.output, cacheReadTokens: usage.cacheRead, cacheWriteTokens: usage.cacheWrite,
       }, usage.atMs);
       if (estimate === null) return { usd: null };
       usd += estimate;
@@ -1726,7 +1731,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
     // contract, so adding it again would overstate both occupancy and cost.
     const latest = turn.latestUsageKey ? turn.usageByStep.get(turn.latestUsageKey) : undefined;
     if (!latest) return;
-    const contextTokens = latest.input + latest.cacheRead + latest.output;
+    const contextTokens = latest.input + latest.cacheRead + latest.cacheWrite + latest.output;
     this.emit({
       type: 'message',
       threadId: active.threadId,
@@ -1739,6 +1744,7 @@ export class DeepseekSdkAdapter implements ProviderAdapter {
         usage: {
           inputTokens: latest.input,
           cachedInputTokens: latest.cacheRead,
+          cacheWriteInputTokens: latest.cacheWrite,
           outputTokens: latest.output,
           reasoningOutputTokens: latest.reasoning,
           totalTokens: contextTokens,

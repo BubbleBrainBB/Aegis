@@ -3,6 +3,7 @@ export interface DeepseekBillableUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   /** Output subdivision only; never billed in addition to outputTokens. */
   reasoningTokens?: number;
 }
@@ -13,11 +14,10 @@ interface DeepseekPriceEntry {
   outputUsdPerMillion: number;
 }
 
-export const DEEPSEEK_COST_ACCOUNTING = 'deepseek-request-pricing-2026-09-10-v1';
-// The release specifies September 10, but not an activation minute. For
-// historical estimates use the start of that date in UTC, not a claimed
-// billing cutover. The announced Pro reroute DOES specify an exact time.
-const V41_START_MS = Date.UTC(2026, 8, 10);
+export const LEGACY_DEEPSEEK_COST_ACCOUNTING = 'deepseek-request-pricing-2026-09-10-v1';
+export const DEEPSEEK_COST_ACCOUNTING = 'deepseek-request-pricing-2026-12-15-v2';
+// https://api-docs.deepseek.com/news/news260910 specifies both UTC cutovers.
+const V41_START_MS = Date.UTC(2026, 8, 10, 4);
 const PRO_REROUTE_MS = Date.UTC(2026, 8, 14, 4);
 const NEW_SCHEDULE_START_MS = Date.UTC(2026, 7, 16, 16, 0, 0);
 
@@ -91,10 +91,38 @@ export function getDeepseekPrice(model: string | undefined, atMs = Date.now()): 
   return atMs < NEW_SCHEDULE_START_MS ? LEGACY_PRICES[tier] : SCHEDULED_PRICES[tier][period];
 }
 
+// Both UTC peak intervals fall on the same calendar day in China.
+// Published breaks since peak pricing began. Weekend make-up work stays off-peak.
+// https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
+// https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+const PUBLIC_HOLIDAYS: readonly [number, number][] = [
+  [20260925, 20260927], [20261001, 20261007],
+  [20270101, 20270103], [20270205, 20270213], [20270403, 20270405],
+  [20270501, 20270505], [20270609, 20270609], [20270915, 20270915], [20271001, 20271007],
+];
+
+// A persisted v1 estimate is request-timed. Reprice only if all its requests
+// fall in one corrected rate interval, never just from the end of a long turn.
+export function canRepriceDeepseekV1(model: string, end: number, duration: number): boolean {
+  if (!Number.isFinite(duration) || duration < 0) return false;
+  const start = end - duration;
+  const date = new Date(end);
+  if (start < Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())) return false;
+  if (isPublicHoliday(date)) return true;
+  return model === 'deepseek-v4-flash' && start >= Date.UTC(2026, 8, 10) &&
+    end < V41_START_MS && isDeepseekPeakPeriod(start) === isDeepseekPeakPeriod(end);
+}
+
+function isPublicHoliday(date: Date): boolean {
+  const day = date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
+  return PUBLIC_HOLIDAYS.some(([start, end]) => day >= start && day <= end);
+}
+
 export function isDeepseekPeakPeriod(atMs: number): boolean {
   if (!Number.isFinite(atMs) || atMs < NEW_SCHEDULE_START_MS) return false;
   const date = new Date(atMs);
   if (date.getUTCDay() === 0 || date.getUTCDay() === 6) return false;
+  if (isPublicHoliday(date)) return false;
   const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
   return (
     (utcMinutes >= 60 && utcMinutes < 4 * 60) ||
@@ -111,7 +139,7 @@ export function estimateDeepseekUsageCost(
   if (!price) return null;
 
   return (
-    (normalizeCount(usage.inputTokens) * price.cacheMissInputUsdPerMillion) / 1_000_000 +
+    ((normalizeCount(usage.inputTokens) + normalizeCount(usage.cacheWriteTokens)) * price.cacheMissInputUsdPerMillion) / 1_000_000 +
     (normalizeCount(usage.cacheReadTokens) * price.cacheHitInputUsdPerMillion) / 1_000_000 +
     (normalizeCount(usage.outputTokens) * price.outputUsdPerMillion) / 1_000_000
   );

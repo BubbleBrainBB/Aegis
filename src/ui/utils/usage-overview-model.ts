@@ -203,7 +203,8 @@ export function buildUsageOverview(inputs: OverviewAgentInput[], rangeDays: Clau
   for (const input of used) {
     const report = input.range;
     const dollars = countsInDollars(report);
-    const fullyPriced = dollars && (report.costMode === 'actual' || report.costMode === 'estimated' || !report.costMode);
+    const fullyPriced = report.costMode === 'actual' || report.costMode === 'estimated'
+      || (dollars && !report.costMode) || (report.costMode === 'partial' && !!report.costCoverage);
     const agentUnpriced = new Set(report.costCoverage?.unpricedModels ?? []);
     for (const model of report.models) {
       const cost = dollars ? model.totalCostUsd : 0;
@@ -232,13 +233,26 @@ export function buildUsageOverview(inputs: OverviewAgentInput[], rangeDays: Clau
       cacheInput += split.inputTokens + split.cacheReadTokens + split.cacheWriteTokens;
     } else {
       cacheReads += report.totals.cacheReadTokens;
-      cacheInput += report.totals.cacheHitRate > 0
-        ? report.totals.cacheReadTokens / report.totals.cacheHitRate
+      const rate = report.totals.cacheHitRate;
+      cacheInput += rate !== null && rate > 0
+        ? report.totals.cacheReadTokens / rate
         : report.totals.inputTokens;
     }
   }
   for (const [model, ids] of sources) {
     if ([...ids].some((id) => id !== model)) models.get(model)!.sourceModels = [...ids];
+  }
+  const coverage = { pricedTokens: 0, unpricedTokens: 0, unknownTokens: 0 };
+  for (const { range } of used) {
+    const total = ledgerTotalTokens(range);
+    const parts = range.costCoverage;
+    if (parts && parts.pricedTokens + parts.unpricedTokens + (parts.unknownTokens ?? 0) === total) {
+      coverage.pricedTokens += parts.pricedTokens;
+      coverage.unpricedTokens += parts.unpricedTokens;
+      coverage.unknownTokens += parts.unknownTokens ?? 0;
+    } else if (range.costMode === 'unavailable') coverage.unpricedTokens += total;
+    else if (range.costMode === 'partial') coverage.unknownTokens += total;
+    else coverage.pricedTokens += total;
   }
   const totalTokens = used.reduce((sum, input) => sum + ledgerTotalTokens(input.range), 0);
   const sessionCount = used.reduce((sum, input) => sum + input.range.totals.sessionCount, 0);
@@ -246,8 +260,9 @@ export function buildUsageOverview(inputs: OverviewAgentInput[], rangeDays: Clau
     rangeDays,
     costMode: estimated ? 'estimated' : 'actual',
     costCoverage: {
-      pricedTokens: 0,
-      unpricedTokens: 0,
+      pricedTokens: coverage.pricedTokens,
+      unpricedTokens: coverage.unpricedTokens,
+      ...(coverage.unknownTokens ? { unknownTokens: coverage.unknownTokens } : {}),
       unpricedModels: [...unpriced].filter((model) => !priced.has(model)),
     },
     note: 'Amounts the agents returned, and official API prices for the rest. API equivalents are estimates, not subscription bills.',

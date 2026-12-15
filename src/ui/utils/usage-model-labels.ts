@@ -41,12 +41,20 @@ export function relabelUsageReportModels(
       mergedModels.set(label, { ...summary, model: label });
       continue;
     }
+    existing.cacheInputTokens = (existing.cacheInputTokens ?? existing.inputTokens + existing.cacheReadTokens)
+      + (summary.cacheInputTokens ?? summary.inputTokens + summary.cacheReadTokens);
     existing.inputTokens += summary.inputTokens;
     existing.outputTokens += summary.outputTokens;
     existing.totalTokens += summary.totalTokens;
     existing.totalCostUsd += summary.totalCostUsd;
     existing.cacheReadTokens += summary.cacheReadTokens;
-    existing.sessionCount += summary.sessionCount;
+    if (existing.sessionOrdinals && summary.sessionOrdinals) {
+      existing.sessionOrdinals = [...new Set([...existing.sessionOrdinals, ...summary.sessionOrdinals])];
+      existing.sessionCount = existing.sessionOrdinals.length;
+    } else {
+      existing.sessionCount += summary.sessionCount;
+      delete existing.sessionOrdinals;
+    }
   }
   if (options.keepSources) {
     for (const [label, ids] of sources) {
@@ -57,6 +65,10 @@ export function relabelUsageReportModels(
   return {
     ...report,
     models: Array.from(mergedModels.values()),
+    ...(report.costCoverage ? { costCoverage: {
+      ...report.costCoverage,
+      unpricedModels: [...new Set(report.costCoverage.unpricedModels.map(labelOf))],
+    } } : {}),
     daily: report.daily.map((day) => {
       const byModel: Record<string, number> = {};
       const byModelCostUsd: Record<string, number> = {};

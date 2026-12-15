@@ -736,6 +736,7 @@ export function addMinimaxTurnUsage(total: MinimaxTurnUsage | null, turn: Minima
       reportedCount: total.cost.reportedCount + turn.cost.reportedCount,
       estimatedCount: total.cost.estimatedCount + turn.cost.estimatedCount,
       unpricedCount: total.cost.unpricedCount + turn.cost.unpricedCount,
+      unpricedTokens: (total.cost.unpricedTokens ?? 0) + (turn.cost.unpricedTokens ?? 0),
     },
     model: turn.model ?? total.model,
     settled: turn.settled,

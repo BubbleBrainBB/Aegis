@@ -1,6 +1,7 @@
+import { readKimiTurnRecords, type KimiTurnRecord } from './kimi-usage-history';
 import { addAgentCost, addCostByType, apiCostWeights, emptyCostByType, emptyCostDetails, usageTokenParts, validUsd, type UsageTypeParts } from './agent-cost';
 import { estimateCodexUsageCost, estimateCodexUsageCostParts, CODEX_API_PRICING_VERIFIED_AT, ASTRA_63_PRICING_VERIFIED_AT } from './codex-pricing';
-import { readCodexUsageThreads } from './codex-usage-threads';
+import { readCodexRollout, readCodexUsageThreads } from './codex-usage-threads';
 import { canonicalProjectPath } from './project-paths';
 import type { SessionOrganizationChange, SessionOrganizationSnapshot } from '../../shared/session-organization';
 import type { SessionPullRequest } from '../../shared/types';
@@ -20,7 +21,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { AUTOMATION_FAILURES_BEFORE_PAUSE, DEFAULT_WORKSPACE_CHANNEL_ID } from '../../shared/types';
 import { normalizeCodexReasoningEffort } from '../../shared/codex-reasoning';
 import { normalizeDeepseekAgentPreset } from '../../shared/deepseek-agent-preset';
-import { DEEPSEEK_COST_ACCOUNTING, estimateDeepseekUsageCost } from './deepseek-pricing';
+import { DEEPSEEK_COST_ACCOUNTING, LEGACY_DEEPSEEK_COST_ACCOUNTING, canRepriceDeepseekV1, estimateDeepseekUsageCost } from './deepseek-pricing';
 import { promptWithReviewComments } from '../../shared/review-comments';
 import { minimaxModelName } from '../../shared/minimax-model';
 import { MAIN_BOT_ROLE, isMainBotHandoffPromptMessage } from '../../shared/main-bot';
@@ -61,18 +62,18 @@ let db: Database.Database | null = null;
 // kimi, grok, pi) all store Claude-shaped result messages and share this cache.
 const claudeUsageReportCache = new Map<
   string,
-  { version: number; dayStart: number; report: ClaudeUsageReport }
+  { version: number; dayStart: number; checkedAt: number; report: ClaudeUsageReport }
 >();
 // Recheck external state by the next 60s UI poll. Unchanged owned files
 // need no expensive JSONL replay, even if another client has been busy.
-const CODEX_RECHECK_MS = 45_000;
+const USAGE_RECHECK_MS = 45_000;
 const codexUsageReportCache = new Map<
   ClaudeUsageRangeDays,
   { version: number; dayStart: number; checkedAt: number; signature: string; report: ClaudeUsageReport }
 >();
 const opencodeUsageReportCache = new Map<
   ClaudeUsageRangeDays,
-  { version: number; dayStart: number; report: ClaudeUsageReport }
+  { version: number; dayStart: number; checkedAt: number; report: ClaudeUsageReport }
 >();
 let claudeUsageReportDataVersion = 0;
 let codexUsageReportDataVersion = 0;
@@ -3463,6 +3464,10 @@ type OpencodeSessionUsageRow = {
 };
 
 type OpencodeAssistantUsageRow = {
+  message_id: string | null;
+  v2: number;
+  reasoning_tokens: number;
+  native_total: number | null;
   session_id: string;
   created_at: number;
   model_id: string | null;
@@ -3648,41 +3653,38 @@ function readOpencodeAssistantUsageRows(
     // OpenCode 1.x stores assistant messages in `message`, 2.x in
     // `session_message` (model as {id, providerID}). A database may hold
     // either or both, so each table is read on its own.
-    const queries = [
-      `SELECT
-        session_id,
-        time_created AS created_at,
-        json_extract(data, '$.modelID') AS model_id,
-        COALESCE(json_extract(data, '$.tokens.input'), 0) AS input_tokens,
-        COALESCE(json_extract(data, '$.tokens.output'), 0) AS output_tokens,
-        COALESCE(json_extract(data, '$.tokens.cache.read'), 0) AS cache_read_tokens,
-        COALESCE(json_extract(data, '$.tokens.cache.write'), 0) AS cache_write_tokens,
-        json_extract(data, '$.cost') AS total_cost_usd
-      FROM message
-      WHERE session_id IN (${placeholders})
-        AND time_created >= ?
-        AND json_extract(data, '$.role') = 'assistant'`,
-      `SELECT
-        session_id,
-        time_created AS created_at,
-        json_extract(data, '$.model.id') AS model_id,
-        COALESCE(json_extract(data, '$.tokens.input'), 0) AS input_tokens,
-        COALESCE(json_extract(data, '$.tokens.output'), 0) AS output_tokens,
-        COALESCE(json_extract(data, '$.tokens.cache.read'), 0) AS cache_read_tokens,
-        COALESCE(json_extract(data, '$.tokens.cache.write'), 0) AS cache_write_tokens,
-        json_extract(data, '$.cost') AS total_cost_usd
-      FROM session_message
-      WHERE session_id IN (${placeholders})
-        AND time_created >= ?
-        AND type = 'assistant'`,
-    ];
     const rows: OpencodeAssistantUsageRow[] = [];
-    for (const query of queries) {
+    const seen = new Set<string>();
+    for (const table of ['session_message', 'message']) {
       try {
-        rows.push(...(opencodeDb.prepare(query).all(...sessionIds, rangeStart) as OpencodeAssistantUsageRow[]));
-      } catch {
-        // This OpenCode version has no such table.
-      }
+        const v2 = table === 'session_message';
+        const columns = opencodeDb.pragma(`table_info(${table})`) as Array<{ name: string }>;
+        if (!columns.length) continue;
+        const id = columns.some(c => c.name === 'id') ? 'id' : "json_extract(data, '$.id')";
+        const query = `SELECT session_id, ${id} AS message_id, ${v2 ? 1 : 0} AS v2,
+          time_created AS created_at,
+          json_extract(data, '${v2 ? '$.model.id' : '$.modelID'}') AS model_id,
+          json_extract(data, '$.tokens.input') AS input_tokens,
+          json_extract(data, '$.tokens.output') AS output_tokens,
+          json_extract(data, '$.tokens.reasoning') AS reasoning_tokens,
+          json_extract(data, '$.tokens.total') AS native_total,
+          json_extract(data, '$.tokens.cache.read') AS cache_read_tokens,
+          json_extract(data, '$.tokens.cache.write') AS cache_write_tokens,
+          json_extract(data, '$.cost') AS total_cost_usd
+          FROM ${table} WHERE session_id IN (${placeholders}) AND time_created >= ?
+          AND json_valid(data) AND ${v2 ? 'type' : "json_extract(data, '$.role')"} = 'assistant'`;
+        for (const row of opencodeDb.prepare(query).iterate(...sessionIds, rangeStart) as Iterable<OpencodeAssistantUsageRow>) {
+          // A migration can leave both copies. Never collapse separate calls
+          // by timestamp, token counts or a missing message id.
+          if (row.message_id && (row.input_tokens || row.output_tokens || row.reasoning_tokens ||
+              row.cache_read_tokens || row.cache_write_tokens || row.total_cost_usd)) {
+            const key = JSON.stringify([row.session_id, row.message_id]);
+            if (seen.has(key)) continue;
+            seen.add(key);
+          }
+          rows.push(row);
+        }
+      } catch { /* A different schema in one table does not invalidate the other. */ }
     }
     return rows.sort((left, right) => left.created_at - right.created_at);
   } catch {
@@ -3790,9 +3792,9 @@ function parseCodexRolloutUsage(params: {
     totalTokens: 0,
   };
 
-  let content: string;
+  let content: Buffer;
   try {
-    content = readFileSync(params.rolloutPath, 'utf8');
+    content = readCodexRollout(params.rolloutPath);
   } catch {
     return null;
   }
@@ -3801,15 +3803,18 @@ function parseCodexRolloutUsage(params: {
   let previousSnapshotKey: string | null = null;
   const reportedBuckets = new Map<CodexReportedCostWindow, { tokens: number; entries: Array<{ model: string; date: string; tokens: number; inRange: boolean; weights: UsageTypeParts | null }> }>();
 
-  for (const line of content.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      continue;
-    }
+  // Avoid expanding entire archives (including large tool outputs) into JS
+  // strings. Always validate the first record and allow JSON Unicode escapes.
+  for (let start = 0; start < content.length;) {
+    const end = content.indexOf(10, start);
+    const line = content.subarray(start, end < 0 ? content.length : end);
+    start += line.length + 1;
+    if (!firstRecord && !line.includes('"turn_context"') && !line.includes('"token_count"')
+      && !line.includes('\\u')) continue;
 
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      parsed = JSON.parse(line.toString('utf8').trim()) as Record<string, unknown>;
     } catch {
       continue;
     }
@@ -4102,6 +4107,20 @@ function devinUsageLabel(model: string, result: StoredClaudeResultMessage): stri
   return level ? `${model.replace(DEVIN_ID_LEVEL_SUFFIX, '')}-${level}` : model;
 }
 
+// 2c595728 introduced dual chunk/message accumulation. cad06d6d
+// replaced it with a per-step fold. Absence of a marker alone proves nothing.
+// Only repair the original successful rc.6 shape within that release window.
+function deepseekScale(result: StoredClaudeResultMessage, at: number): number {
+  const u = result.usage;
+  if (result.usageAccounting != null || result.costAccounting || result.costSource ||
+      result.subtype !== 'success' || result.total_cost_usd !== 0 ||
+      at < Date.UTC(2026, 7, 14, 3, 55, 25) || at >= Date.UTC(2026, 7, 14, 23, 28, 6) ||
+      !u || u.total_tokens != null || u.cache_creation_input_tokens != null) return 1;
+  const counts = [u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.reasoning_output_tokens];
+  return counts.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n % 2 === 0)
+    && u.input_tokens + u.output_tokens > 0 && u.reasoning_output_tokens! <= u.output_tokens ? 0.5 : 1;
+}
+
 /** Same historical repair and request-time pricing as the Usage report. */
 function getStoredDeepseekResultCost(
   result: StoredClaudeResultMessage,
@@ -4109,14 +4128,17 @@ function getStoredDeepseekResultCost(
   createdAt: number
 ): number | null {
   if (result.costSource === 'reported' && validUsd(result.total_cost_usd)) return result.total_cost_usd;
-  if (result.costAccounting === DEEPSEEK_COST_ACCOUNTING && result.costEstimate) {
+  if (result.costEstimate && (result.costAccounting === DEEPSEEK_COST_ACCOUNTING ||
+      (result.costAccounting === LEGACY_DEEPSEEK_COST_ACCOUNTING &&
+        !canRepriceDeepseekV1(model, createdAt, result.duration_ms)))) {
     return result.costEstimate.usd;
   }
-  const scale = result.usageAccounting === 'deepseek-step-last-wins-v1' ? 1 : 0.5;
+  const scale = deepseekScale(result, createdAt);
   return estimateDeepseekUsageCost(model, {
     inputTokens: Math.round(toNumber(result.usage?.input_tokens) * scale),
     outputTokens: Math.round(toNumber(result.usage?.output_tokens) * scale),
     cacheReadTokens: Math.round(toNumber(result.usage?.cache_read_input_tokens) * scale),
+    cacheWriteTokens: toNumber(result.usage?.cache_creation_input_tokens),
   }, createdAt);
 }
 
@@ -4153,6 +4175,12 @@ function storedAgentCost(provider: AgentProvider, result: StoredClaudeResultMess
     && result.costDetails!.estimatedCount === 0;
   if (result.costDetails && !canBackfillAntigravity) return result.costDetails;
   const details = emptyCostDetails();
+  // MiMo's incomplete step prices or discontinuous session balances cannot
+  // be attributed to a turn, even when its model id matches a public rate.
+  if (provider === 'mimo' && result.costSource === 'unavailable') {
+    details.unpricedCount++;
+    return details;
+  }
   if (provider === 'deepseek') {
     const usd = getStoredDeepseekResultCost(result, model, atMs);
     if (usd === null) details.unpricedCount++;
@@ -4171,13 +4199,25 @@ function storedAgentCost(provider: AgentProvider, result: StoredClaudeResultMess
   return details;
 }
 
-function applyCostMode(report: ClaudeUsageReport, costs: ReturnType<typeof emptyCostDetails>, models: Set<string>) {
+type Coverage = NonNullable<ClaudeUsageReport['costCoverage']>;
+
+function countCoverage(coverage: Coverage, tokens: number, cost: ReturnType<typeof emptyCostDetails>) {
+  if (!cost.unpricedCount) coverage.pricedTokens += tokens;
+  else if (!cost.reportedCount && !cost.estimatedCount) coverage.unpricedTokens += tokens;
+  else if (validUsd(cost.unpricedTokens) && cost.unpricedTokens <= tokens) {
+    coverage.unpricedTokens += cost.unpricedTokens;
+    coverage.pricedTokens += tokens - cost.unpricedTokens;
+  } else {
+    // Historical partial costs have counts of requests, not their token sizes.
+    coverage.unknownTokens = (coverage.unknownTokens ?? 0) + tokens;
+  }
+}
+
+function applyCostMode(report: ClaudeUsageReport, costs: ReturnType<typeof emptyCostDetails>, models: Set<string>, coverage: Coverage) {
   const priced = costs.reportedCount + costs.estimatedCount;
   report.costMode = costs.unpricedCount ? priced ? 'partial' : 'unavailable'
     : costs.estimatedCount ? 'estimated' : 'actual';
-  if (models.size > 0) {
-    report.costCoverage = { pricedTokens: 0, unpricedTokens: 0, unpricedModels: [...models] };
-  }
+  report.costCoverage = { ...coverage, unpricedModels: [...models] };
   // Per-provider links cannot use Codex's OpenAI-only costBasis UI.
   report.note = !priced ? 'No reliable USD cost is available for this usage.' : costs.estimatedCount
     ? 'Agent-returned USD costs take priority. Missing amounts use verified official API token prices, including cache discounts. API equivalents are estimates, not subscription bills.'
@@ -4324,9 +4364,8 @@ const CLAUDE_TOKEN_COUNTERS = [
  * The running totals on a Claude result, or null when it has none to count a
  * turn by: no modelUsage, a copy from another task, or not a top-level turn.
  *
- * A copy is no base for the task it was copied into. Forking a Claude session
- * copies its messages and not its cost state (the SDK's forkSession writes
- * transcript entries only), so the fork's totals start from zero.
+ * A copied Aegis message alone cannot establish that the SDK restored its
+ * cost state. Only results actually emitted for this task establish a base.
  */
 function readClaudeRunningTotals(message: StreamMessage): ClaudeRunningTotals | null {
   if (message.type !== 'result' || isCopiedUsage(message)) return null;
@@ -4470,8 +4509,7 @@ type DevinRequest = {
 function devinRequestUsage(input: number, output: number, cacheRead: number, cacheWrite: number): Usage {
   return {
     input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite,
-    ...(cacheWrite > 0 ? { cache_creation: { ephemeral_1h_input_tokens: 0 } } : {}),
-  } as Usage;
+  };
 }
 
 /** What a result and a request have in common: Devin's result reports its turn's last request. */
@@ -4861,10 +4899,53 @@ function priceDevinRequests(requests: DevinRequest[], model: string) {
   const priced = requests.map((request) => {
     const one = emptyCostDetails();
     addAgentCost(one, 'devin', request.model ?? model, request.usage, undefined, request.at, true);
-    for (const key of Object.keys(details) as Array<keyof typeof details>) details[key] += one[key];
-    return { request, usd: one.reportedUsd + one.estimatedUsd };
+    for (const key of Object.keys(details) as Array<keyof typeof details>) details[key] = (details[key] ?? 0) + (one[key] ?? 0);
+    return { request, cost: one, usd: one.reportedUsd + one.estimatedUsd };
   });
   return { details, priced };
+}
+
+// The first Kimi adapter saved a zero result without model or cache fields.
+// Match only a uniquely bound session and one result near one turn record,
+// including neighbouring rows outside the range in the ambiguity check.
+function legacyKimiLookup() {
+  const db = getDb();
+  const binding = db.prepare(`
+    SELECT kimi_session_id FROM sessions s WHERE id = ? AND provider = 'kimi'
+    AND (SELECT COUNT(*) FROM sessions WHERE kimi_session_id = s.kimi_session_id) = 1
+  `).pluck();
+  const prompt = db.prepare(`
+    SELECT MAX(created_at) FROM messages WHERE session_id = ? AND message_type = 'user_prompt' AND created_at <= ?
+  `).pluck();
+  const neighbours = db.prepare(`
+    SELECT COUNT(*) FROM messages WHERE session_id = ? AND message_type IN ('result','usage_record')
+      AND created_at BETWEEN ? AND ?
+  `).pluck();
+  const cache = new Map<string, KimiTurnRecord[]>();
+  return (row: JoinedClaudeMessageRow, result: StoredClaudeResultMessage) => {
+    const u = result.usage;
+    if (result.subtype !== 'success' || result.model || result.costSource || result.costDetails ||
+        result.total_cost_usd !== 0 || !u || u.input_tokens !== 0 || u.output_tokens !== 0 ||
+        Object.keys(u).length !== 2) return;
+    if (!cache.has(row.session_id)) {
+      const id = binding.get(row.session_id);
+      cache.set(row.session_id, typeof id === 'string' ? readKimiTurnRecords(id) : []);
+    }
+    const candidates = cache.get(row.session_id)!.filter(r => Math.abs(r.at - row.created_at) <= 1000);
+    if (candidates.length !== 1) return;
+    const record = candidates[0];
+    const start = prompt.get(row.session_id, row.created_at);
+    // A cold CLI launch can take several seconds after the user prompt.
+    // The tighter result match above remains mandatory.
+    if (typeof start !== 'number' || record.start < start || record.start - start > 30_000) return;
+    if (neighbours.get(row.session_id, Math.min(start, record.start), record.at + 1000) !== 1) return;
+    result.usage = record.usage;
+    result.model = record.model;
+    // A rolling subscription alias cannot identify a historical backend.
+    if (/[/]kimi-for-coding(?:-highspeed)?$/.test(record.model)) {
+      result.costDetails = { ...emptyCostDetails(), unpricedCount: 1 };
+    }
+  };
 }
 
 // Builds a usage report for any provider whose runner stores Claude-shaped
@@ -4879,7 +4960,8 @@ function getClaudeProtocolUsageReport(
   const rangeStart = startOfLocalDayBefore(todayStart, safeDays - 1);
   const cacheKey = `${provider}:${safeDays}`;
   const cached = claudeUsageReportCache.get(cacheKey);
-  if (cached && cached.version === claudeUsageReportDataVersion && cached.dayStart === todayStart) {
+  if (cached && cached.version === claudeUsageReportDataVersion && cached.dayStart === todayStart
+    && (provider !== 'kimi' || Date.now() - cached.checkedAt < USAGE_RECHECK_MS)) {
     return cached.report;
   }
 
@@ -4930,27 +5012,24 @@ function getClaudeProtocolUsageReport(
   let totalOutputTokens = 0;
   let totalCostUsd = 0;
   const costs = emptyCostDetails();
+  const coverage: Coverage = { pricedTokens: 0, unpricedTokens: 0, unpricedModels: [] };
   const unpricedModels = new Set<string>();
   const recordCost = (cost: ReturnType<typeof emptyCostDetails>, model: string) => {
-    for (const key of Object.keys(costs) as Array<keyof typeof costs>) costs[key] += cost[key];
+    for (const key of Object.keys(costs) as Array<keyof typeof costs>) costs[key] += cost[key] ?? 0;
     if (cost.unpricedCount) unpricedModels.add(model);
     return cost.reportedUsd + cost.estimatedUsd;
   };
   let totalCacheReadTokens = 0;
-  let totalCacheCreationTokens = 0;
+  let totalPromptTokens = 0;
+  let totalLedgerTokens = 0;
   const costByType = emptyCostByType();
+  const recoverKimi = provider === 'kimi' ? legacyKimiLookup() : null;
 
   for (const row of rows) {
     const result = readUsageResultRow(row);
     if (!result) continue;
-    // Before deepseek-step-last-wins-v1 the rc.6 usage chunk and its matching
-    // committed assistant message were both added, doubling every successful
-    // step. New result rows carry the fold marker; repair old persisted rows
-    // during reporting so historical Settings totals and costs are accurate.
-    const deepseekUsageScale =
-      provider === 'deepseek' && result.usageAccounting !== 'deepseek-step-last-wins-v1'
-        ? 0.5
-        : 1;
+    recoverKimi?.(row, result);
+    const deepseekUsageScale = provider === 'deepseek' ? deepseekScale(result, row.created_at) : 1;
     const scaleUsage = (value: unknown) => Math.round(toNumber(value) * deepseekUsageScale);
     // A Devin turn is the requests made up to its result. A result from
     // before requests were kept has none, and its own usage stands.
@@ -4967,14 +5046,29 @@ function getClaudeProtocolUsageReport(
     const outputTokens = scaleUsage(turnUsage?.output_tokens);
     const cacheReadTokens = scaleUsage(turnUsage?.cache_read_input_tokens);
     const cacheCreationTokens = scaleUsage(turnUsage?.cache_creation_input_tokens);
-    const totalTokens = inputTokens + outputTokens + (provider === 'deepseek' ? cacheReadTokens : 0);
+    // Keep field presence intact for recognizing native vs legacy records.
+    const typedUsage: Usage = deepseekUsageScale === 1 ? turnUsage ?? { input_tokens: 0, output_tokens: 0 } : {
+      ...turnUsage, input_tokens: inputTokens, output_tokens: outputTokens,
+      cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: cacheCreationTokens,
+    };
+    const parts = usageTokenParts(provider, typedUsage);
+    const promptTokens = parts.input + parts.cacheRead + parts.cacheWrite;
+    // Only these adapters store a native total for the same billable turn.
+    // In particular Qoder stores context occupancy and old Grok double-counted
+    // cache and reasoning. Never use either as a billable total.
+    const turnTotal = provider === 'pi' || provider === 'minimax' || provider === 'antigravity' || provider === 'mimo'
+      ? toNumber(turnUsage?.total_tokens) : 0;
+    const totalTokens = provider === 'grok' || provider === 'bubble' || provider === 'devin'
+      ? inputTokens + outputTokens
+      : Math.max(promptTokens + outputTokens, turnTotal);
     const dateKey = formatDateKey(row.created_at);
     const dayBucket = dailyMap.get(dateKey);
 
     totalInputTokens += inputTokens;
     totalOutputTokens += outputTokens;
     totalCacheReadTokens += cacheReadTokens;
-    totalCacheCreationTokens += cacheCreationTokens;
+    totalPromptTokens += promptTokens;
+    totalLedgerTokens += totalTokens;
     sessionIds.add(row.session_id);
 
     // Claude-compatible runners (kimi/grok/pi) launch the SDK under a Claude
@@ -5021,21 +5115,30 @@ function getClaudeProtocolUsageReport(
         const summary = modelSummaries.get(model) || emptyModelSummary(model);
         const modelInputTokens = toNumber(usage.inputTokens);
         const modelOutputTokens = toNumber(usage.outputTokens);
-        const modelTotalTokens = modelInputTokens + modelOutputTokens;
+        const modelReadTokens = toNumber(usage.cacheReadInputTokens);
+        const modelWriteTokens = toNumber(usage.cacheCreationInputTokens);
+        const modelPromptTokens = modelInputTokens + modelReadTokens + modelWriteTokens;
+        const modelTotalTokens = modelPromptTokens + modelOutputTokens;
 
         summary.inputTokens += modelInputTokens;
         summary.outputTokens += modelOutputTokens;
         summary.totalTokens += modelTotalTokens;
-        const modelCost = allocations[modelNames.indexOf(model)];
+        const index = modelNames.indexOf(model);
+        if (nativeTotal) coverage.pricedTokens += modelTotalTokens;
+        else countCoverage(coverage, modelTotalTokens, modelCosts[index]);
+        const modelCost = allocations[index];
         summary.totalCostUsd += modelCost;
         const modelUsage: Usage = {
           input_tokens: modelInputTokens, output_tokens: modelOutputTokens,
-          cache_read_input_tokens: toNumber(usage.cacheReadInputTokens),
-          cache_creation_input_tokens: toNumber(usage.cacheCreationInputTokens),
+          cache_read_input_tokens: modelReadTokens,
+          cache_creation_input_tokens: modelWriteTokens,
         };
         addCostByType(costByType, usageTokenParts(provider, modelUsage), modelCost,
           apiCostWeights(provider, model, modelUsage, row.created_at));
-        summary.cacheReadTokens += toNumber(usage.cacheReadInputTokens);
+        // Claude's input excludes both cache buckets. Apply the prompt_cache
+        // hit_ratio denominator to this model's own deltas, including side calls.
+        summary.cacheReadTokens += modelReadTokens;
+        summary.cacheInputTokens = (summary.cacheInputTokens ?? 0) + modelPromptTokens;
         modelSummaries.set(model, summary);
 
         if (!modelSessions.has(model)) {
@@ -5082,7 +5185,8 @@ function getClaudeProtocolUsageReport(
       }
       for (const [model, requests] of byModel) {
         const { details, priced } = priceDevinRequests(requests, resolvedModel);
-        for (const { request, usd } of priced) {
+        for (const { request, cost, usd } of priced) {
+          countCoverage(coverage, request.usage.input_tokens + request.usage.output_tokens, cost);
           addCostByType(costByType, usageTokenParts(provider, request.usage), usd,
             apiCostWeights(provider, request.model ?? resolvedModel, request.usage, request.at));
         }
@@ -5097,15 +5201,12 @@ function getClaudeProtocolUsageReport(
       // Nothing of its own to add; the row still carries the turn's messages and credits.
       shares.push({ model: fallbackModel, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, costUsd: 0 });
     } else {
-      const costUsd = recordCost(storedAgentCost(provider, result, resolvedModel, row.created_at), fallbackModel);
-      // The same (repaired) counts the totals use, with the record's cache TTL split when it has one.
-      const typedUsage = {
-        ...result.usage,
-        input_tokens: inputTokens, output_tokens: outputTokens,
-        cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: cacheCreationTokens,
-      } as Usage;
-      addCostByType(costByType, usageTokenParts(provider, typedUsage), costUsd,
-        apiCostWeights(provider, resolvedModel, typedUsage, row.created_at));
+      const cost = storedAgentCost(provider, result, resolvedModel, row.created_at);
+      countCoverage(coverage, totalTokens, cost);
+      // A legacy zero placeholder without billable usage is not a gap in pricing.
+      const placeholder = !totalTokens && cost.unpricedCount && !cost.estimatedCount && !cost.reportedCount && !billing;
+      const costUsd = placeholder ? 0 : recordCost(cost, fallbackModel);
+      addCostByType(costByType, parts, costUsd, apiCostWeights(provider, resolvedModel, typedUsage, row.created_at));
       shares.push({ model: fallbackModel, inputTokens, outputTokens, cacheReadTokens, totalTokens, costUsd });
     }
     for (const share of shares) {
@@ -5116,6 +5217,8 @@ function getClaudeProtocolUsageReport(
       shareSummary.totalTokens += share.totalTokens;
       shareSummary.totalCostUsd += share.costUsd;
       shareSummary.cacheReadTokens += share.cacheReadTokens;
+      shareSummary.cacheInputTokens = (shareSummary.cacheInputTokens ?? 0)
+        + (provider === 'devin' ? share.inputTokens : promptTokens);
       modelSummaries.set(share.model, shareSummary);
 
       if (!modelSessions.has(share.model)) {
@@ -5163,9 +5266,12 @@ function getClaudeProtocolUsageReport(
     }
   }
 
+  const ordinals = provider === 'kimi' || provider === 'bubble'
+    ? new Map(Array.from(sessionIds, (id, i) => [id, i])) : null;
   const modelList = Array.from(modelSummaries.values())
     .map((summary) => ({
       ...summary,
+      ...(ordinals ? { sessionOrdinals: Array.from(modelSessions.get(summary.model) ?? [], id => ordinals.get(id)!) } : {}),
       sessionCount: modelSessions.get(summary.model)?.size || 0,
     }))
     .sort((left, right) =>
@@ -5175,18 +5281,21 @@ function getClaudeProtocolUsageReport(
       left.model.localeCompare(right.model)
     );
 
-  const cacheDenominator = totalInputTokens + totalCacheReadTokens + totalCacheCreationTokens;
-
   const report: ClaudeUsageReport = {
     rangeDays: safeDays,
     totals: {
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
-      totalTokens: totalInputTokens + totalOutputTokens + (provider === 'deepseek' ? totalCacheReadTokens : 0),
+      // Claude's headline and activity include side calls from the model
+      // ledger. The individual usage fields above remain main-loop counters.
+      totalTokens: provider === 'claude'
+        ? modelList.reduce((sum, model) => sum + model.totalTokens, 0)
+        : totalLedgerTokens,
       totalCostUsd,
       sessionCount: sessionIds.size,
       cacheReadTokens: totalCacheReadTokens,
-      cacheHitRate: cacheDenominator > 0 ? totalCacheReadTokens / cacheDenominator : 0,
+      // Claude's denominator remains main-conversation only (result.usage).
+      cacheHitRate: totalPromptTokens > 0 ? totalCacheReadTokens / totalPromptTokens : provider === 'claude' ? null : 0,
     },
     ...(billing ? { billing } : {}),
     costByType,
@@ -5200,13 +5309,16 @@ function getClaudeProtocolUsageReport(
     })),
   };
 
-  applyCostMode(report, costs, unpricedModels);
+  applyCostMode(report, costs, unpricedModels, coverage);
+  if (provider === 'devin' && costByType.cacheWriteTokens) {
+    report.note += ' Claude cache writes without a reported retention period use the lower 5-minute rate.';
+  }
   if (provider === 'deepseek') {
-    report.note += ' API estimates use official DeepSeek API prices (verified September 10, 2026), including request-time cache discounts and weekday UTC peak hours. Background requests without reported usage are excluded.';
+    report.note += ' API estimates use official DeepSeek API prices, including cache discounts and weekday UTC peak hours excluding Chinese public holidays. Background requests without reported usage are excluded.';
   }
 
   claudeUsageReportCache.set(cacheKey, {
-    version: claudeUsageReportDataVersion,
+    version: claudeUsageReportDataVersion, checkedAt: Date.now(),
     dayStart: todayStart,
     report,
   });
@@ -5234,7 +5346,7 @@ export function getCodexUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeUsag
   const rangeStart = startOfLocalDayBefore(todayStart, safeDays - 1);
   const cached = codexUsageReportCache.get(safeDays);
   const valid = cached && cached.version === codexUsageReportDataVersion && cached.dayStart === todayStart;
-  if (valid && now >= cached.checkedAt && now - cached.checkedAt < CODEX_RECHECK_MS) {
+  if (valid && now >= cached.checkedAt && now - cached.checkedAt < USAGE_RECHECK_MS) {
     return cached.report;
   }
 
@@ -5402,7 +5514,7 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
   const todayStart = startOfLocalDay(Date.now());
   const rangeStart = startOfLocalDayBefore(todayStart, safeDays - 1);
   const cached = opencodeUsageReportCache.get(safeDays);
-  if (cached && cached.version === opencodeUsageReportDataVersion && cached.dayStart === todayStart) {
+  if (cached && cached.version === opencodeUsageReportDataVersion && cached.dayStart === todayStart && Date.now() - cached.checkedAt < USAGE_RECHECK_MS) {
     return cached.report;
   }
 
@@ -5437,7 +5549,7 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
       byModelCostUsd: bucket.byModelCostUsd,
     }));
     opencodeUsageReportCache.set(safeDays, {
-      version: opencodeUsageReportDataVersion,
+      version: opencodeUsageReportDataVersion, checkedAt: Date.now(),
       dayStart: todayStart,
       report,
     });
@@ -5459,6 +5571,7 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
   const modelSessions = new Map<string, Set<string>>();
   const sessionsWithUsage = new Set<string>();
   let totalCacheWriteTokens = 0;
+  const coverage: Coverage = { pricedTokens: 0, unpricedTokens: 0, unpricedModels: [] };
   const costs = emptyCostDetails();
   const unpricedModels = new Set<string>();
 
@@ -5473,20 +5586,25 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
     const outputTokens = toNumber(row.output_tokens);
     const cacheReadTokens = toNumber(row.cache_read_tokens);
     const cacheWriteTokens = toNumber(row.cache_write_tokens);
+    const prompt = inputTokens + cacheReadTokens + cacheWriteTokens;
+    // OpenCode v2 schema/token-usage.ts has disjoint output and reasoning.
+    // v1 SDKs differ: only add separate reasoning when tokens.total proves it.
+    const reasoning = toNumber(row.reasoning_tokens);
+    const billedOutput = outputTokens + (row.v2 || row.native_total === prompt + outputTokens + reasoning ? reasoning : 0);
+    const totalTokens = prompt + billedOutput;
+    const typedUsage: Usage = { input_tokens: inputTokens, output_tokens: billedOutput,
+      cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: cacheWriteTokens };
     const step = emptyCostDetails();
-    addAgentCost(step, 'opencode', model, { input_tokens: inputTokens, output_tokens: outputTokens,
-      cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: cacheWriteTokens }, row.total_cost_usd, row.created_at);
+    addAgentCost(step, 'opencode', model, typedUsage, row.total_cost_usd, row.created_at);
     const totalCostUsd = step.reportedUsd + step.estimatedUsd;
-    const totalTokens = inputTokens + outputTokens;
 
     if (totalTokens <= 0 && totalCostUsd <= 0 && cacheReadTokens <= 0 && cacheWriteTokens <= 0) {
       continue;
     }
 
-    for (const key of Object.keys(costs) as Array<keyof typeof costs>) costs[key] += step[key];
+    for (const key of Object.keys(costs) as Array<keyof typeof costs>) costs[key] += step[key] ?? 0;
     if (step.unpricedCount) unpricedModels.add(model);
-    const typedUsage: Usage = { input_tokens: inputTokens, output_tokens: outputTokens,
-      cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: cacheWriteTokens };
+    countCoverage(coverage, totalTokens, step);
     addCostByType(report.costByType!, usageTokenParts('opencode', typedUsage), totalCostUsd,
       apiCostWeights('opencode', model, typedUsage, row.created_at));
     const summary = modelSummaries.get(model) || emptyModelSummary(model);
@@ -5495,6 +5613,7 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
     summary.totalTokens += totalTokens;
     summary.totalCostUsd += totalCostUsd;
     summary.cacheReadTokens += cacheReadTokens;
+    summary.cacheInputTokens = (summary.cacheInputTokens ?? 0) + prompt;
     modelSummaries.set(model, summary);
 
     if (!modelSessions.has(model)) {
@@ -5540,10 +5659,10 @@ export function getOpencodeUsageReport(days: ClaudeUsageRangeDays = 30): ClaudeU
   const cacheDenominator = report.totals.inputTokens + report.totals.cacheReadTokens + totalCacheWriteTokens;
   report.totals.cacheHitRate = cacheDenominator > 0 ? report.totals.cacheReadTokens / cacheDenominator : 0;
 
-  applyCostMode(report, costs, unpricedModels);
+  applyCostMode(report, costs, unpricedModels, coverage);
 
   opencodeUsageReportCache.set(safeDays, {
-    version: opencodeUsageReportDataVersion,
+    version: opencodeUsageReportDataVersion, checkedAt: Date.now(),
     dayStart: todayStart,
     report,
   });

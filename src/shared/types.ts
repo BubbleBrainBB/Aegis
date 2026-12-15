@@ -2492,6 +2492,9 @@ export interface Usage {
   cache_creation_input_tokens?: number | null;
   cache_read_input_tokens?: number | null;
   reasoning_output_tokens?: number | null;
+  /** Native Grok Build prompt counts include cache reads and writes. */
+  grokPromptIncludesCache?: boolean;
+  cache_creation?: { ephemeral_1h_input_tokens?: number | null; ephemeral_5m_input_tokens?: number | null } | null;
   context_window?: number | null;
   total_tokens?: number | null;
 }
@@ -2502,6 +2505,8 @@ export interface ProviderCostDetails {
   reportedCount: number;
   estimatedCount: number;
   unpricedCount: number;
+  /** Absent on older multi-request turns without a priced/unpriced split. */
+  unpricedTokens?: number;
 }
 
 export interface ProviderCostEstimate {
@@ -2586,7 +2591,7 @@ export type ClaudeUsageRangeDays = 7 | 30 | 90 | 365;
 export interface ClaudeUsageModelSummary {
   model: string;
   inputTokens: number;
-  /** Full prompt denominator when inputTokens already includes cache reads (Codex). */
+  /** Full prompt denominator, including cache reads and writes exactly once. */
   cacheInputTokens?: number;
   outputTokens: number;
   totalTokens: number;
@@ -2596,6 +2601,8 @@ export interface ClaudeUsageModelSummary {
   /** Devin: billed agent messages and credits. */
   agentMessages?: number;
   credits?: number;
+  /** Local ordinals for distinct sessions when combining aliases within a provider. */
+  sessionOrdinals?: number[];
   /** The recorded ids behind a row shown under another name (Bubble's `<provider>:<id>`). */
   sourceModels?: string[];
 }
@@ -2632,6 +2639,8 @@ export interface ClaudeUsageReport {
   costCoverage?: {
     pricedTokens: number;
     unpricedTokens: number;
+    /** Mixed-price historical rows without a token split. */
+    unknownTokens?: number;
     unpricedModels: string[];
   };
   note?: string;
@@ -2642,7 +2651,8 @@ export interface ClaudeUsageReport {
     totalCostUsd: number;
     sessionCount: number;
     cacheReadTokens: number;
-    cacheHitRate: number;
+    /** Claude Code reports no ratio until the main conversation has input. */
+    cacheHitRate: number | null;
   };
   /** Devin: billed totals; present for Devin reports only. */
   billing?: {

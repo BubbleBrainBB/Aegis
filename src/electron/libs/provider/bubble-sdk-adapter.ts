@@ -252,7 +252,7 @@ function usageFromBubble(
     output_tokens: output,
     cache_read_input_tokens: cacheRead,
     cache_creation_input_tokens: cacheWrite,
-    total_tokens: total !== undefined ? Math.round(total) : input + output + cacheRead + cacheWrite,
+    total_tokens: total !== undefined ? Math.round(total) : input + output,
     context_window: contextWindow || null,
   };
 }
@@ -1489,7 +1489,7 @@ export class BubbleSdkAdapter implements ProviderAdapter {
         // USD-labelled, so non-USD costs are dropped rather than mislabelled.
         const cost = turnEvent.cost;
         addAgentCost(session.costDetails, 'bubble', session.model || '', usage,
-          cost?.currency === 'USD' ? cost.cost : undefined);
+          cost?.currency === 'USD' ? cost.cost : undefined, Date.now(), true, cost?.estimated === true);
         return;
       }
       case 'mode_changed': {

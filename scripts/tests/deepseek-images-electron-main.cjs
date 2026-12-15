@@ -175,7 +175,7 @@ app.whenReady().then(async()=>{
   assert.equal(report.costMode,'unavailable');assert.equal(report.totals.totalTokens,125);
   await showUsage('Unavailable');await capture('usage-unavailable');
   const historicalAt=Date.parse('2026-08-14T12:00:00Z'),flashAt=Date.parse('2026-09-10T05:00:00Z');
-  record('deepseek-v4-flash',{createdAt:historicalAt,usageAccounting:undefined,usage:{input_tokens:200,output_tokens:40,cache_read_input_tokens:10}});
+  record('deepseek-v4-flash',{createdAt:historicalAt,usageAccounting:undefined,usage:{input_tokens:200,output_tokens:40,cache_read_input_tokens:10,reasoning_output_tokens:2}});
   record('deepseek-flash',{createdAt:flashAt}); // Previously persisted zero price gets repaired.
   const isolatedSession=record('deepseek-flash',{costAccounting:DEEPSEEK_COST_ACCOUNTING,costEstimate:{usd:.003},total_cost_usd:.003});
   assert.equal(store.getDeepseekSessionCost(isolatedSession).usd,.003,'session cost excludes other conversations');

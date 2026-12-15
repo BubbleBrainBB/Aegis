@@ -149,7 +149,7 @@ function extractGrokTurnUsage(result: unknown): GrokTurnUsage {
   const cacheReadTokens = num(usage.cachedReadTokens) || num(meta?.cachedReadTokens);
   const cacheCreationTokens = num(usage.cacheCreationTokens) || num(meta?.cacheCreationTokens);
   const reasoningTokens = num(usage.reasoningTokens) || num(meta?.reasoningTokens);
-  const costUsdTicks = validUsd(usage.costUsdTicks) ? usage.costUsdTicks : 0;
+  const costUsdTicks = usage.costUsdTicks ?? meta?.costUsdTicks;
 
   return {
     inputTokens,
@@ -157,8 +157,8 @@ function extractGrokTurnUsage(result: unknown): GrokTurnUsage {
     cacheReadTokens,
     cacheCreationTokens,
     reasoningTokens,
-    costUSD: costUsdTicks / GROK_COST_TICKS_PER_USD,
-    costSource: validUsd(usage.costUsdTicks) ? 'reported' : 'unavailable',
+    costUSD: validUsd(costUsdTicks) ? costUsdTicks / GROK_COST_TICKS_PER_USD : 0,
+    costSource: validUsd(costUsdTicks) ? 'reported' : 'unavailable',
   };
 }
 
@@ -574,12 +574,8 @@ export class GrokAcpAdapter implements ProviderAdapter {
             cache_creation_input_tokens: turnUsage.cacheCreationTokens,
             cache_read_input_tokens: turnUsage.cacheReadTokens,
             reasoning_output_tokens: turnUsage.reasoningTokens,
-            total_tokens:
-              turnUsage.inputTokens +
-              turnUsage.outputTokens +
-              turnUsage.cacheReadTokens +
-              turnUsage.cacheCreationTokens +
-              turnUsage.reasoningTokens,
+            grokPromptIncludesCache: true,
+            total_tokens: turnUsage.inputTokens + turnUsage.outputTokens,
           },
           model: session.model,
         },

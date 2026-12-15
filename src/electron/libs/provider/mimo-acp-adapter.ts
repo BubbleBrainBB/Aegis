@@ -76,7 +76,7 @@ interface ActiveMimoSession {
   /** The process a reconnect is starting, so a stop can kill it mid-start. */
   connectingProc?: ChildProcessWithoutNullStreams;
   /** The running turn; a stop reports the usage it already incurred. */
-  turn?: { startedAt: number; accounted: boolean };
+  turn?: { startedAt: number; accounted: boolean; costBaseUsd?: number };
   threadId: string;
   providerSessionId: string;
   status: ProviderSessionStatus;
@@ -97,8 +97,8 @@ interface ActiveMimoSession {
   requestedEffort?: string;
   currentMode?: string;
   permissionMode?: MimoPermissionMode;
-  /** Cumulative session cost from the latest usage_update. */
-  sessionCostUsd: number;
+  /** Last USD snapshot, consumed at prompt start. Absent across gaps. */
+  sessionCostUsd?: number;
   proc: ChildProcessWithoutNullStreams;
   rpc: AcpJsonRpcClient;
   currentAssistant?: { uuid: string; text: string; createdAt: number; blockIndex: number };
@@ -367,6 +367,26 @@ function terminateProcess(proc: ChildProcessWithoutNullStreams): void {
 
 // ── Adapter ────────────────────────────────────────────────────────────────
 
+function runningUsd(value: unknown): number | undefined {
+  const cost = getRecord(value);
+  return cost?.currency === 'USD' && typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount >= 0
+    ? cost.amount : undefined;
+}
+
+function mimoTurnCost(session: ActiveMimoSession, recorded: MimoTurnUsage | null): number | undefined {
+  const start = session.turn?.costBaseUsd;
+  const end = session.sessionCostUsd;
+  if (recorded?.costUsd != null) {
+    // A replay or an intermediate balance that does not cover the paid
+    // steps would carry part of this turn's cost into the next one.
+    if (start !== undefined && end !== undefined && end - start + 1e-9 < recorded.costUsd) {
+      session.sessionCostUsd = undefined;
+    }
+    return recorded.costUsd;
+  }
+  return start !== undefined && end !== undefined && end >= start ? end - start : undefined;
+}
+
 /** Usage fields for a result or usage record from MiMo's stored steps. */
 function mimoUsageFields(recorded: MimoTurnUsage): {
   input_tokens: number;
@@ -536,7 +556,7 @@ export class MimoAcpAdapter implements ProviderAdapter {
       connection.binding.currentMode ||
       undefined;
     // A reloaded session reports its running cost again: the turn's delta base.
-    session.sessionCostUsd = getNumber(getRecord(connection.binding.usage?.cost)?.amount);
+    session.sessionCostUsd = runningUsd(connection.binding.usage?.cost) ?? (connection.fresh ? 0 : undefined);
   }
 
   /** Binds a connection to its session: routing, exit handling, startup state. */
@@ -588,7 +608,6 @@ export class MimoAcpAdapter implements ProviderAdapter {
         modelValues: new Set(),
         requestedEffort: normalizeMimoReasoningEffort(input.mimoReasoningEffort),
         permissionMode: normalizeMimoPermissionMode(input.mimoPermissionMode),
-        sessionCostUsd: 0,
         proc: connection.proc,
         rpc: connection.rpc,
         nextBlockIndex: 0,
@@ -677,17 +696,20 @@ export class MimoAcpAdapter implements ProviderAdapter {
     session.turnHadOutput = false;
     this.emit({ type: 'status_change', threadId: input.threadId, status: 'running' });
     const startedAt = Date.now();
-    let costAtStart = session.sessionCostUsd;
-    const turn = { startedAt, accounted: false };
+    const turn: NonNullable<ActiveMimoSession['turn']> = { startedAt, accounted: false };
     session.turn = turn;
 
     try {
       if (session.dead) {
         await this.reconnect(session);
-        costAtStart = session.sessionCostUsd;
       }
       await this.applyModel(session, input.model, input.mimoReasoningEffort);
       await this.applyPermissionMode(session, input.mimoPermissionMode);
+      // Only a snapshot during this prompt can seed the next one. This
+      // also breaks the chain on failure or a native-only turn. The first
+      // snapshot after a gap restores the baseline without billing the gap.
+      turn.costBaseUsd = session.sessionCostUsd;
+      session.sessionCostUsd = undefined;
       const promptResult = getRecord(
         await session.rpc.request('session/prompt', {
           sessionId: session.providerSessionId,
@@ -700,6 +722,7 @@ export class MimoAcpAdapter implements ProviderAdapter {
       // hold every step, so they give the real totals when readable.
       const usage = getRecord(promptResult?.usage);
       const recorded = readMimoTurnUsage(session.providerSessionId, startedAt);
+      const cost = mimoTurnCost(session, recorded);
       const inputTokens = recorded ? recorded.inputTokens : getNumber(usage?.inputTokens);
       const outputTokens = recorded
         ? recorded.outputTokens + recorded.reasoningTokens
@@ -708,7 +731,7 @@ export class MimoAcpAdapter implements ProviderAdapter {
       const cacheWriteTokens = recorded ? recorded.cacheWriteTokens : getNumber(usage?.cachedWriteTokens);
       const totalTokens = recorded
         ? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
-        : getNumber(usage?.totalTokens) || inputTokens + outputTokens;
+        : getNumber(usage?.totalTokens) || inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
 
       // A failed model call (bad key, quota, the provider's content filter)
       // still ends with end_turn; the error lives only on the stored step.
@@ -725,9 +748,8 @@ export class MimoAcpAdapter implements ProviderAdapter {
           type: 'result',
           subtype: getString(promptResult?.stopReason) === 'refusal' ? 'error' : 'success',
           duration_ms: Date.now() - startedAt,
-          // usage_update carries the session's running cost; the turn is the delta.
-          total_cost_usd: recorded ? recorded.costUsd : Math.max(0, session.sessionCostUsd - costAtStart),
-          costSource: 'reported',
+          total_cost_usd: cost ?? 0,
+          costSource: cost === undefined ? 'unavailable' : 'reported',
           usage: {
             input_tokens: inputTokens,
             output_tokens: outputTokens,
@@ -749,6 +771,8 @@ export class MimoAcpAdapter implements ProviderAdapter {
       this.finalizeStreaming(session);
       this.settleOpenToolCalls(session);
       session.status = 'error';
+      // An interrupted prompt may have emitted only intermediate balances.
+      session.sessionCostUsd = undefined;
       // Steps that ran before the failure were billed: count what MiMo stored.
       const recorded = readMimoTurnUsage(session.providerSessionId, startedAt);
       this.emit({
@@ -759,7 +783,7 @@ export class MimoAcpAdapter implements ProviderAdapter {
           subtype: 'error',
           duration_ms: Date.now() - startedAt,
           total_cost_usd: recorded?.costUsd ?? 0,
-          costSource: recorded ? 'reported' : 'unavailable',
+          costSource: recorded?.costUsd != null ? 'reported' : 'unavailable',
           usage: recorded ? mimoUsageFields(recorded) : { input_tokens: 0, output_tokens: 0 },
           model: this.currentModel(session),
         },
@@ -834,8 +858,8 @@ export class MimoAcpAdapter implements ProviderAdapter {
         type: 'usage_record',
         uuid: `mimo-usage:${session.threadId}:${uuidv4()}`,
         duration_ms: Math.max(0, Date.now() - turn.startedAt),
-        total_cost_usd: recorded.costUsd,
-        costSource: 'reported',
+        total_cost_usd: recorded.costUsd ?? 0,
+        costSource: recorded.costUsd != null ? 'reported' : 'unavailable',
         usage: mimoUsageFields(recorded),
         model: this.currentModel(session),
       },
@@ -1037,6 +1061,7 @@ export class MimoAcpAdapter implements ProviderAdapter {
       }
       return;
     }
+    if (update.sessionUpdate === 'usage_update' && params?.sessionId && params.sessionId !== session.providerSessionId) return;
     this.handleSessionUpdate(session, update);
   }
 
@@ -1395,9 +1420,18 @@ export class MimoAcpAdapter implements ProviderAdapter {
    * per-turn cost delta.
    */
   private emitTokenUsage(session: ActiveMimoSession, update: MimoSessionUpdate): void {
-    const cost = getRecord(update.cost);
-    if (cost && typeof cost.amount === 'number' && Number.isFinite(cost.amount)) {
-      session.sessionCostUsd = cost.amount;
+    const cost = runningUsd(update.cost);
+    if (cost !== undefined) {
+      // A reset invalidates this interval, even if a later update in the
+      // same turn overtakes its opening balance. Replays replace, never add.
+      const previous = session.sessionCostUsd ?? session.turn?.costBaseUsd;
+      if (session.turn && previous !== undefined && cost < previous) session.turn.costBaseUsd = undefined;
+      session.sessionCostUsd = cost;
+    } else if (session.turn) {
+      // Do not treat an earlier intermediate USD value as the closing
+      // balance when the final update lacks a usable amount.
+      session.sessionCostUsd = undefined;
+      session.turn.costBaseUsd = undefined;
     }
     const contextWindow = getNumber(update.size);
     if (contextWindow <= 0) return;

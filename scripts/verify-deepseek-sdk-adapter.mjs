@@ -332,7 +332,7 @@ assert.ok(
   sessionStore.includes("provider === 'deepseek'") &&
     sessionStore.includes('official DeepSeek API prices') &&
     sessionStore.includes('weekday UTC peak hours') &&
-    sessionStore.includes("result.usageAccounting !== 'deepseek-step-last-wins-v1'"),
+    sessionStore.includes('deepseekScale(result, row.created_at)'),
   'DeepSeek Usage settings must label estimates and repair legacy doubled usage'
 );
 assert.ok(
@@ -394,11 +394,13 @@ assert.ok(
     closeTo(estimateDeepseekUsageCost('deepseek-flash', usage, Date.parse(date)), 0.753);
   }
   for (const model of ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
-    closeTo(estimateDeepseekUsageCost(model, usage, Date.parse('2026-09-10T02:00:00Z')), 1.506);
+    const beforeCutover = estimateDeepseekUsageCost(model, usage, Date.parse('2026-09-10T02:00:00Z'));
+    if (model === 'deepseek-v4-flash') closeTo(beforeCutover, 1.774);
+    else assert.equal(beforeCutover, null);
     closeTo(estimateDeepseekUsageCost(model, usage, Date.parse('2026-09-10T05:00:00Z')), 0.753);
   }
   closeTo(estimateDeepseekUsageCost('deepseek-v4-flash', usage, Date.parse('2026-09-09T23:59:59Z')), 0.887);
-  closeTo(estimateDeepseekUsageCost('deepseek-v4-flash', usage, Date.parse('2026-09-10T00:00:00Z')), 0.753);
+  closeTo(estimateDeepseekUsageCost('deepseek-v4-flash', usage, Date.parse('2026-09-10T00:00:00Z')), 0.887);
   closeTo(estimateDeepseekUsageCost('deepseek-v4-pro', usage, Date.parse('2026-09-14T03:59:59Z')), 5.324);
   closeTo(estimateDeepseekUsageCost('deepseek-v4-pro', usage, Date.parse('2026-09-14T04:00:00Z')), 0.753);
   closeTo(estimateDeepseekUsageCost('deepseek-v4-pro', usage, Date.parse('2026-09-14T06:00:00Z')), 1.506);
@@ -470,7 +472,7 @@ assert.ok(
   assert.equal(active.turn.latestUsageKey, '1:1', 'a late duplicate does not replace the latest context');
   active.turn.usageByStep.get('1:0').atMs = Date.parse('2026-09-10T03:59:59Z');
   active.turn.usageByStep.get('1:1').atMs = Date.parse('2026-09-10T04:00:00Z');
-  assert(Math.abs(adapterInstance.turnCost(active).usd - ((200*.3+30*1.2+10*.006)+(100*.15+20*.6+5*.003))/1e6) < 1e-12);
+  assert(Math.abs(adapterInstance.turnCost(active).usd - ((200*.44+30*1.32+10*.014)+(100*.15+20*.6+5*.003))/1e6) < 1e-12);
   active.model = 'custom-unknown';
   emitted.length = 0;
   await adapterInstance.sendTurn({ threadId: active.threadId, prompt: 'unknown cost' });

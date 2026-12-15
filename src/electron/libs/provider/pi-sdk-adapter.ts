@@ -143,6 +143,8 @@ function usageFromPi(usage: PiUsage | undefined, contextWindow?: number): Usage 
     output_tokens: output,
     cache_read_input_tokens: cacheRead,
     cache_creation_input_tokens: cacheWrite,
+    ...(typeof usage.cacheWrite1h === 'number' && usage.cacheWrite1h >= 0 && usage.cacheWrite1h <= cacheWrite
+      ? { cache_creation: { ephemeral_1h_input_tokens: usage.cacheWrite1h } } : {}),
     total_tokens: total !== undefined ? Math.round(total) : input + output + cacheRead + cacheWrite,
     context_window: contextWindow || null,
   };
@@ -151,6 +153,13 @@ function usageFromPi(usage: PiUsage | undefined, contextWindow?: number): Usage 
 function addUsage(target: Usage, usage: Usage | null): void {
   if (!usage) {
     return;
+  }
+  if (usage.cache_creation_input_tokens) {
+    const hours = usage.cache_creation?.ephemeral_1h_input_tokens;
+    // A partial TTL split must not turn unknown writes into 5-minute writes.
+    target.cache_creation = hours == null || ((target.cache_creation_input_tokens ?? 0) > 0 && !target.cache_creation)
+      ? undefined
+      : { ephemeral_1h_input_tokens: (target.cache_creation?.ephemeral_1h_input_tokens ?? 0) + hours };
   }
   target.input_tokens += usage.input_tokens || 0;
   target.output_tokens += usage.output_tokens || 0;

@@ -119,7 +119,7 @@ app.whenReady().then(async()=>{
    store.addMessage(running,turn(6,{'run-main':[600,60,5.25,6000,50],'run-side':[80,8,.75]},[0,0]));
    close(cost()-before,6,'an unchanged total adds nothing');
    const main=model('run-main'),side=model('run-side');
-   assert.deepEqual([main.inputTokens,main.outputTokens,main.totalTokens,main.cacheReadTokens,main.sessionCount],[600,60,660,6000,1]);
+   assert.deepEqual([main.inputTokens,main.outputTokens,main.totalTokens,main.cacheReadTokens,main.sessionCount],[600,60,6710,6000,1]);
    close(main.totalCostUsd,5.25);
    assert.deepEqual([side.inputTokens,side.outputTokens,side.sessionCount],[80,8,1]);close(side.totalCostUsd,.75);
    // A total below the one before is a new start and counts in full; the row after it carries on from it.
@@ -256,12 +256,12 @@ app.whenReady().then(async()=>{
   const or=store.getAgentUsageReport('opencode',365);near(or.totals.totalCostUsd,7.008);assert.equal(or.costMode,'estimated');oc.close();
   near(typed(or),7.008);near(or.costByType.inputCostUsd,7.008*5000/8000);assert.deepEqual(typeTokens(or),[3000,0,0,300]);
   store.close();store.initialize();near(store.getAgentUsageReport('bubble',365).totals.totalCostUsd,12.016);
-  // DeepSeek's historical double-fold repair and request-time estimates stay intact.
+  // Unversioned rows outside the double-fold window retain their full usage.
   const {estimateDeepseekUsageCost,DEEPSEEK_COST_ACCOUNTING}=require(path.join(root,'dist-electron/electron/libs/deepseek-pricing.js'));
   const ds=store.createSession({provider:'deepseek',model:'deepseek-v4-flash',cwd:temp,title:'Historical pricing repair'});
   const at=Date.now();
   store.addMessage(ds.id,result({createdAt:at,usage:{input_tokens:200,output_tokens:40,cache_read_input_tokens:10}}));
-  const expected=estimateDeepseekUsageCost('deepseek-v4-flash',{inputTokens:100,outputTokens:20,cacheReadTokens:5},at);
+  const expected=estimateDeepseekUsageCost('deepseek-v4-flash',{inputTokens:200,outputTokens:40,cacheReadTokens:10},at);
   near(store.getAgentUsageReport('deepseek',365).totals.totalCostUsd,expected);
   assert.equal(store.getAgentUsageReport('deepseek',365).costMode,'estimated');
   store.addMessage(ds.id,result({usageAccounting:'deepseek-step-last-wins-v1',total_cost_usd:.003,

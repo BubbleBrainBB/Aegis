@@ -1,10 +1,24 @@
 import Database from 'better-sqlite3';
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
+import { zstdDecompressSync } from 'node:zlib';
 
 type Thread = { rolloutPath?: string; model?: string };
 type OwnedThread = Thread & { rootId: string };
+
+// Codex rollout/src/compression.rs keeps the canonical .jsonl path in the
+// index even when the only file on disk is its compressed sibling.
+const compressed = (file: string) => file.endsWith('.jsonl.zst');
+const MAX_HEADER_BYTES = 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+
+export function readCodexRollout(file: string): Buffer {
+  if (!compressed(file)) return readFileSync(file);
+  const data = zstdDecompressSync(readFileSync(file), { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+  if (!data.length) throw new Error('Empty compressed Codex rollout');
+  return data;
+}
 
 function spawnParent(source: unknown): string | undefined {
   const parent = (source as { subagent?: { thread_spawn?: { parent_thread_id?: unknown } } })
@@ -17,18 +31,22 @@ function spawnParent(source: unknown): string | undefined {
 function historicalParent(file: string, id: string): string | undefined {
   const fd = openSync(file, 'r');
   try {
-    const chunk = Buffer.allocUnsafe(8192);
-    const parts: Buffer[] = [];
-    for (let i = 0; i < 128; i++) {
-      const length = readSync(fd, chunk, 0, chunk.length, null);
-      const end = chunk.subarray(0, length).indexOf(10);
-      if (end >= 0 || !length) {
-        if (end > 0) parts.push(chunk.subarray(0, end));
-        const meta = JSON.parse(Buffer.concat(parts).toString('utf8'));
+    // Discovery also visits unrelated clients. Decode only a bounded prefix
+    // until the first line is available, never a whole archive per poll.
+    for (let size = 8192; size <= MAX_HEADER_BYTES; size *= 2) {
+      const buffer = Buffer.allocUnsafe(size);
+      const length = readSync(fd, buffer, 0, size, 0);
+      const prefix = buffer.subarray(0, length);
+      const data = compressed(file)
+        ? zstdDecompressSync(prefix, { maxOutputLength: 4 * MAX_HEADER_BYTES })
+        : prefix;
+      const end = data.indexOf(10);
+      if ((end < 0 ? data.length : end) > MAX_HEADER_BYTES) break;
+      if (end >= 0 || length < size) {
+        const meta = JSON.parse(data.toString('utf8', 0, end < 0 ? data.length : end));
         if (meta?.type === 'session_meta' && meta.payload?.id === id) return spawnParent(meta.payload.source);
         break;
       }
-      parts.push(Buffer.from(chunk));
     }
   } finally {
     closeSync(fd);
@@ -48,7 +66,7 @@ function* historicalRollouts(roots: string[]) {
       const file = join(dir, entry.name);
       if (entry.isDirectory()) queue.push(file);
       if (!entry.isFile()) continue;
-      const match = /^rollout-.*-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i.exec(entry.name);
+      const match = /^rollout-.*-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl(?:\.zst)?$/i.exec(entry.name);
       if (match) yield { id: match[1], file };
     }
   }
@@ -61,6 +79,12 @@ function regularFile(file?: string) {
       if (stat.isFile()) return stat;
     }
   } catch { /* Missing or inaccessible on this machine. */ }
+}
+
+function existingRollout(file: string): string | undefined {
+  const plain = compressed(file) ? file.slice(0, -4) : file;
+  if (regularFile(plain)) return plain;
+  if (plain.endsWith('.jsonl') && regularFile(plain + '.zst')) return plain + '.zst';
 }
 
 export function readCodexUsageThreads(ids: Iterable<string>) {
@@ -98,7 +122,8 @@ export function readCodexUsageThreads(ids: Iterable<string>) {
       for (const row of query.iterate() as Iterable<Record<string, string | null>>) {
         if (!row.id) continue;
         const thread = rows.get(row.id) ?? {};
-        if (row.rollout_path && (!thread.rolloutPath || !regularFile(thread.rolloutPath))) {
+        // Defer disk checks for unrelated threads unless two indexes compete.
+        if (row.rollout_path && (!thread.rolloutPath || !existingRollout(thread.rolloutPath))) {
           thread.rolloutPath = row.rollout_path;
         }
         if (row.model) thread.model ??= row.model;
@@ -117,9 +142,16 @@ export function readCodexUsageThreads(ids: Iterable<string>) {
   const roots = [...homes].flatMap(home => [join(home, 'sessions'), join(home, 'archived_sessions')]);
   const history = new Map<string, string>();
   for (const { id, file } of historicalRollouts(roots)) {
-    if (!history.has(id)) history.set(id, file);
+    const previous = history.get(id);
+    if (!previous || (compressed(previous) && !compressed(file))) history.set(id, file);
+  }
+  const resolveFile = (id: string) => {
+    const indexed = rows.get(id)?.rolloutPath;
+    return (indexed && existingRollout(indexed)) || history.get(id);
+  };
+  for (const [id, file] of history) {
     if (!indexedSources.has(id) && !parents.has(id)) {
-      try { link(id, historicalParent(file, id)); }
+      try { link(id, historicalParent(resolveFile(id) ?? file, id)); }
       catch { /* Unreadable or incomplete headers cannot establish ownership. */ }
     }
   }
@@ -142,12 +174,8 @@ export function readCodexUsageThreads(ids: Iterable<string>) {
     }
     const row = rows.get(id);
     thread.model = row?.model;
-    thread.rolloutPath = row?.rolloutPath;
-    let stat = regularFile(thread.rolloutPath);
-    if (!stat) {
-      thread.rolloutPath = history.get(id);
-      stat = regularFile(thread.rolloutPath);
-    }
+    thread.rolloutPath = resolveFile(id);
+    const stat = regularFile(thread.rolloutPath);
     stamps.push([id, thread.rootId, thread.model, thread.rolloutPath, stat?.size, stat?.mtimeMs, stat?.ctimeMs]);
   }
   return { threads, signature: JSON.stringify(stamps) };

@@ -25,6 +25,9 @@ const API_PRICES: Record<string, [number, number, number]> = {
   'glm-5.2': [1.4, 0.26, 4.4],
   'glm-5.1': [1.4, 0.26, 4.4],
   'glm-5': [1, 0.2, 3.2],
+  // https://docs.x.ai/developers/models/grok-4.7 (US standard, 2026-12-15)
+  'grok-4.7': [2, 0.5, 6],
+  'grok-4.7-latest': [2, 0.5, 6],
   'grok-4.6': [2, 0.5, 6],
   'grok-4.5': [2, 0.3, 6],
   'kimi-k3.1-pro': [2, 0.2, 10],
@@ -161,13 +164,29 @@ function pricedModelId(provider: AgentProvider, model: string): string {
 /** Tokens or dollars by what was billed: uncached input, cache reads, cache writes and output. */
 export interface UsageTypeParts { input: number; cacheRead: number; cacheWrite: number; output: number }
 
+// grok-build xai-grok-sampling-types::TokenUsage and xai-chat-state::UsageTotals.
+// Older Aegis ACP results have a distinctive synthetic total that added all
+// five fields. Claude-compatible history has no such reliable provenance.
+export function nativeGrokUsage(usage: Usage): boolean {
+  const input = count(usage.input_tokens);
+  const output = count(usage.output_tokens);
+  const cached = count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens);
+  const reasoning = count(usage.reasoning_output_tokens);
+  if (cached > input || reasoning > output) return false;
+  return usage.grokPromptIncludesCache === true || (
+    validUsd(usage.reasoning_output_tokens) && validUsd(usage.cache_creation_input_tokens) &&
+    validUsd(usage.cache_read_input_tokens) && usage.total_tokens === input + output + cached + reasoning
+  );
+}
+
 /** A usage record's tokens by type, with uncached input apart from the cache buckets. */
 export function usageTokenParts(provider: AgentProvider, usage: Usage | null | undefined): UsageTypeParts {
   const cacheRead = count(usage?.cache_read_input_tokens);
   const cacheWrite = count(usage?.cache_creation_input_tokens);
   // Bubble SDK promptTokens and Devin's inputTokens include cached input;
   // Pi/Claude/OpenCode/Kimi/Antigravity expose uncached input and cache buckets separately.
-  const includesCache = provider === 'bubble' || provider === 'codex' || provider === 'devin';
+  const includesCache = provider === 'bubble' || provider === 'codex' || provider === 'devin'
+    || (provider === 'grok' && !!usage && nativeGrokUsage(usage));
   return {
     input: Math.max(0, count(usage?.input_tokens) - (includesCache ? cacheRead + cacheWrite : 0)),
     cacheRead,
@@ -183,10 +202,7 @@ export function estimateAgentApiCost(
   if (!usage) return null;
   const id = pricedModelId(provider, model);
   const { input, cacheRead: read, cacheWrite: write, output } = usageTokenParts(provider, usage);
-  // Grok's legacy Claude-compatible records and native ACP records do not
-  // yet carry a cache-bucket accounting version. A missing-cost cached turn
-  // cannot safely establish whether input includes those buckets.
-  if (provider === 'grok' && (read > 0 || write > 0)) return null;
+  if (provider === 'grok' && (read > 0 || write > 0) && !nativeGrokUsage(usage)) return null;
   const allInput = input + read + write;
   // A known model's explicitly reported zero usage contributes zero; context
   // occupancy alone still cannot be used as billable usage.
@@ -202,10 +218,11 @@ export function estimateAgentApiCost(
     // Older Sonnet 4.5 has per-request long-context pricing; aggregated
     // records above its boundary cannot be reconstructed safely.
     if (claudeId.startsWith('claude-sonnet-4-5') && allInput > 200_000) return null;
-    const cache = (usage as Usage & { cache_creation?: { ephemeral_1h_input_tokens?: number } }).cache_creation;
+    const cache = usage.cache_creation;
     const hour = Math.min(write, count(cache?.ephemeral_1h_input_tokens));
-    // Without a TTL split do not silently price unknown writes at 5m rates.
-    if (write > 0 && !cache) return null;
+    // Devin's API equivalent uses the lower 5m rate when it omits TTL.
+    // Keep this pricing assumption out of the observed token fields.
+    if (write > 0 && !cache && provider !== 'devin') return null;
     return (input * claude[0] + read * claude[1] + (write - hour) * claude[0] * 1.25
       + hour * claude[0] * 2 + output * claude[2]) / 1_000_000;
   }
@@ -217,8 +234,8 @@ export function estimateAgentApiCost(
     return estimateCodexUsageCost(id, { inputTokens: allInput, cachedInputTokens: read,
       cacheWriteInputTokens: write, outputTokens: output });
   }
-  const deepseek = write === 0 ? estimateDeepseekUsageCost(id,
-    { inputTokens: input, outputTokens: output, cacheReadTokens: read }, atMs) : null;
+  const deepseek = estimateDeepseekUsageCost(id,
+    { inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write }, atMs);
   if (deepseek !== null) return deepseek;
   const minimax = MINIMAX_PRICES[id];
   if (minimax) {
@@ -238,13 +255,14 @@ export function estimateAgentApiCost(
   }
   const price = API_PRICES[id];
   if (price && kimiWritesByTtl(id)) {
-    const cache = (usage as Usage & { cache_creation?: { ephemeral_1h_input_tokens?: number } }).cache_creation;
+    const cache = usage.cache_creation;
     // Estimate unspecified TTL at the official API default of 5 minutes.
     const hour = Math.min(write, count(cache?.ephemeral_1h_input_tokens));
     return (input * price[0] + read * price[1] + (write - hour) * price[0] + hour * price[0] * 2 + output * price[2]) / 1_000_000;
   }
   if (!price) return null;
   const grok = id.startsWith('grok-');
+  // An aggregate cannot establish which calls incurred long-context prices.
   if (grok && !perRequest && allInput >= 200_000) return null;
   const multiplier = grok && allInput >= 200_000 ? 2 : 1;
   // These APIs have no separate cache-write token tier: newly written
@@ -269,6 +287,7 @@ export function apiCostWeights(
   if (!usage) return null;
   const id = pricedModelId(provider, model);
   const { input, cacheRead, cacheWrite, output } = usageTokenParts(provider, usage);
+  if (provider === 'grok' && (cacheRead || cacheWrite) && !nativeGrokUsage(usage)) return null;
   const at = (inputRate: number, readRate: number, writeRate: number, outputRate: number): UsageTypeParts => ({
     input: input * inputRate / 1_000_000,
     cacheRead: cacheRead * readRate / 1_000_000,
@@ -276,7 +295,7 @@ export function apiCostWeights(
     output: output * outputRate / 1_000_000,
   });
   const hourWrites = Math.min(cacheWrite,
-    count((usage as Usage & { cache_creation?: { ephemeral_1h_input_tokens?: number } }).cache_creation?.ephemeral_1h_input_tokens));
+    count(usage.cache_creation?.ephemeral_1h_input_tokens));
   // A cache-write rate that blends the 5-minute and 1-hour tiers this record used.
   const tiered = (short: number, hour: number) =>
     cacheWrite > 0 ? ((cacheWrite - hourWrites) * short + hourWrites * hour) / cacheWrite : short;
@@ -333,16 +352,25 @@ export function addCostByType(
  * replace a partially reported turn with an estimate of the entire turn. */
 export function addAgentCost(
   details: ProviderCostDetails, provider: AgentProvider, model: string,
-  usage: Usage | null | undefined, reportedUsd: unknown, atMs = Date.now(), perRequest = true,
+  usage: Usage | null | undefined, reportedUsd: unknown, atMs = Date.now(), perRequest = true, reportedEstimate = false,
 ): void {
   if (validUsd(reportedUsd)) {
+    if (reportedEstimate) {
+      details.estimatedUsd += reportedUsd;
+      details.estimatedCount++;
+      return;
+    }
     details.reportedUsd += reportedUsd;
     details.reportedCount += 1;
     return;
   }
   const estimate = estimateAgentApiCost(provider, model, usage, atMs, perRequest);
-  if (estimate === null) details.unpricedCount += 1;
-  else { details.estimatedUsd += estimate; details.estimatedCount += 1; }
+  if (estimate === null) {
+    details.unpricedCount++;
+    const parts = usageTokenParts(provider, usage);
+    const tokens = parts.input + parts.cacheRead + parts.cacheWrite + parts.output;
+    details.unpricedTokens = (details.unpricedTokens ?? 0) + tokens;
+  } else { details.estimatedUsd += estimate; details.estimatedCount += 1; }
 }
 
 export function costFields(details: ProviderCostDetails) {

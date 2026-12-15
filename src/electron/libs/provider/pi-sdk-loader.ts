@@ -3,6 +3,7 @@ export type PiUsage = {
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  cacheWrite1h?: number;
   totalTokens?: number;
   cost?: {
     total?: number;
