@@ -1,4 +1,4 @@
-name: RC recover
+name: RC arm64 retry
 on:
   push:
     branches: [test/aegis-rc-bench-1215]
@@ -9,66 +9,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    # A job takes ~7 min; a hung Electron test should fail fast, not hold the
-    # runner for GitHub's 6-hour default.
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # macOS arm64 runners are scarce and jobs can queue for them, so anything
-      # that does not start Electron runs on Linux. jobs is how many suites run at
-      # once: Linux has 4 cores, and Electron suites interfere with each other.
-      matrix:
-        include:
-          - { name: "Test (macOS, shard 1/3)", os: macos-26, group: macos, shard: 1/3, jobs: 1 }
-          - { name: "Test (macOS, shard 2/3)", os: macos-26, group: macos, shard: 2/3, jobs: 1 }
-          - { name: "Test (macOS, shard 3/3)", os: macos-26, group: macos, shard: 3/3, jobs: 1 }
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: 010e384afcba98611e149856bd0165455b9d45f1
-          persist-credentials: false
-      - name: Verify selected commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = 010e384afcba98611e149856bd0165455b9d45f1
-
-      - name: Setup Python
-        id: setup-python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Configure Python for node-gyp
-        shell: bash
-        run: |
-          echo "PYTHON=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
-          echo "npm_config_python=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Test
-        run: npm test
-        env:
-          AEGIS_TEST_GROUP: ${{ matrix.group }}
-          AEGIS_TEST_SHARD: ${{ matrix.shard }}
-          AEGIS_TEST_JOBS: ${{ matrix.jobs }}
-
-      # Only one job needs this.
-      - name: Build (Vite + TS)
-        if: matrix.group == 'linux'
-        run: npm run build
-
   build:
     name: Package (${{ matrix.key }})
     runs-on: ${{ matrix.os }}
@@ -81,7 +21,6 @@ jobs:
       matrix:
         include:
           - {os: macos-26, key: arm64}
-          - {os: macos-15-intel, key: x64}
 
 
     steps:
@@ -160,6 +99,28 @@ jobs:
         env:
           # The macOS runner's default heap (about 2 GB) is too small for the Vite build.
           NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Use the temporary keychain password for the partition list
+        shell: bash
+        run: |
+          # Only the ephemeral runner dependency changes. No certificates are loaded yet.
+          node <<'NODE'
+          const fs = require('node:fs')
+          const file = 'node_modules/app-builder-lib/out/codeSign/macCodeSign.js'
+          if (require('app-builder-lib/package.json').version !== '26.15.7') throw Error('recheck upstream')
+          let s = fs.readFileSync(file,'utf8')
+          for (const [oldText, newText] of [
+            ['importCerts(keychainFile, certPaths, cscPasswords)', 'importCerts(keychainFile, certPaths, cscPasswords, keychainPassword)'],
+            ['function importCerts(keychainFile, paths, keyPasswords)', 'function importCerts(keychainFile, paths, keyPasswords, keychainPassword)'],
+            ['"apple-tool:,apple:", "-s", "-k", password, keychainFile', '"apple-tool:,apple:", "-s", "-k", keychainPassword, keychainFile'],
+            ['const keychainPassword = (0, crypto_1.randomBytes)(32).toString("base64");', 'const keychainPassword = (0, crypto_1.randomBytes)(32).toString("base64"); console.log("::add-mask::" + keychainPassword);']
+          ]) {
+            if (s.split(oldText).length !== 2) throw Error('unexpected builder source')
+            s = s.replace(oldText, newText)
+          }
+          fs.writeFileSync(file,s)
+          NODE
+          node --check node_modules/app-builder-lib/out/codeSign/macCodeSign.js
 
       - name: Write App Store Connect API key
         if: runner.os == 'macOS'
@@ -261,126 +222,3 @@ jobs:
             release/*.blockmap
             release/latest*.yml
             release/latest*.yaml
-
-
-  seal:
-    needs: [test, build]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 010e384afcba98611e149856bd0165455b9d45f1
-          persist-credentials: false
-      - name: Verify selected commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = 010e384afcba98611e149856bd0165455b9d45f1
-      - name: Verify pinned previous jobs on the identical source
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api 'repos/BubbleBrainBB/Aegis/actions/runs/49621533139/jobs?per_page=100' > previous.json
-          python3 - <<'CHECK'
-          import json
-          jobs = json.load(open('previous.json'))['jobs']
-          passed = {j['name'] for j in jobs if j['head_sha']=='010e384afcba98611e149856bd0165455b9d45f1' and j['conclusion']=='success'}
-          required = ['Test & Build (Linux)', 'Package (windows)', 'Package (linux)']
-          if not set(required) <= passed:
-              raise SystemExit("Missing successful jobs: " + str(set(required)-passed))
-          print("Verified successful jobs",required)
-          CHECK
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49621533139
-          name: rc-windows
-          path: inputs/rc-windows
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49621533139
-          name: rc-linux
-          path: inputs/rc-linux
-      - name: Install YAML reader
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: rc-*
-          path: inputs
-      - name: Merge architecture feeds and verify all update metadata
-        run: env GITHUB_SHA=010e384afcba98611e149856bd0165455b9d45f1 python3 .github/rc/stage.py seal
-      - uses: actions/upload-artifact@v4
-        with:
-          name: receipt
-          retention-days: 5
-          overwrite: true
-          path: |
-            receipt.json
-            staged/latest-mac.yml
-
-  replay:
-    name: Rehearse approval without publishing
-    runs-on: ubuntu-latest
-    needs: seal
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 010e384afcba98611e149856bd0165455b9d45f1
-          persist-credentials: false
-      - name: Verify selected commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = 010e384afcba98611e149856bd0165455b9d45f1
-      - uses: actions/download-artifact@v4
-        with:
-          name: receipt
-          path: receipt
-      - name: Verify pinned previous jobs on the identical source
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api 'repos/BubbleBrainBB/Aegis/actions/runs/49621533139/jobs?per_page=100' > previous.json
-          python3 - <<'CHECK'
-          import json
-          jobs = json.load(open('previous.json'))['jobs']
-          passed = {j['name'] for j in jobs if j['head_sha']=='010e384afcba98611e149856bd0165455b9d45f1' and j['conclusion']=='success'}
-          required = ['Test & Build (Linux)', 'Package (windows)', 'Package (linux)']
-          if not set(required) <= passed:
-              raise SystemExit("Missing successful jobs: " + str(set(required)-passed))
-          print("Verified successful jobs",required)
-          CHECK
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49621533139
-          name: rc-windows
-          path: inputs/rc-windows
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49621533139
-          name: rc-linux
-          path: inputs/rc-linux
-      - name: Install YAML reader
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: rc-*
-          path: inputs
-      - name: Require identical SHA, run and all fifteen original hashes
-        run: |
-          env GITHUB_SHA=010e384afcba98611e149856bd0165455b9d45f1 python3 .github/rc/stage.py check
-          cmp receipt/staged/latest-mac.yml staged/latest-mac.yml
-      - name: Reject an altered receipt
-        run: |
-          python3 - <<'PYTEST'
-          import json
-          from pathlib import Path
-          path = Path('receipt/receipt.json')
-          data = json.loads(path.read_text())
-          data['sha'] = '0' * 40
-          path.write_text(json.dumps(data))
-          PYTEST
-          mv staged verified
-          if env GITHUB_SHA=010e384afcba98611e149856bd0165455b9d45f1 python3 .github/rc/stage.py check 2>err; then exit 1; fi
-          grep -F 'ValueError: candidate mismatch' err
