@@ -4,4 +4,5 @@ const arch = process.env.RC_ARCH
 if (!['x64','arm64'].includes(arch)) throw Error('Unexpected architecture')
 config.mac.target = ['zip','dmg'].map(target => ({target, arch: [arch]}))
 config.compression = 'normal'
+config.dmg = { ...config.dmg, format: 'UDBZ' }
 module.exports = config

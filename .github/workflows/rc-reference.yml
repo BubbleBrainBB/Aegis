@@ -2,7 +2,7 @@ name: RC reference replay
 on:
   push:
     branches: [test/aegis-rc-bench-1215]
-    paths: [.github/workflows/rc-reference.yml]
+    paths: [.github/rc/reference-request.txt]
 permissions:
   actions: read
   contents: read

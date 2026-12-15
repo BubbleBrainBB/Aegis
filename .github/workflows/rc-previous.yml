@@ -2,7 +2,7 @@ name: RC previous update baseline
 on:
   push:
     branches: [test/aegis-rc-bench-1215]
-    paths: [.github/workflows/rc-previous.yml]
+    paths: [.github/rc/previous-request.txt]
 permissions:
   contents: read
 jobs:

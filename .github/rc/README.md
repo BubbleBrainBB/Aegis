@@ -1,0 +1,17 @@
+# Aegis candidate rehearsal
+
+This branch tests the v0.1.10 code with an already released version number. **Never ship these files.** The jobs have read access to repository contents. They never push a tag, invoke the Release workflow, edit a feed or upload to a release provider. Mac jobs use real Apple signing and notarization. Treat them as privileged. Only use reviewed code on a trusted branch. Actions artifacts in a public repository are downloadable by signed-in users and are unsuitable for confidential previews.
+
+## What ran
+
+All app checkouts use `010e384afcba98611e149856bd0165455b9d45f1`. The first matrix ran [Linux CI, Linux and Windows](https://github.com/BubbleBrainBB/Aegis/actions/runs/49621533139). After runner allocation failures and packaging fixes, only the remaining jobs were retried with explicit source checkout assertions. [pins.json](pins.json) identifies every successful job, its workflow commit and its archive digest where applicable. The [cross-run rehearsal](../workflows/rc-seal.yml) uses those pins. The archives expire after five days. A missing or changed archive must fail verification.
+
+[The combined workflow](../workflows/rc-rehearsal.yml) assembles those steps for a future single run. It has been linted and its parts exercised separately. Only a push changing `.github/rc/request.txt` on the named experiment branch requests a full run. Each Mac architecture gets a separate ephemeral host. Build and test start independently. Seal requires every test shard and every build. Each archive is unpacked separately to keep the two Mac manifests from overwriting one another. The merged feed keeps the original x64 default and lists both ZIPs before the disk images. The second job regenerates the manifests and compares the hashes of all 15 files against the receipt. It ends before upload. Rehearsal approval is simulated by a job dependency.
+
+[Compression](https://github.com/BubbleBrainBB/Aegis/actions/runs/49623019906), [hybrid ZIP and DMG](https://github.com/BubbleBrainBB/Aegis/actions/runs/49630040211), [old ZIP sidecars](https://github.com/BubbleBrainBB/Aegis/actions/runs/49626252807) and [previous release replay](https://github.com/BubbleBrainBB/Aegis/actions/runs/49644611166) are separate controls. The control workflows have their own opt-in request paths. Run `python3 .github/rc/test_stage.py` with Python 3.11+ and PyYAML 6.0.3 for small offline fixtures.
+
+## Production boundary
+
+Use a unique, unshipped version and a protected, immutable source SHA. Require all CI results on that SHA. Restrict signing secrets to trusted builds. Review the temporary keychain fix against the pinned builder version before adoption. Protect the promotion code and approval receipt separately from candidate code. Bind approval to the exact run, version, SHA, artifact IDs and digests. Verify the receipt again without executing candidate code under a write token. Require the version still to be newer and serialize the final promotion. Only the protected publish step may create the release tag and expose the verified set. Arrange for that tag to bypass the old build trigger without removing the existing rollback path. A changed source, receipt or missing file requires a fresh valid candidate and approval.
+
+[Verified receipt and offline replay](https://github.com/BubbleBrainBB/Aegis/actions/runs/49654114889) · [15 file hashes, feeds and blockmaps](https://github.com/BubbleBrainBB/Aegis/actions/runs/49654114889/artifacts/16933137055)
