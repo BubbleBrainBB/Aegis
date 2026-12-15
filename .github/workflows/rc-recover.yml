@@ -22,7 +22,7 @@ jobs:
       # once: Linux has 4 cores, and Electron suites interfere with each other.
       matrix:
         include:
-          - { name: "Test (macOS, shard 2/3)", os: macos-26, group: macos, shard: 2/3, jobs: 1 }
+          - { name: "Test (macOS, shard 3/3)", os: macos-26, group: macos, shard: 3/3, jobs: 1 }
 
     steps:
       - name: Checkout
