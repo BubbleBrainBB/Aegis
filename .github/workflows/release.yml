@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       intent:
-        description: 'Rehearse is read-only. Publish waits for production approval.'
+        description: 'Rehearse is read-only. Publish automatically goes live when all gates pass.'
         required: true
         type: choice
         options: [rehearse, publish]
@@ -17,6 +17,10 @@ on:
         description: 'Exact package version without v'
         required: true
         type: string
+      confirmation:
+        description: 'Confirm once with the exact text "<intent> v<version> <full SHA>"'
+        type: string
+        required: true
       compression:
         description: 'Mac compression (maximum restores the old settings)'
         type: choice
@@ -36,12 +40,22 @@ env:
 jobs:
   select:
     runs-on: ubuntu-latest
-    if: github.repository == 'BubbleBrainBB/Aegis' && github.ref == 'refs/heads/master'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
+      github.triggering_actor == 'BubbleBrainBB'
+    permissions:
+      actions: read
+      deployments: read
+      contents: read
+    outputs:
+      authorization: ${{ steps.authorize.outputs.authorization }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Validate master commit, version and intent
+      - name: Verify owner dispatch, master commit, version and intent
+        id: authorize
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/distribution/candidate.py select
@@ -55,6 +69,10 @@ jobs:
     name: Package (${{ matrix.key }})
     runs-on: ${{ matrix.os }}
     needs: select
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
+      github.triggering_actor == 'BubbleBrainBB'
     timeout-minutes: 90
     env:
       RC_ARCH: ${{ matrix.key }}
@@ -277,11 +295,16 @@ jobs:
             release/latest*.yaml
 
   seal:
-    needs: [build, test]
+    needs: [select, build, test]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
+      github.triggering_actor == 'BubbleBrainBB'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
       actions: read
+      deployments: read
       contents: read
     outputs:
       receipt: ${{ steps.archive.outputs.artifact-id }}
@@ -294,6 +317,7 @@ jobs:
       - name: Validate exact jobs, archives and update files
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTHORIZATION: ${{ needs.select.outputs.authorization }}
         run: python3 .github/distribution/candidate.py seal
       - id: archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -302,19 +326,22 @@ jobs:
           if-no-files-found: error
           retention-days: 5
           path: receipt.json
-      - name: Record approval target
+      - name: Record sealed delivery
         env:
           RECEIPT: ${{ steps.archive.outputs.artifact-id }}
           DIGEST: ${{ steps.archive.outputs.artifact-digest }}
         run: |
-          echo "Approve only receipt $RECEIPT at SHA-256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          echo "Sealed receipt $RECEIPT at SHA-256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
           echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
           cat receipt.json >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    needs: seal
-    if: inputs.intent == 'publish'
+    needs: [select, seal]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
+      github.triggering_actor == 'BubbleBrainBB' && inputs.intent == 'publish'
     name: 'publish verified receipt ${{ needs.seal.outputs.receipt }}'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -324,40 +351,47 @@ jobs:
     environment: aegis-release
     permissions:
       actions: read
+      deployments: read
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           sparse-checkout: .github/distribution
-      - name: Verify approval and deliver exact files
+      - name: Verify dispatch and deliver exact files
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTHORIZATION: ${{ needs.select.outputs.authorization }}
           RECEIPT: ${{ needs.seal.outputs.receipt }}
           DIGEST: ${{ needs.seal.outputs.digest }}
         run: python3 .github/distribution/candidate.py publish
 
   rehearse:
-    needs: seal
-    if: inputs.intent == 'rehearse'
+    needs: [select, seal]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
+      github.triggering_actor == 'BubbleBrainBB' && inputs.intent == 'rehearse'
     name: 'rehearse verified receipt ${{ needs.seal.outputs.receipt }}'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: aegis-release-rehearsal
+    environment: aegis-release-check
     outputs:
       appimage: ${{ steps.linux.outputs.appimage }}
       manifest: ${{ steps.linux.outputs.manifest }}
     permissions:
       actions: read
+      deployments: read
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           sparse-checkout: .github/distribution
-      - name: Verify approval and deliver exact files
+      - name: Verify dispatch and deliver exact files
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTHORIZATION: ${{ needs.select.outputs.authorization }}
           RECEIPT: ${{ needs.seal.outputs.receipt }}
           DIGEST: ${{ needs.seal.outputs.digest }}
         run: python3 .github/distribution/candidate.py rehearse

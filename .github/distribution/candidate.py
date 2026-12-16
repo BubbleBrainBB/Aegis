@@ -1,4 +1,4 @@
-"""Select on master, seal after all gates, then verify the sealed bytes after approval."""
+"""Authorize a master dispatch, seal after all gates, then verify the same bytes."""
 
 import hashlib
 import json
@@ -9,16 +9,20 @@ import sys
 import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from stage import digest, require
 
 REPO = "BubbleBrainBB/Aegis"
 API = f"repos/{REPO}/"
+OWNER = 108770159
+REPOSITORY = 1134205792
+WORKFLOW = 224144298
+PATH = ".github/workflows/release.yml"
 ENVIRONMENTS = {
     "publish": ("aegis-release", 30928668949),
-    "rehearse": ("aegis-release-rehearsal", 30928672053),
+    "rehearse": ("aegis-release-check", 30983424293),
 }
 KEYS = ("arm64", "x64", "windows", "linux")
 TESTS = ["Test & Build (Linux)"] + [f"Test (macOS, shard {i}/3)" for i in range(1, 4)]
@@ -151,7 +155,7 @@ def carried_jobs(current, original, context):
 
     require(
         evidence(current, latest) == evidence(original, pinned),
-        "job execution changed since approval",
+        "job execution changed since sealing",
     )
     return pinned
 
@@ -212,21 +216,115 @@ def download(snapshot):
         list(pool.map(fetch, snapshot["archives"].values()))
 
 
-def approval(rows, intent):
-    name, env_id = ENVIRONMENTS[intent]
+def authorization(ctx, env, event, run, now):
+    """GitHub owns the sender, original actor and latest retry actor, never inputs."""
+    owner = REPO.split("/")[0]
     require(
-        any(
-            r["state"].lower() == "approved"
-            and r["user"]["id"] == 108770159
-            and any(e["name"] == name and e["id"] == env_id for e in r["environments"])
-            for r in rows
-        ),
-        "missing owner approval for the protected environment",
+        event["sender"]["id"]
+        == run["actor"]["id"]
+        == run["triggering_actor"]["id"]
+        == OWNER
+        and env["GITHUB_ACTOR_ID"] == str(OWNER)
+        and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == owner
+        and event["repository"]["owner"]["id"] == OWNER
+        and event["repository"]["id"] == run["repository"]["id"] == REPOSITORY,
+        "only the repository owner may dispatch or retry",
+    )
+    require(
+        str(run["id"]) == ctx["run"]
+        and str(run["run_attempt"]) == env["GITHUB_RUN_ATTEMPT"]
+        and run["event"] == "workflow_dispatch"
+        and run["workflow_id"] == WORKFLOW
+        and run["path"] == PATH
+        and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{PATH}@refs/heads/master"
+        and run["head_branch"] == "master"
+        and run["head_sha"] == env["GITHUB_WORKFLOW_SHA"] == ctx["sha"],
+        "unexpected workflow or run",
+    )
+    inputs = event["inputs"]
+    confirmation = f"{ctx['intent']} v{ctx['version']} {ctx['sha']}"
+    require(
+        all(
+            inputs[key] == ctx[key]
+            for key in ("intent", "sha", "version", "compression")
+        )
+        and inputs.get("confirmation") == confirmation,
+        "confirmation must match intent, version and full SHA",
+    )
+    require(
+        timedelta(0)
+        <= now - datetime.fromisoformat(run["created_at"])
+        < timedelta(days=5),
+        "dispatch expired or invalid",
+    )
+    return {
+        "confirmation": confirmation,
+        "owner_id": OWNER,
+        "repository_id": REPOSITORY,
+        "workflow_id": WORKFLOW,
+        "ref": env["GITHUB_REF"],
+        "created_at": run["created_at"],
+        "environment_id": ENVIRONMENTS[ctx["intent"]][1],
+    }
+
+
+def verify_environment(intent):
+    name, expected_id = ENVIRONMENTS[intent]
+    endpoint = "environments/" + name
+    settings = api(endpoint)
+    policies = api(endpoint + "/deployment-branch-policies")
+    require(
+        settings["id"] == expected_id
+        and settings["name"] == name
+        and settings["can_admins_bypass"] is False
+        and settings["deployment_branch_policy"]["custom_branch_policies"] is True
+        and policies["total_count"] == 1
+        and [(p["type"], p["name"]) for p in policies["branch_policies"]]
+        == [("branch", "master")],
+        "unexpected release environment or deployment scope",
     )
 
 
+def authorize(ctx, command):
+    run = api("actions/runs/" + ctx["run"])
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    auth = authorization(ctx, os.environ, event, run, datetime.now(UTC))
+    verify_environment(ctx["intent"])
+    bound = {**ctx, "authorization": auth}
+    encoded = json.dumps(bound, sort_keys=True, separators=(",", ":")).encode()
+    fingerprint = hashlib.sha256(encoded).hexdigest()
+    if command == "select":
+        require(
+            api("git/ref/heads/master")["object"]["sha"] == ctx["sha"], "master moved"
+        )
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("authorization=" + fingerprint, file=output)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(
+                "Owner dispatch",
+                fingerprint,
+                "\n~~~json",
+                json.dumps(bound, indent=2),
+                "~~~",
+                sep="\n",
+                file=summary,
+            )
+    else:
+        require(
+            fingerprint == os.environ["AUTHORIZATION"], "dispatch authorization changed"
+        )
+    print(
+        "Verified owner dispatch",
+        fingerprint,
+        "attempt",
+        run["run_attempt"],
+        flush=True,
+    )
+    return bound
+
+
 def verify_receipt(receipt, current):
-    require(receipt["candidate"] == current, "approved candidate changed")
+    require(receipt["candidate"] == current, "authorized candidate changed")
     require(len(receipt["sha256"]) == 15, "missing hashes")
 
 
@@ -245,8 +343,6 @@ def restore(receipt):
 
 
 def deliver(context):
-    run = context["run"]
-    approval(api(f"actions/runs/{run}/approvals"), context["intent"])
     pin = archive_pin(
         api("actions/artifacts/" + os.environ["RECEIPT"]),
         context,
@@ -255,7 +351,7 @@ def deliver(context):
     require(
         re.fullmatch(r"receipt-[1-9][0-9]*", pin["name"])
         and pin["digest"] == "sha256:" + os.environ["DIGEST"],
-        "unapproved receipt",
+        "unsealed receipt",
     )
     fetch(pin)
     receipt = json.loads((Path("inputs") / pin["name"] / "receipt.json").read_text())
@@ -284,6 +380,7 @@ def main(command):
         json.loads(Path("package.json").read_text()),
         json.loads(Path("package-lock.json").read_text()),
     )
+    ctx = authorize(ctx, command)
     print(json.dumps(ctx), flush=True)
     if command == "select":
         if ctx["intent"] == "publish":
