@@ -1,0 +1,73 @@
+name: Full tests
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # A job takes ~7 min; a hung Electron test should fail fast, not hold the
+    # runner for GitHub's 6-hour default.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # macOS arm64 runners are scarce and jobs can queue for them, so anything
+      # that does not start Electron runs on Linux. jobs is how many suites run at
+      # once: Linux has 4 cores, and Electron suites interfere with each other.
+      matrix:
+        include:
+          - { name: "Test (macOS, shard 1/3)", os: macos-26, group: macos, shard: 1/3, jobs: 1 }
+          - { name: "Test (macOS, shard 2/3)", os: macos-26, group: macos, shard: 2/3, jobs: 1 }
+          - { name: "Test (macOS, shard 3/3)", os: macos-26, group: macos, shard: 3/3, jobs: 1 }
+          - { name: "Test & Build (Linux)", os: ubuntu-latest, group: linux, shard: "", jobs: 4 }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify selected commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Setup Python
+        id: setup-python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Configure Python for node-gyp
+        shell: bash
+        run: |
+          echo "PYTHON=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
+          echo "npm_config_python=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Test release safeguards
+        if: matrix.group == 'linux'
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python3 .github/distribution/test_stage.py
+          python3 .github/distribution/test_release.py
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+        env:
+          AEGIS_TEST_GROUP: ${{ matrix.group }}
+          AEGIS_TEST_SHARD: ${{ matrix.shard }}
+          AEGIS_TEST_JOBS: ${{ matrix.jobs }}
+
+      # Only one job needs this.
+      - name: Build (Vite + TS)
+        if: matrix.group == 'linux'
+        run: npm run build
