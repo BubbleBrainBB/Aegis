@@ -1,6 +1,8 @@
 import { createServer } from "vite";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import electron from 'electron';
+import { waitForDesignExit } from './design-process.mjs';
 import { spawn } from "node:child_process";
 import path from "node:path";
 const root = process.cwd();
@@ -333,26 +335,10 @@ try {
     DEV_SERVER_URL: base,
   };
   delete env.ELECTRON_RUN_AS_NODE;
-  const code = await new Promise((resolve, reject) => {
-    const child = spawn(
-      path.join(root, "node_modules/.bin/electron"),
-      [path.join(fixture, "main.cjs")],
-      { env, stdio: "inherit" },
-    );
-    child.on("error", reject);
-    const timeout = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(Error("Design QA timed out"));
-      // The scenarios together take about 150 s on the macOS CI runner.
-    }, 300000);
-    child.on("exit", (code) => {
-      clearTimeout(timeout);
-      resolve(code);
-    });
-  });
-  if (code !== 0) process.exitCode = 1;
+  const child = spawn(electron, [path.join(fixture, 'main.cjs')], { env, stdio: 'inherit' });
+  await waitForDesignExit(child, 300000, 'Design QA');
 } finally {
   await server?.close();
-  await rm(fixture, { recursive: true, force: true });
-  await rm(data, { recursive: true, force: true });
+  await rm(fixture, { recursive: true, force: true, maxRetries: 5 });
+  await rm(data, { recursive: true, force: true, maxRetries: 5 });
 }
