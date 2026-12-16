@@ -5,7 +5,7 @@ import gzip
 import hashlib
 import json
 import os
-import sys
+import zlib
 from pathlib import Path
 
 
@@ -64,19 +64,29 @@ def stage(root, out, version):
                 bm = json.loads(
                     gzip.decompress(Path(str(path) + ".blockmap").read_bytes())
                 )
-                require(
-                    str(bm["version"]) == "2" and len(bm["files"]) == 1, "map format"
-                )
-                item = bm["files"][0]
-                require(
-                    item["offset"] == 0
-                    and len(item["sizes"]) == len(item["checksums"])
-                    and sum(item["sizes"]) == size
-                    and min(item["sizes"]) > 0,
-                    f"map {path}",
-                )
+                payload_size = size
             else:
-                require(0 < f["blockMapSize"] < size, "missing AppImage blockmap")
+                # The AppImage ends with raw DEFLATE metadata and a big-endian length.
+                length = f["blockMapSize"]
+                payload_size = size - length - 4
+                require(0 < length and 0 < payload_size, "missing AppImage blockmap")
+                with path.open("rb") as stream:
+                    stream.seek(payload_size)
+                    compressed = stream.read(length)
+                    require(
+                        int.from_bytes(stream.read(4), "big") == length,
+                        "AppImage map length",
+                    )
+                bm = json.loads(zlib.decompress(compressed, -15))
+            require(str(bm["version"]) == "2" and len(bm["files"]) == 1, "map format")
+            item = bm["files"][0]
+            require(
+                item["offset"] == 0
+                and len(item["sizes"]) == len(item["checksums"])
+                and sum(item["sizes"]) == payload_size
+                and min(item["sizes"]) > 0,
+                f"map {path}",
+            )
         if feed in manifests:
             mac = manifests[feed]
             mac["files"].extend(data["files"])
@@ -91,24 +101,4 @@ def stage(root, out, version):
     )
     files = {p.name: digest(p, "sha256").hex() for p in sorted(out.iterdir())}
     require(len(files) == 15, "missing distribution file")
-    return {
-        "sha": os.environ["GITHUB_SHA"],
-        "run": os.environ["GITHUB_RUN_ID"],
-        "version": version,
-        "sha256": files,
-    }
-
-
-if __name__ == "__main__":
-    version = json.loads(Path("package.json").read_text())["version"]
-    result = stage(Path("inputs"), Path("staged"), version)
-    if sys.argv[1] == "seal":
-        Path("receipt.json").write_text(json.dumps(result, sort_keys=True, indent=2))
-    elif sys.argv[1] == "check":
-        require(
-            result == json.loads(Path("receipt/receipt.json").read_text()),
-            "candidate mismatch",
-        )
-    else:
-        raise ValueError("invalid mode")
-    print(json.dumps(result, indent=2))
+    return files

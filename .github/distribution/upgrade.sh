@@ -9,7 +9,10 @@ curl --fail --silent --show-error --location --retry 3 \
   -o "$work/old"
 echo "0971ceb266a955975384367d9f62087183a5c91b9cdf983838723a1945a196fe  $work/old" | sha256sum -c -
 install -m 755 "$work/old" "$APPIMAGE"
-export APPIMAGE_EXTRACT_AND_RUN=1 ELECTRON_RUN_AS_NODE=1
+if ! ldconfig -p | grep -F libfuse.so.2 ; then
+  sudo apt-get update -qq
+  sudo apt-get install -y libfuse2t64
+fi
 "$APPIMAGE" --appimage-version
 timeout 180 node .github/distribution/upgrade.cjs
 cmp "$APPIMAGE" local-feed/*.AppImage

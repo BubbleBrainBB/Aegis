@@ -81,7 +81,14 @@ class Gates(unittest.TestCase):
             self.assertEqual(jobs[mode]["environment"], name)
             self.assertEqual(jobs[mode]["needs"], "seal")
             self.assertEqual(jobs[mode]["if"], "inputs.intent == '" + mode + "'")
-            self.assertTrue(jobs[mode]["steps"][-1]["run"].endswith(" " + mode))
+            self.assertEqual(
+                [
+                    s["run"]
+                    for s in jobs[mode]["steps"]
+                    if "candidate.py" in s.get("run", "")
+                ],
+                ["python3 .github/distribution/candidate.py " + mode],
+            )
 
     def test_jobs(self):
         steps = [

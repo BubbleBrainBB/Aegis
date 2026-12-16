@@ -274,7 +274,7 @@ def main(command):
         result = stage(Path("inputs"), Path("staged"), ctx["version"])
         receipt = {
             "candidate": current,
-            "sha256": result["sha256"],
+            "sha256": result,
             "mac": Path("staged/latest-mac.yml").read_text(),
         }
         Path("receipt.json").write_text(

@@ -344,6 +344,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: aegis-release-rehearsal
+    outputs:
+      appimage: ${{ steps.linux.outputs.appimage }}
+      manifest: ${{ steps.linux.outputs.manifest }}
     permissions:
       actions: read
       contents: read
@@ -358,6 +361,12 @@ jobs:
           RECEIPT: ${{ needs.seal.outputs.receipt }}
           DIGEST: ${{ needs.seal.outputs.digest }}
         run: python3 .github/distribution/candidate.py rehearse
+
+      - id: linux
+        name: Bind the upgrade test to the verified bytes
+        run: |
+          echo "appimage=$(sha256sum staged/*.AppImage | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(sha256sum staged/latest-linux.yml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
   upgrade:
     needs: rehearse
@@ -377,4 +386,10 @@ jobs:
           name: rc-linux
           path: local-feed
       - name: Install v0.1.9 and update from loopback only
-        run: bash .github/distribution/upgrade.sh
+        env:
+          APPIMAGE_SHA: ${{ needs.rehearse.outputs.appimage }}
+          MANIFEST_SHA: ${{ needs.rehearse.outputs.manifest }}
+        run: |
+          echo "$APPIMAGE_SHA  local-feed/Aegis-$VERSION-linux-x86_64.AppImage" | sha256sum -c -
+          echo "$MANIFEST_SHA  local-feed/latest-linux.yml" | sha256sum -c -
+          bash .github/distribution/upgrade.sh
