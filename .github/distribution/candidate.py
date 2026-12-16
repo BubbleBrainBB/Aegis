@@ -135,13 +135,37 @@ def archive_pin(meta, context, now):
     return {k: meta[k] for k in ("id", "digest", "name", "expires_at")}
 
 
-def snapshot(context):
-    endpoint = "actions/runs/" + context["run"]
-    jobs = jobs_for(
-        api(endpoint + "/jobs?filter=latest&per_page=100")["jobs"],
-        context["sha"],
-        context["run"],
+def carried_jobs(current, original, context):
+    # GitHub creates new IDs even for successful jobs copied to a later attempt.
+    # Validate both attempts and compare execution evidence before using the original IDs.
+    latest = jobs_for(current, context["sha"], context["run"])
+    pinned = jobs_for(original, context["sha"], context["run"])
+
+    def evidence(rows, ids):
+        keys = ("name", "started_at", "completed_at", "steps")
+        return {
+            row["name"]: [row[key] for key in keys]
+            for row in rows
+            if row["id"] in ids.values()
+        }
+
+    require(
+        evidence(current, latest) == evidence(original, pinned),
+        "job execution changed since approval",
     )
+    return pinned
+
+
+def snapshot(context, receipt_attempt=None):
+    endpoint = "actions/runs/" + context["run"]
+    current = api(endpoint + "/jobs?filter=latest&per_page=100")["jobs"]
+    if receipt_attempt and receipt_attempt != os.environ["GITHUB_RUN_ATTEMPT"]:
+        previous = api(f"{endpoint}/attempts/{receipt_attempt}/jobs?per_page=100")[
+            "jobs"
+        ]
+        jobs = carried_jobs(current, previous, context)
+    else:
+        jobs = jobs_for(current, context["sha"], context["run"])
     rows = api(endpoint + "/artifacts?per_page=100")["artifacts"]
     archives = {}
     for meta in rows:
@@ -229,13 +253,13 @@ def deliver(context):
         datetime.now(UTC),
     )
     require(
-        pin["name"].startswith("receipt-")
+        re.fullmatch(r"receipt-[1-9][0-9]*", pin["name"])
         and pin["digest"] == "sha256:" + os.environ["DIGEST"],
         "unapproved receipt",
     )
     fetch(pin)
     receipt = json.loads((Path("inputs") / pin["name"] / "receipt.json").read_text())
-    current = snapshot(context)
+    current = snapshot(context, pin["name"].removeprefix("receipt-"))
     verify_receipt(receipt, current)
     download(current)
     folder = restore(receipt)
