@@ -1,31 +1,44 @@
 # Aegis releases
 
-Use **Actions → Release → Run workflow** on `master`. A tag push no longer starts a build. Do not push or move a release tag by hand. Prepare a version bump through the normal PR process, including both lockfile versions. Choose the exact 40-character master SHA and the package version without a leading v. A dispatch races safely with a new push because a different SHA fails selection.
+A single owner dispatch authorizes **one exact release**. A successful `publish` goes live automatically. There is no pause for reviewing built files. Review the source, release intent, version and commit before dispatch. A PR, push or tag cannot start this workflow. Never push or move a release tag manually.
 
-For a rehearsal with the existing version, run in a clean checkout.
+## Prepare and confirm once
+
+Prepare the version through a normal PR, including both root versions in the lockfile. A production version must be a new stable version higher than Latest. Fetch master and display the exact proposed request. Start with the read-only rehearsal shown here. For a real release set `intent=publish` **before** showing the request to the owner.
 
 ```sh
 git fetch origin master
 sha=$(git rev-parse origin/master)
-version=$(git show "$sha:package.json" | jq -r .version)
-gh workflow run release.yml --ref master -f intent=rehearse -f sha="$sha" -f version="$version" -f compression=hybrid
+version=$(git show "$sha:package.json" | jq -er .version)
+intent=rehearse
+compression=hybrid
+confirmation="$intent v$version $sha"
+printf 'BubbleBrainBB/Aegis master · %s · %s\n' "$confirmation" "$compression"
 ```
 
-For a real release, select **publish** and an unused stable version higher than Latest. This starts the candidate before approval. Keep the default hybrid setting for level 5 ZIP compression and UDBZ disk images. The first upgrade from the previous compression setting can require almost a full ZIP download. Use **maximum** to rebuild a fresh candidate with the previous compression settings.
+After the owner confirms that request, submit it unchanged from their authenticated GitHub account. Do not refresh or silently substitute the SHA. A changed request needs its own confirmation.
 
-## Review and delivery
+```sh
+gh workflow run release.yml --repo BubbleBrainBB/Aegis --ref master \
+  -f intent="$intent" -f sha="$sha" -f version="$version" \
+  -f compression="$compression" -f confirmation="$confirmation"
+```
 
-Full tests and four packaging jobs start after selection. Mac jobs use separate ARM hosts to build ARM64 and x64. Both check Developer ID signatures, notarization, helpers, the unpacked update ZIP and the disk image. Windows and Linux retain the existing unsigned distribution policy. The seal job binds successful job IDs, run ID, source, version, compression, intent, four archive IDs and digests and the 15 final file hashes. The Mac feed combines both architectures.
+Alternatively use **Actions → Release → Run workflow** on `master`. Enter the matching fields and the exact confirmation text `<intent> v<version> <40-character SHA>`. Submitting this form is the authorization. The default `rehearse` cannot be promoted. Hybrid uses level 5 ZIP and UDBZ DMG. A compression change can make the first update nearly a full download. Choose `maximum` for the previous setting.
 
-Open the seal job summary. Compare the version, SHA, intent, receipt ID and digest with the intended build. Inspect test results, signing logs and the update file set before approving that run in **Review deployments**. Approve only the expected environment. The two environments restrict deployment to the master branch, require the owner and disable admin bypass. A sole owner can approve a dispatch they started. Environment and owner IDs in `.github/distribution/candidate.py` must match the protection settings. A recreated environment cannot silently replace the original.
+## What the run proves
 
-- **aegis-release-rehearsal** has read-only delivery. It fetches the same archives, verifies every file, then exercises the Linux updater on loopback. A rehearsal cannot become a production run.
-- **aegis-release** grants contents write only to the approved production job. It verifies the approval and receipt again, resumes only its own draft, checks the server digests, creates an annotated tag at the selected SHA and makes the draft public. Inspect the resulting Latest release and all assets. Review generated notes for user-facing English.
+Only BubbleBrainBB (GitHub ID 108770159) can initiate or retry. GitHub's dispatch record identifies the account. It cannot distinguish a human from an agent using that account. Keep account credentials private and obtain the owner's confirmation before acting on their behalf. The workflow checks the event sender, original actor, retry actor, repository, workflow, branch, checkout, version and inputs against the GitHub run. The selected SHA must be the tip of master at selection. Later pushes never replace it.
 
-Archives expire after five days and are downloadable by signed-in users of this public repository. Use trusted source only. Do not use this workflow for confidential previews.
+The select summary records the run ID, timestamp, scope and SHA-256 of the authorization. Seal and delivery independently reconstruct it. A different run, version, intent, compression or SHA cannot reuse this receipt. Full tests and four packages run together. Mac ARM64 and Intel run on separate hosts with Developer ID signing, notarization and ZIP, DMG and helper checks. Windows and Linux retain their existing unsigned distribution policy. The seal receipt binds eight successful jobs, four archive IDs and digests, the merged Mac manifest and all 15 final SHA-256 values. Inspect the job summaries and receipt for the audit record.
 
-## Recovery
+- **aegis-release-check** is the isolated, read-only environment. Delivery restores the same sealed files and runs the Linux updater on loopback. It has no production write token. The legacy environment `aegis-release-rehearsal` is unused by new runs.
+- **aegis-release** is reserved for production. Only its delivery job has contents write permission. It serializes deliveries, verifies the authorization and original files again, checks version ordering and server digests, creates the annotated tag and publishes the verified draft. Check the tag, Latest, release notes, 15 assets and three online updater manifests after publication. Preserve the hidden receipt marker when editing release notes.
 
-Use **Re-run failed jobs** in the same run for runner allocation, signing or network errors. The build matrix keeps successful siblings. If a build is repeated, seal and approve the new receipt. A changed, incomplete or expired candidate requires a fresh run. A failed upload can resume against the same receipt when all existing files match. Inspect unexpected assets, conflicting tags or drafts manually. Never force a tag or replace a published file.
+Both active environments are pinned by ID and allow only the branch `master`, with admin bypass disabled. Keep repository write access restricted to trusted maintainers. Protect the release workflow and scripts when granting access. No production access token belongs in build jobs. Archives are downloadable by signed-in users of this public repository. Do not use them for confidential previews.
 
-To stop a pending release, reject the deployment or cancel the run. To revert the workflow itself, first stop outstanding candidates, then revert the introducing PR via a reviewed PR, keeping tag pushes paused. The pre-change release workflow builds and publishes on v-prefixed tags. Do not enable two publishers at once. A version already distributed needs a new higher version for a corrective update.
+## Recovery and rollback
+
+Cancel an unwanted run immediately, before publication. An existing dispatch expires after five days even across retries. For transient failures the owner can use **Re-run failed jobs** in the same run. Successful build siblings stay intact. Rebuilt files must pass sealing again. A delivery retry can resume only its own draft with matching files and receipt. Inspect conflicting tags, drafts or assets manually. Never replace a published file. Correct a distributed release with a higher version.
+
+To restore manual approval, first suspend dispatch and stop in-flight production runs. In **Settings → Environments → aegis-release** restore BubbleBrainBB as the required reviewer, allow self-review for the sole owner, keep administrator bypass disabled and retain only the `master` branch policy. Verify settings before resuming. GitHub will again wait before starting the write job. To restore the previous script-level review check as well, restore the reviewer **first**, then revert the single-confirmation PR via the normal PR process. Keep the previous protected rehearsal environment intact. Do not enable any tag publisher.

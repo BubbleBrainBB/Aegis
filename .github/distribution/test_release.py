@@ -2,6 +2,8 @@
 
 import hashlib
 import io
+import json
+import os
 import tempfile
 import unittest
 import zipfile
@@ -75,12 +77,33 @@ class Gates(unittest.TestCase):
             ["publish"],
         )
         self.assertEqual(jobs["test"]["uses"], workflow("ci")["jobs"]["test"]["uses"])
-        self.assertEqual(jobs["seal"]["needs"], ["build", "test"])
+        self.assertEqual(jobs["seal"]["needs"], ["select", "build", "test"])
+        self.assertEqual(jobs["build"]["needs"], "select")
+        self.assertEqual(jobs["test"]["needs"], "select")
+        self.assertEqual(
+            flow["on"]["workflow_dispatch"]["inputs"]["confirmation"]["required"],
+            "true",
+        )
+        for key in ("select", "build", "seal", "publish", "rehearse"):
+            guard = jobs[key]["if"]
+            self.assertIn("github.actor_id == '108770159'", guard)
+            self.assertIn("github.triggering_actor == 'BubbleBrainBB'", guard)
+            self.assertIn("github.ref == 'refs/heads/master'", guard)
+            self.assertIn("github.event_name == 'workflow_dispatch'", guard)
+            self.assertNotIn("always()", guard)
+            if key in ("seal", "publish", "rehearse"):
+                step = next(
+                    s for s in jobs[key]["steps"] if "candidate.py" in s.get("run", "")
+                )
+                self.assertEqual(
+                    step["env"]["AUTHORIZATION"],
+                    "${{ needs.select.outputs.authorization }}",
+                )
         self.assertEqual(jobs["build"]["strategy"]["fail-fast"], "false")
         for mode, (name, _) in c.ENVIRONMENTS.items():
             self.assertEqual(jobs[mode]["environment"], name)
-            self.assertEqual(jobs[mode]["needs"], "seal")
-            self.assertEqual(jobs[mode]["if"], "inputs.intent == '" + mode + "'")
+            self.assertEqual(jobs[mode]["needs"], ["select", "seal"])
+            self.assertTrue(jobs[mode]["if"].endswith(f"&& inputs.intent == '{mode}'"))
             self.assertEqual(
                 [
                     s["run"]
@@ -162,24 +185,140 @@ class Gates(unittest.TestCase):
             ):
                 c.jobs_for(rows, SHA, "42")
 
-    def test_approval(self):
-        name, env_id = c.ENVIRONMENTS["rehearse"]
-        ok = {
-            "state": "approved",
-            "user": {"id": 108770159},
-            "environments": [{"name": name, "id": env_id}],
+    def test_owner_dispatch(self):
+        env = {
+            "GITHUB_ACTOR_ID": "108770159",
+            "GITHUB_ACTOR": "BubbleBrainBB",
+            "GITHUB_TRIGGERING_ACTOR": "BubbleBrainBB",
+            "GITHUB_WORKFLOW_REF": f"{c.REPO}/{c.PATH}@refs/heads/master",
+            "GITHUB_WORKFLOW_SHA": SHA,
+            "GITHUB_REF": "refs/heads/master",
+            "GITHUB_RUN_ATTEMPT": "1",
         }
-        c.approval([ok], "rehearse")
-        for rows in [
-            [],
-            [{**ok, "state": "rejected"}],
-            [{**ok, "user": {"id": 7}}],
-            [{**ok, "environments": [{"name": name, "id": 123}]}],
+        user = {"id": c.OWNER}
+        repo = {"id": c.REPOSITORY, "owner": user}
+        run = {
+            "id": 42,
+            "workflow_id": c.WORKFLOW,
+            "path": c.PATH,
+            "actor": user,
+            "triggering_actor": user,
+            "repository": repo,
+            "run_attempt": 1,
+            "event": "workflow_dispatch",
+            "head_branch": "master",
+            "head_sha": SHA,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        inputs = {k: CTX[k] for k in ("sha", "version", "intent", "compression")}
+        inputs["confirmation"] = f"publish v0.2.0 {SHA}"
+        event = {"inputs": inputs, "sender": user, "repository": repo}
+        ok = c.authorization(CTX, env, event, run, NOW)
+        self.assertEqual(ok["environment_id"], 30928668949)
+        self.assertEqual(
+            c.authorization(
+                CTX,
+                {**env, "GITHUB_RUN_ATTEMPT": "2"},
+                event,
+                {**run, "run_attempt": 2},
+                NOW,
+            ),
+            ok,
+        )
+        for obj, key, value in [
+            (event, "sender", {"id": 7}),
+            (run, "actor", {"id": 7}),
+            (run, "triggering_actor", {"id": 7}),
+            (env, "GITHUB_TRIGGERING_ACTOR", "another"),
+            (env, "GITHUB_ACTOR_ID", "777"),
+            (repo, "id", 9),
+            (run, "workflow_id", 1),
+            (run, "path", "other.yml"),
+            (env, "GITHUB_WORKFLOW_SHA", "b" * 40),
+            (run, "head_branch", "other"),
+            (run, "id", 43),
+            (run, "run_attempt", 2),
+            (run, "created_at", "2025-12-27T00:00:00Z"),
+            (run, "event", "pull_request"),
+            (run, "event", "push"),
+            (run, "head_sha", "b" * 40),
+            (inputs, "compression", "maximum"),
+            (inputs, "version", "0.2.1"),
+            (inputs, "sha", "1" * 40),
+            (inputs, "intent", "rehearse"),
+            (inputs, "confirmation", ""),
+            (inputs, "confirmation", f"rehearse v0.2.0 {SHA}"),
         ]:
-            with self.assertRaises(ValueError):
-                c.approval(rows, "rehearse")
-        with self.assertRaises(ValueError):
-            c.approval([ok], "publish")
+            with (
+                self.subTest(key=key),
+                patch.dict(obj, {key: value}),
+                self.assertRaises(ValueError),
+            ):
+                c.authorization(CTX, env, event, run, NOW)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "event").write_text(json.dumps(event))
+            env.update(
+                GITHUB_EVENT_PATH=str(root / "event"),
+                GITHUB_OUTPUT=str(root / "output"),
+                GITHUB_STEP_SUMMARY=str(root / "summary"),
+            )
+            run["created_at"] = datetime.now(UTC).isoformat()
+            with (
+                patch.dict(os.environ, env),
+                patch.object(c, "verify_environment"),
+                patch.object(
+                    c,
+                    "api",
+                    side_effect=lambda p: (
+                        run if p.startswith("actions/") else {"object": {"sha": SHA}}
+                    ),
+                ),
+            ):
+                original = c.authorize(CTX, "select")
+                os.environ["AUTHORIZATION"] = (
+                    (root / "output").read_text().strip().split("=")[1]
+                )
+                for step in ["seal", "publish"]:
+                    self.assertEqual(c.authorize(CTX, step), original)
+                os.environ["AUTHORIZATION"] = "0" * 64
+                with self.assertRaises(ValueError):
+                    c.authorize(CTX, "publish")
+                with (
+                    patch.object(
+                        c, "api", side_effect=[run, {"object": {"sha": "f" * 40}}]
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    c.authorize(CTX, "select")
+
+    def test_environment(self):
+        settings = {
+            "id": 30928668949,
+            "name": "aegis-release",
+            "can_admins_bypass": False,
+            "deployment_branch_policy": {"custom_branch_policies": True},
+        }
+        policies = {
+            "total_count": 1,
+            "branch_policies": [{"type": "branch", "name": "master"}],
+        }
+        with patch.object(c, "api", side_effect=[settings, policies]):
+            c.verify_environment("publish")
+        for obj, key, value in [
+            (settings, "id", 7),
+            (settings, "can_admins_bypass", True),
+            (policies, "total_count", 2),
+            (policies["branch_policies"][0], "name", "*"),
+            (policies["branch_policies"][0], "type", "tag"),
+        ]:
+            with (
+                patch.dict(obj, {key: value}),
+                patch.object(c, "api", side_effect=[settings, policies]),
+                self.assertRaises(ValueError),
+            ):
+                c.verify_environment("publish")
 
     def test_archives(self):
         buf = io.BytesIO()
@@ -217,6 +356,7 @@ class Gates(unittest.TestCase):
             {"sha": "b" * 40},
             {"archives": [{**pin, "id": 2}]},
             {"intent": "rehearse"},
+            {"authorization": {"owner_id": 7}},
         ]:
             with self.assertRaises(ValueError):
                 c.verify_receipt(receipt, {**receipt["candidate"], **bad})
