@@ -190,6 +190,8 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   // Color fields carry a picker; text layers edit in place on the canvas.
   // The tree re-renders after the delete, so a click can land on a row that is
   // being replaced: click again until the inspector shows the text color.
+  const report = () => js(`JSON.stringify({row:document.querySelector('.design-layer-name[title="Hero title"]')?.parentElement.outerHTML.slice(0,280),focus:document.activeElement.className,sel:qa.design.getState().selections[qa.a],editor:!!document.querySelector(".design-inline-text"),meta:document.querySelector(".design-meta")?.textContent})`);
+  console.log("PROBE delete",await report());
   const pickerShown = () =>
     js('!!document.querySelector(\'[aria-label="Color color picker"]\')');
   for (let attempt = 0; attempt < 12 && !(await pickerShown()); attempt++) {
@@ -214,6 +216,7 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   // Enter can be lost while the panel closes: press again until the editor opens.
   const editing = () => js('!!document.querySelector(".design-inline-text")');
   for (let attempt = 0; attempt < 5 && !(await editing()); attempt++) {
+    console.log("PROBE Enter",attempt,await report());
     w.focus();
     await js('document.querySelector(".design-viewport").focus()');
     w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });

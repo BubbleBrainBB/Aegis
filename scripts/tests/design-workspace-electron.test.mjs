@@ -259,6 +259,7 @@ app.whenReady().then(async()=>{
   await until('document.querySelector(".design-inspector [aria-label=\'Layer color\']")?.closest(".iv-in")?.dataset.source==="local"&&!!document.querySelector(".design-inspector [aria-label=\'Reset Color\']")','now set on the layer, with a reset');
   await until('document.querySelector(".design-inspector [aria-label=\'Use --accent\']")?.getAttribute("aria-pressed")==="true"','the bound token shows');
   await shot('design-tokens');
+  console.log('PROBE reset',await js('JSON.stringify([document.querySelector(\'[aria-label="Reset Color"]\')?.disabled,document.querySelector(\'.design-meta\')?.textContent,document.querySelector(\'.design-inspector [aria-label="Layer color"]\')?.value])'));
   await js('document.querySelector(".design-inspector [aria-label=\'Reset Color\']").click()');
   for(let i=0;i<60&&/color: var\(--accent\)/.test(tokenHtml());i++)await delay(75);
   assert.doesNotMatch(tokenHtml(),/color: var\(--accent\)/,'reset removes the override');

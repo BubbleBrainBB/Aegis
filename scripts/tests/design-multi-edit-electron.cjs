@@ -78,8 +78,9 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   /** The canvas frame showing a layer (edit mode, not a Play frame). */
   const frameWith = async (id) => {
     for (const f of frames()) {
+      const probe = setTimeout(() => console.log("PROBE pending frame", id, f.detached, f.isDestroyed(), frames().length), 2000);
       const hit = await f.executeJavaScript(`!!document.querySelector('[data-aegis-node-id="${id}"]') && window.__aegisRuntime?.mode !== "play"`).catch(() => false);
-      if (hit) return f;
+      clearTimeout(probe); if (hit) return f;
     }
     return null;
   };
@@ -630,17 +631,25 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   // ── Close the design and open it again: everything was saved ──────────────
   const snapshot = Object.fromEntries(["Arrange", "Paste target", "Counter"].map((name) => [name, board(name).html]));
   const tab = "design:" + documentId;
+  step("PROBE 1");
   await js(`qa.store.getState().setActiveRightUtilityTab("design")`);
+  step("PROBE 2");
   await until(() => js('!document.querySelector("[data-design-document]") && !!document.querySelector(".design-library")'), "design closed");
+  step("PROBE 3");
   await js(`qa.store.getState().setActiveRightUtilityTab(${JSON.stringify(tab)})`);
+  step("PROBE 4");
   await until(() => js('!!document.querySelector("[data-design-document]")'), "design open again");
+  step("PROBE 5");
   await until(async () => !!(await frameWith(pastedAcross[0])) && !!(await frameWith(counterGroup)), "reopened boards show the edits");
   for (const name of Object.keys(snapshot)) assert.equal(board(name).html, snapshot[name], name + " reads back as saved");
   assert.equal(await inFrame("t-title", `getComputedStyle(document.querySelector('[data-aegis-node-id="${pastedAcross[0]}"]')).backgroundColor`), "rgb(47, 133, 90)", "the pasted layer still looks right after reopening");
   // Undo history belongs to the open window, so it is still there for this design.
+  step("PROBE 9");
   await js(`document.querySelector('[data-board-row="${counterId}"] .design-layer-name')?.click()`);
+  step("PROBE 10");
   await saved("Counter", undo, "undo after reopening");
   assert.equal(parentOf("Counter", "l-inc"), "l-main", "the group on the logic board is undone");
+  step("PROBE 12");
   await saved("Counter", redo, "redo after reopening");
   assert.equal(parentOf("Counter", "l-inc"), counterGroup);
   step("reopen");
