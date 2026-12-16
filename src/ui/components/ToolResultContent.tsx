@@ -17,7 +17,7 @@ export function ToolResultContent({ content, raw, pending = false, isError = fal
         if (part.type === 'image') return <img key={index} src={part.src} alt="Image returned by tool" className="max-h-48 max-w-full rounded-md object-contain" />;
         if (part.type === 'audio') return <audio key={index} src={part.src} controls preload="metadata" className="w-full" />;
         if (part.type === 'resource') return (
-          <div key={index} className="workstream-text space-y-1 break-words">
+          <div key={index} className="trace-text space-y-1 break-words">
             <div>Read {part.name}</div>
             {part.uri !== part.name && <div>{part.uri}</div>}
             {part.mimeType && <div>{part.mimeType}</div>}
@@ -26,7 +26,7 @@ export function ToolResultContent({ content, raw, pending = false, isError = fal
         );
         return <ToolOutputPanel key={index} text={'text' in part ? part.text : ''} follow={pending} language={part.type === 'json' ? 'json' : 'plaintext'} isError={isError} />;
       })}
-      {!parts.length && !pending && <p className="workstream-text">Tool returned no content</p>}
+      {!parts.length && !pending && <p className="trace-text">Tool returned no content</p>}
       <Dialog.Root open={rawOpen} onOpenChange={setRawOpen}>
         <Dialog.Trigger className="workstream-raw-trigger" aria-label="Show raw tool call output" title="Show raw tool call output">
           <Code2 className="h-3.5 w-3.5" />
@@ -93,7 +93,7 @@ export function CommandOutputPanel({ sessionId, command }: {
       <div className="workstream-output-heading">shell</div>
       <pre className="workstream-command">$ {command.command}</pre>
       {text && <OutputText text={text} follow language="shell" />}
-      {notice && <div role="status" className="workstream-text px-2 py-1 text-[var(--text-muted)]">{notice}</div>}
+      {notice && <div role="status" className="trace-text px-2 py-1 text-[var(--text-muted)]">{notice}</div>}
     </div>
   );
 }

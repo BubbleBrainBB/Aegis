@@ -338,7 +338,7 @@ function WorkstreamDisclosureBody({
         <LiveTraceToggle expanded summary="Hide activity" onToggle={() => setLiveOpen(false)} />
         {issueButtons}
       </div> : null}
-      {stopped && <div className="workstream-text my-2 text-[var(--text-muted)]" data-workstream-stopped>
+      {stopped && <div className="trace-text my-2 text-[var(--text-muted)]" data-workstream-stopped>
         {stoppedDuration != null ? `You stopped after ${formatWorkstreamElapsed(stoppedDuration)}` : 'You stopped'}
         <div className="mt-2 w-full border-t border-[var(--border)]" />
       </div>}
@@ -380,9 +380,9 @@ function WorkstreamDisclosureBody({
 function LiveTraceToggle({ expanded, summary, onToggle }: { expanded: boolean; summary: string; onToggle: () => void }) {
   return (
     <button type="button" onClick={onToggle} aria-expanded={expanded} data-live-trace-toggle
-      className="workstream-text group flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
+      className="trace-text group flex min-w-0 max-w-full items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
       <span className="min-w-0 truncate">{summary}</span>
-      <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+      <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
     </button>
   );
 }
@@ -404,7 +404,7 @@ function IssueButtons({ issues, onReveal }: {
       return <button key={kind} type="button" onClick={() => onReveal(kind)}
         data-workstream-issue={kind} data-denied-action-count={kind === 'denied' || undefined}
         title={count > 1 ? 'Go to next matching step' : 'Go to step'}
-        className="workstream-text trace-meta-error hover:underline">
+        className="trace-text trace-meta-error hover:underline">
         {count} {label}
       </button>;
     })}
@@ -431,10 +431,10 @@ function WorkstreamToggle({
   return (
     <div className="workstream-toggle-row my-2 flex flex-wrap items-center gap-x-2">
       <button type="button" onClick={onToggle}
-        className="workstream-text group flex min-w-0 items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+        className="trace-text group flex min-w-0 items-center gap-1.5 py-0.5 text-left text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
         aria-expanded={expanded}>
         <span className="min-w-0 truncate" data-workstream-duration>{label}</span>
-        <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+        <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
       </button>
       {issueButtons}
     </div>

@@ -11,16 +11,19 @@ import type { UnifiedDiffHunk, UnifiedDiffLine } from '../utils/unified-diff';
 export function DiffHunkView({
   hunk,
   compact = false,
+  headerClassName = '',
 }: {
   hunk: UnifiedDiffHunk;
   compact?: boolean;
+  /** Sizes the `@@` header where the surface has its own text size, such as an agent trace. */
+  headerClassName?: string;
 }) {
   return (
     <div className="border-t border-[var(--border)]/50 first:border-t-0">
       {/* The `@@ -a,b +c,d @@` header is noise in the hover preview — line
           numbers already carry the position there. */}
       {compact ? null : (
-        <div className="px-3 py-1 font-mono text-[11px] text-[var(--text-muted)]">
+        <div className={`px-3 py-1 font-mono text-[11px] text-[var(--text-muted)] ${headerClassName}`.trim()}>
           {`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}
         </div>
       )}
