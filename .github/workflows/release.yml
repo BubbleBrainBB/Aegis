@@ -1,36 +1,84 @@
 name: Release
-
+run-name: '${{ inputs.intent }} Aegis v${{ inputs.version }} at ${{ github.sha }}'
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (e.g. v0.0.1). Optional when running on a tag push."
-        required: false
+      intent:
+        description: 'Rehearse is read-only. Publish waits for production approval.'
+        required: true
+        type: choice
+        options: [rehearse, publish]
+        default: rehearse
+      sha:
+        description: 'Full selected master SHA'
+        required: true
         type: string
+      version:
+        description: 'Exact package version without v'
+        required: true
+        type: string
+      compression:
+        description: 'Mac compression (maximum restores the old settings)'
+        type: choice
+        options: [hybrid, maximum]
+        default: hybrid
+        required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  EXPECTED_SHA: ${{ inputs.sha }}
+  VERSION: ${{ inputs.version }}
+  INTENT: ${{ inputs.intent }}
+  COMPRESSION: ${{ inputs.compression }}
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    if: github.repository == 'BubbleBrainBB/Aegis' && github.ref == 'refs/heads/master'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate master commit, version and intent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/distribution/candidate.py select
+
+  # Bypass only the push/PR tree shortcut. Always execute the entire test matrix.
+  test:
+    needs: select
+    uses: ./.github/workflows/full-tests.yml
+
   build:
-    name: Build (${{ matrix.os }})
+    name: Package (${{ matrix.key }})
     runs-on: ${{ matrix.os }}
+    needs: select
+    timeout-minutes: 90
+    env:
+      RC_ARCH: ${{ matrix.key }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022, ubuntu-latest]
-
+        include:
+          - {os: macos-15, key: arm64}
+          - {os: macos-15, key: x64}
+          - {os: windows-2022, key: windows}
+          - {os: ubuntu-latest, key: linux}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify selected commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Setup Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
@@ -48,7 +96,7 @@ jobs:
           "npm_config_msvs_version=2022" >> $env:GITHUB_ENV
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -95,6 +143,14 @@ jobs:
           # The macOS runner's default heap (about 2 GB) is too small for the Vite build.
           NODE_OPTIONS: --max-old-space-size=4096
 
+      - name: Use the temporary keychain password for the partition list
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Only the ephemeral runner dependency changes. No certificates are loaded yet.
+          node .github/distribution/keychain.cjs
+          node --check node_modules/app-builder-lib/out/codeSign/macCodeSign.js
+
       - name: Write App Store Connect API key
         if: runner.os == 'macOS'
         shell: bash
@@ -108,14 +164,23 @@ jobs:
       - name: Package (electron-builder, signed + notarized)
         if: runner.os == 'macOS'
         shell: bash
-        # Apple's timestamp and notary services fail intermittently; retry the whole package.
         run: |
-          for attempt in 1 2 3; do
-            npm run build:electron -- --publish never && exit 0
-            echo "::warning::Packaging attempt $attempt failed"
-            sleep 30
+          npm run prebuild:electron
+          npm_execpath="$(node -p 'require("node:fs").realpathSync(process.argv[1])' "$(command -v npm)")"
+          test -f "$npm_execpath"
+          export npm_execpath
+          node "$npm_execpath" --version
+          if [ "$COMPRESSION" = hybrid ]; then
+            export ELECTRON_BUILDER_COMPRESSION_LEVEL=5
+          fi
+          for attempt in 1 2; do
+            if node_modules/.bin/electron-builder --config .github/distribution/mac.cjs --mac zip dmg --"$RC_ARCH" --publish never; then
+              exit 0
+            fi
+            if [ "$attempt" = 2 ]; then exit 1; fi
+            echo "::warning::Retrying only the selected architecture after failure"
+            sleep 20
           done
-          exit 1
         env:
           # Developer ID Application certificate, exported as .p12 and base64-encoded
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -166,10 +231,41 @@ jobs:
             fi
           done
 
+      - name: Verify signed update ZIP and disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -x -k release/*-"$RC_ARCH"-mac.zip "$RUNNER_TEMP/update"
+          app="$RUNNER_TEMP/update/Aegis.app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose "$app"
+          target="$RC_ARCH"
+          if [ "$target" = x64 ]; then target=x86_64; fi
+          test "$(lipo -archs "$app/Contents/MacOS/Aegis")" = "$target"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          hdiutil verify release/*-"$RC_ARCH"-mac.dmg
+          hdiutil imageinfo release/*-"$RC_ARCH"-mac.dmg | grep -E "Format: +UDBZ"
+
+      - name: Verify Linux architecture
+        if: runner.os == 'Linux'
+        run: file release/*.AppImage | grep 'ELF 64-bit.*x86-64'
+
+      - name: Verify Windows application architecture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = [System.IO.File]::ReadAllBytes((Resolve-Path 'release/win-unpacked/Aegis.exe'))
+          $offset = [BitConverter]::ToInt32($app, 60)
+          if ([BitConverter]::ToUInt16($app, $offset + 4) -ne 0x8664) { throw 'Expected x64' }
+
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ matrix.os }}-artifacts
+          name: rc-${{ matrix.key }}
+          compression-level: 0
+          retention-days: 5
+          overwrite: true
           if-no-files-found: error
           path: |
             release/*.dmg
@@ -180,25 +276,120 @@ jobs:
             release/latest*.yml
             release/latest*.yaml
 
-  publish:
-    name: Publish GitHub Release
+  seal:
+    needs: [build, test]
     runs-on: ubuntu-latest
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
-
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      receipt: ${{ steps.archive.outputs.artifact-id }}
+      digest: ${{ steps.archive.outputs.artifact-digest }}
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: release-artifacts
-          merge-multiple: true
-
-      - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          target_commitish: ${{ github.sha }}
-          files: |
-            release-artifacts/*
+          persist-credentials: false
+      - run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Validate exact jobs, archives and update files
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/distribution/candidate.py seal
+      - id: archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 5
+          path: receipt.json
+      - name: Record approval target
+        env:
+          RECEIPT: ${{ steps.archive.outputs.artifact-id }}
+          DIGEST: ${{ steps.archive.outputs.artifact-digest }}
+        run: |
+          echo "Approve only receipt $RECEIPT at SHA-256 $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
+          cat receipt.json >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: seal
+    if: inputs.intent == 'publish'
+    name: 'publish verified receipt ${{ needs.seal.outputs.receipt }}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: aegis-production-publish
+      cancel-in-progress: false
+    environment: aegis-release
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/distribution
+      - name: Verify approval and deliver exact files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT: ${{ needs.seal.outputs.receipt }}
+          DIGEST: ${{ needs.seal.outputs.digest }}
+        run: python3 .github/distribution/candidate.py publish
+
+  rehearse:
+    needs: seal
+    if: inputs.intent == 'rehearse'
+    name: 'rehearse verified receipt ${{ needs.seal.outputs.receipt }}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: aegis-release-rehearsal
+    outputs:
+      appimage: ${{ steps.linux.outputs.appimage }}
+      manifest: ${{ steps.linux.outputs.manifest }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/distribution
+      - name: Verify approval and deliver exact files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT: ${{ needs.seal.outputs.receipt }}
+          DIGEST: ${{ needs.seal.outputs.digest }}
+        run: python3 .github/distribution/candidate.py rehearse
+
+      - id: linux
+        name: Bind the upgrade test to the verified bytes
+        run: |
+          echo "appimage=$(sha256sum staged/*.AppImage | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(sha256sum staged/latest-linux.yml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  upgrade:
+    needs: rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rc-linux
+          path: local-feed
+      - name: Install v0.1.9 and update from loopback only
+        env:
+          APPIMAGE_SHA: ${{ needs.rehearse.outputs.appimage }}
+          MANIFEST_SHA: ${{ needs.rehearse.outputs.manifest }}
+        run: |
+          echo "$APPIMAGE_SHA  local-feed/Aegis-$VERSION-linux-x86_64.AppImage" | sha256sum -c -
+          echo "$MANIFEST_SHA  local-feed/latest-linux.yml" | sha256sum -c -
+          bash .github/distribution/upgrade.sh
