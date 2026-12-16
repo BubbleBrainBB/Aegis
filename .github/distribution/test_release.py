@@ -108,6 +108,8 @@ class Gates(unittest.TestCase):
             {
                 "id": i,
                 "name": n,
+                "started_at": "2026-12-16T04:48:32Z",
+                "completed_at": "2026-12-16T05:01:11Z",
                 "conclusion": "success",
                 "run_id": 42,
                 "head_sha": SHA,
@@ -117,7 +119,26 @@ class Gates(unittest.TestCase):
                 ["test / " + n for n in c.TESTS] + [f"Package ({k})" for k in c.KEYS]
             )
         ]
-        self.assertEqual(len(c.jobs_for(rows, SHA, "42")), 8)
+        sealed = c.jobs_for(rows, SHA, "42")
+        self.assertEqual(len(sealed), 8)
+        copied = [{**row, "id": row["id"] + 100} for row in rows]
+        self.assertEqual(c.carried_jobs(copied, rows, CTX), sealed)
+        for change in [
+            {"started_at": "2026-12-16T04:49:00Z"},
+            {"conclusion": "failure"},
+            {
+                "steps": [
+                    *copied[0]["steps"],
+                    {"name": "extra", "conclusion": "success"},
+                ]
+            },
+        ]:
+            with self.assertRaises(ValueError):
+                c.carried_jobs([{**copied[0], **change}, *copied[1:]], rows, CTX)
+        with self.assertRaises(ValueError):
+            c.carried_jobs(
+                copied, [{**rows[0], "conclusion": "failure"}, *rows[1:]], CTX
+            )
         for k, v in [
             ("conclusion", "failure"),
             ("conclusion", "cancelled"),
