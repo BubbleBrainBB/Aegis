@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: b8b1797828abc40758c905ada904753849b9c16e
+          ref: 57d6b88c6e3089cfba8b60549e85460543c42138
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -22,11 +22,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git rev-parse HEAD)" = b8b1797828abc40758c905ada904753849b9c16e
-          src="repos/$GITHUB_REPOSITORY/actions/artifacts/16963319771"
-          gh api "$src" | jq -e '.workflow_run.id == 49721177469 and .workflow_run.head_sha == "b8b1797828abc40758c905ada904753849b9c16e" and .name == "rc-linux" and .expired == false'
+          test "$(git rev-parse HEAD)" = 57d6b88c6e3089cfba8b60549e85460543c42138
+          src="repos/$GITHUB_REPOSITORY/actions/artifacts/16967511499"
+          gh api "$src" | jq -e '.workflow_run.id == 49728334795 and .workflow_run.head_sha == "57d6b88c6e3089cfba8b60549e85460543c42138" and .name == "rc-linux" and .expired == false'
           gh api "$src/zip" > "$RUNNER_TEMP/rc-linux.zip"
-          echo "9b2bf115fe13ed38c18e90e4d6d7b2c389de9d3bb48d9b2ea8be9ac4097acffb  $RUNNER_TEMP/rc-linux.zip" | sha256sum -c -
+          echo "e2d20465dc1f8fa7835b92319f34f03c81b35bdd1f1f0a4ec200872b17847680  $RUNNER_TEMP/rc-linux.zip" | sha256sum -c -
           unzip "$RUNNER_TEMP/rc-linux.zip" -d local-feed
           sha256sum local-feed/*
       - run: npm ci --ignore-scripts
