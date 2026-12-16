@@ -19,7 +19,7 @@ export function CompactionActivity({ entry }: { entry: CompactionEntry }) {
     ? `Compacting context${delayed ? ' · This can take a few minutes' : ''}`
     : entry.state === 'interrupted' ? 'Compaction interrupted'
     : entry.trigger === 'manual' ? 'Context compacted' : 'Context automatically compacted';
-  return <div className="my-2 flex min-w-0 items-start gap-2 workstream-text text-[var(--text-muted)]"
+  return <div className="my-2 flex min-w-0 items-start gap-2 trace-text text-[var(--text-muted)]"
     data-compaction-activity={entry.state}>
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"
       className="mt-0.5 shrink-0 opacity-60">

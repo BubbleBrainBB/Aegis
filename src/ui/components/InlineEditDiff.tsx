@@ -12,10 +12,10 @@ export function InlineEditDiff({ record, onOpen }: { record: ChangeRecord; onOpe
   })), [record.diffContent, record.fileName]);
   return (
     <div data-inline-edit-diff={record.filePath} className="my-1 min-w-0 overflow-hidden rounded-lg border border-[var(--border)]/60">
-      <div className="flex items-center gap-2 border-b border-[var(--border)]/50 bg-[var(--bg-secondary)]/50 px-3 py-1.5 workstream-text">
+      <div className="flex items-center gap-2 border-b border-[var(--border)]/50 bg-[var(--bg-secondary)]/50 px-3 py-1.5 trace-text">
         {onOpen ? <button type="button" onClick={onOpen} title={record.filePath} className="min-w-0 truncate text-[var(--text-secondary)] hover:underline">{record.fileName}</button>
           : <span title={record.filePath} className="min-w-0 truncate text-[var(--text-secondary)]">{record.fileName}</span>}
-        <DiffStatLabel additions={record.addedLines} deletions={record.removedLines} />
+        <DiffStatLabel additions={record.addedLines} deletions={record.removedLines} className="trace-text" />
       </div>
       {hunks.length ? (
         <div className="max-h-72 overflow-auto" tabIndex={0} aria-label={`Changes to ${record.fileName}`}>
@@ -30,7 +30,7 @@ export function InlineEditDiff({ record, onOpen }: { record: ChangeRecord; onOpe
             </div>)}
           </div>
         </div>
-      ) : <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">No text diff available for this change.</div>}
+      ) : <div className="trace-text px-3 py-2 text-[var(--text-muted)]">No text diff available for this change.</div>}
     </div>
   );
 }

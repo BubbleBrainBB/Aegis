@@ -450,7 +450,7 @@ function StageRow({
         meta={<>
           <WorkstreamElapsed {...execution} running={isPending} />
           {stage.kind === 'edit' ? (
-            <DiffStatLabel additions={stage.addedLines} deletions={stage.removedLines} muted />
+            <DiffStatLabel additions={stage.addedLines} deletions={stage.removedLines} muted className="trace-text" />
           ) : null}
           {denied && <span className="trace-meta-error">Denied</span>}
           {timedOut && <span className="trace-meta-error">Timed out</span>}
@@ -516,7 +516,7 @@ function StageDetails({
   return (
     <TraceNest className="mb-1 space-y-1">
       {stage.entries.flatMap(entry => 'execution' in entry ? entry.execution?.approvalReviews ?? [] : []).map(review =>
-        <div key={review.id} className="workstream-text text-[var(--text-secondary)]">
+        <div key={review.id} className="trace-text text-[var(--text-secondary)]">
           {review.status === 'timedOut' ? 'Approval review timed out' : 'Action denied'}{review.reason ? `: ${review.reason}` : ''}
         </div>
       )}
@@ -527,7 +527,7 @@ function StageDetails({
       {stage.commands.length > 0 ? <StageCommandsDetail commands={stage.commands} exitInMeta={getStageMetaExitCode(stage) != null} /> : null}
       {stage.kind === 'computer_use' ? <StageComputerUseDetail entries={stage.entries} /> : null}
       {showGenericDetail && stage.kind === 'edit' && stage.status !== 'error' ? (
-        <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
+        <div className="trace-text px-2 py-1 text-[var(--text-muted)]">
           {stage.status === 'pending' ? 'Waiting for file change details…' : 'File change details were not recorded for this edit.'}
         </div>
       ) : showGenericDetail ? (
@@ -598,7 +598,7 @@ function ComputerUseScreenshots({ refs }: { refs: NonNullable<ToolResultBlock['m
           {previews[ref.sha256] ? (
             <img src={previews[ref.sha256] || ''} alt="Computer use screenshot" className="max-h-40 max-w-full" />
           ) : (
-            <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">Screenshot saved</div>
+            <div className="trace-text px-2 py-1 text-[var(--text-muted)]">Screenshot saved</div>
           )}
         </div>
       ))}
@@ -642,7 +642,7 @@ function FailureNote({ entry }: { entry: WorkstreamEntry }) {
   return (
     <div className="overflow-hidden rounded-sm border border-[var(--border)]/45 bg-[var(--bg-secondary)]/30">
       <div
-        className={`flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--error)] ${
+        className={`trace-text flex items-center gap-1.5 px-2 py-1 text-[var(--error)] ${
           text ? 'border-b border-[var(--border)]/45' : ''
         }`}
       >
@@ -723,7 +723,7 @@ function StageFileRow({
       >
         {file.filePath}
       </span>
-      <DiffStatLabel additions={file.addedLines} deletions={file.removedLines} />
+      <DiffStatLabel additions={file.addedLines} deletions={file.removedLines} className="trace-text" />
     </>
   );
 
@@ -738,7 +738,7 @@ function StageFileRow({
           })
         }
         title={file.filePath}
-        className="group/file flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 text-left workstream-text transition-colors hover:bg-[var(--bg-tertiary)]/30"
+        className="group/file flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 text-left trace-text transition-colors hover:bg-[var(--bg-tertiary)]/30"
       >
         {body}
       </button>
@@ -748,7 +748,7 @@ function StageFileRow({
   return (
     <div
       title={file.filePath}
-      className="flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 workstream-text"
+      className="flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 trace-text"
     >
       {body}
     </div>
@@ -762,13 +762,13 @@ function StageCommandsDetail({ commands, exitInMeta }: { commands: WorkstreamSta
       {commands.map((command) => (
         <div key={command.id}>
           {(command.execution?.commandActions?.length ?? 0) > 1 && (
-            <div className="workstream-text mb-1 break-words text-[var(--text-secondary)]">
+            <div className="trace-text mb-1 break-words text-[var(--text-secondary)]">
               {commandActionLabels(command.command, command.status === 'pending' ? 'pending' : 'success', command.execution).join(' · ')}
             </div>
           )}
           <CommandOutputPanel key={`${sessionId}:${command.execution?.outputMessageId ?? ''}`}
             sessionId={sessionId} command={command} />
-          {command.execution?.exitCode != null && !exitInMeta && <div className="workstream-text mt-1 text-[var(--text-muted)]">Exit code {command.execution.exitCode}</div>}
+          {command.execution?.exitCode != null && !exitInMeta && <div className="trace-text mt-1 text-[var(--text-muted)]">Exit code {command.execution.exitCode}</div>}
         </div>
       ))}
     </div>
@@ -792,13 +792,13 @@ function TailClampedOutput({ text, toneClass }: { text: string; toneClass: strin
         <button
           type="button"
           onClick={() => setShowFull((value) => !value)}
-          className="flex w-full items-center px-2 py-0.5 text-left text-[11px] text-[var(--text-muted)]/70 transition-colors hover:text-[var(--text-secondary)]"
+          className="trace-text flex w-full items-center px-2 py-0.5 text-left text-[var(--text-muted)]/70 transition-colors hover:text-[var(--text-secondary)]"
         >
           {showFull ? 'Show fewer lines' : `Show ${hiddenLines} earlier lines`}
         </button>
       ) : null}
       <pre
-        className={`whitespace-pre-wrap break-words px-2 py-1 font-mono text-[11px] leading-5 ${toneClass}`}
+        className={`trace-text whitespace-pre-wrap break-words px-2 py-1 font-mono ${toneClass}`}
       >
         {displayText}
       </pre>
@@ -1012,10 +1012,10 @@ function SubagentBoard({ entries }: { entries: TaskEntry[] }) {
     <div className="my-1 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/40">
       <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--accent-light)] px-2.5 py-1.5">
         <Workflow className="h-3.5 w-3.5 flex-shrink-0 text-[var(--accent)]" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text-primary)]">
+        <span className="trace-text min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
           {entries.length} subagents in parallel
         </span>
-        <span className="flex-shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+        <span className="trace-text flex-shrink-0 font-mono text-[var(--text-muted)]">
           {metaParts.join(' · ')}
         </span>
       </div>
@@ -1139,7 +1139,7 @@ function StreamingNoteRow({
   const isStreaming = entry.state === 'streaming';
   return (
     <div
-      className="flex items-baseline gap-1.5 py-0.5 text-[12px] leading-5 text-[var(--text-muted)]/55"
+      className="trace-text flex items-baseline gap-1.5 py-0.5 text-[var(--text-muted)]/55"
       title={safeTitle(entry.detail)}
     >
       <span className="min-w-0 flex-1 truncate">{entry.summary}</span>
@@ -1294,8 +1294,8 @@ function LiveToolOutputTail({ text }: { text: string }) {
 
   if (!tail) return null;
   return (
-    <TraceNest className="mb-1">
-      <pre className="max-h-28 overflow-hidden whitespace-pre-wrap break-all font-mono text-[11px] leading-4 text-[var(--text-muted)]/70">
+    <TraceNest className="trace-text mb-1">
+      <pre className="max-h-28 overflow-hidden whitespace-pre-wrap break-all font-mono leading-4 text-[var(--text-muted)]/70">
         {tail}
       </pre>
     </TraceNest>
@@ -1325,7 +1325,7 @@ function EditedFileHint({
         {fileName}
       </span>
       {record.addedLines + record.removedLines > 0 ? (
-        <DiffStatLabel additions={record.addedLines} deletions={record.removedLines} />
+        <DiffStatLabel additions={record.addedLines} deletions={record.removedLines} className="trace-text" />
       ) : null}
     </>
   );
@@ -1336,7 +1336,7 @@ function EditedFileHint({
         type="button"
         onClick={() => onOpen?.(record)}
         title={record.filePath}
-        className="group ml-0.5 mt-0.5 inline-flex items-baseline gap-1.5 text-left text-[11px] leading-5 transition-opacity"
+        className="trace-text group ml-0.5 mt-0.5 inline-flex items-baseline gap-1.5 text-left transition-opacity"
       >
         {body}
       </button>
@@ -1345,7 +1345,7 @@ function EditedFileHint({
   return (
     <div
       title={record.filePath}
-      className="ml-0.5 mt-0.5 inline-flex items-baseline gap-1.5 text-[11px] leading-5"
+      className="trace-text ml-0.5 mt-0.5 inline-flex items-baseline gap-1.5"
     >
       {body}
     </div>
@@ -1401,23 +1401,23 @@ function ToolEntryDetail({
   const diffPreview = useMemo(() => limitDiffHunks(diffHunks, MAX_DIFF_PREVIEW_LINES), [diffHunks]);
 
   return (
-    <div className="my-1 space-y-2 text-[12px]">
+    <div className="trace-text my-1 space-y-2">
       {entry.result?.images?.length ? <AttachmentPreviewGrid attachments={entry.result.images} align="start" /> : null}
       {entry.result?.mediaRefs && entry.result.mediaRefs.length > 0 ? (
         <ComputerUseScreenshots refs={entry.result.mediaRefs} />
       ) : null}
       {diffHunks.length > 0 ? (
         <div>
-          <div className="mb-1 text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--text-muted)]">
+          <div className="mb-1 font-medium uppercase tracking-[0.08em] text-[var(--text-muted)]">
             {diffFilePath || entry.summary}
           </div>
           <div className="overflow-hidden border border-[var(--border)]/45 bg-[var(--bg-secondary)]/35">
             <div className="max-h-72 overflow-auto">
               {diffPreview.hunks.map((hunk, index) => (
-                <DiffHunkView key={`${hunk.oldStart}-${hunk.newStart}-${index}`} hunk={hunk} />
+                <DiffHunkView key={`${hunk.oldStart}-${hunk.newStart}-${index}`} hunk={hunk} headerClassName="trace-text" />
               ))}
               {diffPreview.hiddenLines > 0 ? (
-                <div className="border-t border-[var(--border)]/50 px-3 py-1 text-[11px] text-[var(--text-muted)]" data-diff-preview-cut>
+                <div className="trace-text border-t border-[var(--border)]/50 px-3 py-1 text-[var(--text-muted)]" data-diff-preview-cut>
                   {diffPreview.hiddenLines.toLocaleString()} more lines not shown
                 </div>
               ) : null}

@@ -30,7 +30,7 @@ export function TodoProgressCard({
 
   return (
     <div
-      className={`rounded-xl border border-[var(--border)] bg-[var(--bg-primary)]/90 px-3 py-2.5 ${className}`.trim()}
+      className={`trace-text rounded-xl border border-[var(--border)] bg-[var(--bg-primary)]/90 px-3 py-2.5 ${className}`.trim()}
     >
       <div className="flex items-baseline gap-2">
         <ListTodo className="h-3.5 w-3.5 flex-shrink-0 self-center text-[var(--text-secondary)]" />

@@ -4741,11 +4741,7 @@ button.aegis-mdx-metadata-key:hover {
   .aegis-settings-content { padding: 20px 16px; }
 }
 
-/* Agent activity shares the conversation typography and theme palette. */
-.workstream-text {
-  font-size: calc(14px * var(--ui-font-scale, 1));
-  line-height: 1.5;
-}
+/* Agent activity uses the theme palette; its text size comes from .trace-text below. */
 .workstream-activity-label { position: relative; display: inline-block; vertical-align: bottom; }
 .workstream-activity-shimmer {
   position: absolute;
@@ -4917,7 +4913,6 @@ button.turn-status-line:disabled { opacity: 1; cursor: default; }
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--text-muted);
 }
 .turn-step-elapsed { margin-inline-start: auto; flex-shrink: 0; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -4928,8 +4923,8 @@ button.turn-status-line:disabled { opacity: 1; cursor: default; }
   border-radius: 6px;
   background: var(--bg-secondary);
   font-family: var(--font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
-  line-height: 1.565;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--text-secondary);
@@ -5048,5 +5043,5 @@ button.turn-status-line:disabled { opacity: 1; cursor: default; }
 
 [data-computer-use-trace], [data-computer-use-trace] > .my-2 { margin-block: 4px; }
 .environment-chat-surface[data-environment-mode="shift"] [data-computer-use-trace] { padding-inline-start: 8px; }
-[data-computer-use-action] > .trace-line { gap: 8px; font-size: calc(13px * var(--ui-font-scale, 1)); }
+[data-computer-use-action] > .trace-line { gap: 8px; }
 [data-computer-use-action] > .trace-line .trace-line-icon { width: 16px; height: 16px; }
