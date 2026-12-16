@@ -140,9 +140,18 @@ app.whenReady().then(async()=>{
   assert.equal(await js(taskList+'.getBoundingClientRect().width'),homeWidth,'Home restores its panel width');
   assert.equal(await js('document.querySelector('+JSON.stringify(forward)+').disabled'),false,'Forward is available before Settings');
 
+  const mainList='document.querySelector("[data-task-list]")';
+  const titleShadow=()=>js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow');
+  await until('((list)=>list && list.scrollHeight>list.clientHeight+120)('+mainList+')','scrollable My Tasks list');
+  assert.equal(await js(mainList+'.scrollTop'),0,'the main task list starts at the top');
+  assert.equal(await titleShadow(),'none','My Tasks has no title-bar hairline at the top');
+  await js(mainList+'.scrollTop=120');
+  await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))');
+  assert.equal(await js(mainList+'.scrollTop'),120,'the main task list scrolled');
+  assert.equal(await titleShadow(),'none','My Tasks stays seamless after scrolling');
+
   // Settings: the rail stays with nothing current; the sidebar panel holds the nav; the page is the main column,
   // on the window's one surface: flush with the sidebar and with the window's right and bottom edges.
-  assert.notEqual(await js('getComputedStyle(document.querySelector("[data-main-titlebar]")).boxShadow'),'none','My Tasks keeps its title-bar hairline');
   await openSettings();
   const shell=await js('(()=>{const panel=document.querySelector(".aegis-sidebar-panel").getBoundingClientRect(),sheet=document.querySelector(".aegis-sheet").getBoundingClientRect();return {rail:!!document.querySelector("nav[aria-label=Sections]"),current:document.querySelector("nav[aria-label=Sections] [aria-current=page]")?.getAttribute("aria-label")??null,active:!!document.querySelector("[data-active-heading]"),inSheet:!!document.querySelector(".aegis-sheet .aegis-settings main h1"),joined:Math.round(sheet.left-panel.right),right:Math.round(innerWidth-sheet.right),bottom:Math.round(innerHeight-sheet.bottom),sidebarBottom:Math.round(innerHeight-panel.bottom)}})()');
   assert.deepEqual(shell,{rail:true,current:null,active:false,inSheet:true,joined:0,right:0,bottom:0,sidebarBottom:0});

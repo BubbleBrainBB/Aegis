@@ -410,7 +410,11 @@ export function TasksView() {
   return (
     <MainSheet
       header={
-        <h1 className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]" title={view.project ?? undefined}>
+        <h1
+          className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]"
+          title={view.project ?? undefined}
+          data-titlebar-seamless={isBoard ? undefined : ''}
+        >
           {projectLabel ?? 'My Tasks'}
         </h1>
       }

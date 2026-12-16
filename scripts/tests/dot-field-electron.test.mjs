@@ -119,7 +119,7 @@ app.whenReady().then(async()=>{
   await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','plain home landing');
   assert.equal(await rowLine(),false,'nor the new-task page');
   await section('tasks');
-  assert.equal(await rowLine(),true,'My Tasks keeps its line');
+  assert.equal(await rowLine(),false,'the My Tasks list has no line under its title');
   await section('chat');await home(false);
 
   // Aurora: the canvas sits under the shell and the picture is drawn.
@@ -147,7 +147,7 @@ app.whenReady().then(async()=>{
   assert.equal(await style('.aegis-sheet','backdropFilter'),'none','the home sheet is clear');
   assert.equal(await sheetLine(),false,'nor the new-task page');
   await section('tasks');
-  assert.equal(await sheetLine(),true,'My Tasks keeps its edge');
+  assert.equal(await sheetLine(),false,'the My Tasks list has no sheet edge under its title');
   await section('chat');
   await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','home landing again');
   await shot('aurora-home');
