@@ -1,0 +1,38 @@
+name: Isolated updater control
+on:
+  push:
+    branches: [test/release-loopback-1215]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check read scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[0].head_sha'
+      - run: npm ci --ignore-scripts
+      - name: Get controlled previous target and feed
+        run: |
+          mkdir local-feed
+          cd local-feed
+          for file in latest-linux.yml Aegis-0.1.10-linux-x86_64.AppImage; do
+            curl -fsSL --retry 3 "https://github.com/BubbleBrainBB/Aegis/releases/download/v0.1.10/$file" -o "$file"
+          done
+          sha256sum -c <<'SUM'
+          e5e6419a6baa93f193e83765301ed3ad91334de9ad92cc9c56aeaba03c755935  Aegis-0.1.10-linux-x86_64.AppImage
+          46103feb5c7752559a67b329b7b616f191f04a34818e1987926c0290152fd161  latest-linux.yml
+          SUM
+      - run: bash .github/distribution/upgrade.sh
