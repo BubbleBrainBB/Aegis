@@ -31,7 +31,7 @@ import {createRoot} from 'react-dom/client';
 import {Tooltip} from '@base-ui-components/react/tooltip';
 import {Toaster} from 'sonner';
 import {SidebarActiveSection} from '/src/ui/components/sidebar/SidebarActiveTasks.tsx';
-import {SidebarBots} from '/src/ui/components/sidebar/SidebarBots.tsx';
+import {SidebarBots,SidebarMainBot} from '/src/ui/components/sidebar/SidebarBots.tsx';
 import {EnvironmentBotSection, EnvironmentBotTaskSection} from '/src/ui/components/bots/EnvironmentBotSection.tsx';
 import {SubSessionCard} from '/src/ui/components/follow-up/SubSessionCard.tsx';
 import {MainBotTaskLine} from '/src/ui/components/main-bot/MainBotTaskLine.tsx';
@@ -73,6 +73,7 @@ function Harness(){
  const given=useAppStore(s=>s.sessions.given1);
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
  <aside className="aegis-sidebar" style={{width:250,flexShrink:0,padding:'8px 0',background:'var(--app-sidebar-panel)'}}>
+  <SidebarMainBot/>
   <SidebarBots/>
   <SidebarActiveSection/>
  </aside>
@@ -246,7 +247,7 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>e.getAttribute("aria-label"))'),
    ['Release, Releases, working on 2 tasks','PR watch, Pull requests, working on 1 task, 1 needs you','Docs, working on 1 task']);
   // Two lines, 44px, with a 24px face; the main bot's row is the same.
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-main-bot-row],[data-sidebar-bots] [data-bot-row]")].map(e=>[e.getBoundingClientRect().height,e.querySelector("[data-bot-face]").offsetWidth,e.querySelector("[data-bot-avatar]").offsetWidth])'),
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-main-bot] [data-main-bot-row],[data-sidebar-bots] [data-bot-row]")].map(e=>[e.getBoundingClientRect().height,e.querySelector("[data-bot-face]").offsetWidth,e.querySelector("[data-bot-avatar]").offsetWidth])'),
    [[44,24,24],[44,24,24],[44,24,24],[44,24,24]]);
   // Its role stands under its name, a size smaller; Needs you takes its place while something waits; a bot given no role shows its name alone.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-sidebar-bots] [data-bot-row]")].map(e=>(e.querySelector("[data-bot-role]")||{}).textContent||null)'),['Releases',null,null]);
@@ -332,18 +333,19 @@ app.whenReady().then(async()=>{
   await screenshot('bots-main-bot-needs-you');
   await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
   assert.deepEqual(await js('[...document.querySelectorAll("[data-bots-heading] [data-bot-busy-face]")].map(e=>[e.dataset.botBusyFace,e.title,getComputedStyle(e.querySelector("[data-bot-avatar]")).animationName,!!e.querySelector("[data-bot-face-waiting]")])'),[
-   ['main','Aegis, Manager, needs you','none',true],
    ['b1','Release, Releases, working on 1 task, 1 needs you','bot-head-lean',true],
    ['b2','PR watch, Pull requests, working on 1 task, 1 needs you','bot-head-lean',true],
    ['b3','Docs, working on 1 task','bot-head-lean',false],
   ]);
+  // The main bot is not of the folded list: its own row stays above the heading and goes on saying Needs you.
+  assert.deepEqual(await js('(()=>{const row=document.querySelector("[data-main-bot-row]");return [!!document.querySelector("[data-bots-list]"),row.getAttribute("aria-label"),!!row.querySelector("[data-task-needs-you]"),row.getBoundingClientRect().height]})()'),[false,'Aegis, Manager, needs you',true,44]);
   await screenshot('bots-folded-main-bot-needs-you');
   await js('document.querySelector("[data-bots-toggle]").click();0');await delay(150);
   // You answer: the question goes and the row is back to working, role and all.
   await js('qa.app.getState().handleServerEvent({type:"permission.dismissed",payload:{sessionId:"aegis",toolUseId:"q1"}});0');await delay(150);
   assert.deepEqual(await mainRow(),['Aegis, Manager, working','AegisManager',true,false,'bot-head-lean',false,44]);
   // Four heads at work now (the main bot and three bots): no two at the same point of the cycle.
-  assert.equal(await js('new Set([...document.querySelectorAll("[data-bots-list] .bot-head-working")].map(e=>getComputedStyle(e).animationDelay)).size'),4);
+  assert.equal(await js('new Set([...document.querySelectorAll("[data-sidebar-main-bot] .bot-head-working,[data-bots-list] .bot-head-working")].map(e=>getComputedStyle(e).animationDelay)).size'),4);
   await js('(()=>{const {aegis,...rest}=qa.app.getState().sessions;qa.app.setState({mainBotSessionId:null,sessions:rest})})();0');await delay(150);
   assert.deepEqual((await mainRow()).slice(0,4),['Aegis, Manager','AegisManager',false,false]);
   // The whole section folded: the heading lines up the busy bots' faces, the ones something waits on first, each
@@ -396,9 +398,10 @@ app.whenReady().then(async()=>{
    ['automation','Morning checkgave Release this task',false],
    ['aegis','Aegisgave Release this task',true],
   ]);
-  // The main bot is the first of the bots, as their manager.
-  assert.equal(await js('document.querySelector("[data-sidebar-bots] [data-main-bot-row]").textContent'),'AegisManager');
-  assert.equal(await js('(()=>{const rows=[...document.querySelectorAll("[data-sidebar-bots] [data-main-bot-row],[data-sidebar-bots] [data-bot-row]")];return rows[0].hasAttribute("data-main-bot-row")})()'),true);
+  // The main bot manages the bots: its row stands above their heading, outside the list.
+  assert.equal(await js('document.querySelector("[data-sidebar-main-bot] [data-main-bot-row]").textContent'),'AegisManager');
+  assert.equal(await js('!!document.querySelector("[data-sidebar-bots] [data-main-bot-row]")'),false);
+  assert.equal(await js('(()=>{const row=document.querySelector("[data-main-bot-row]").getBoundingClientRect(),heading=document.querySelector("[data-bots-heading]").getBoundingClientRect(),first=document.querySelector("[data-bot-row]").getBoundingClientRect();return row.bottom<=heading.top&&heading.bottom<=first.top})()'),true);
   assert.equal(await js('document.querySelector("[data-main-bot-row] [data-bot-avatar]").dataset.botAvatar'),'circle:black');
   // Neither a bot nor its work is a task in Active; other tasks are.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)'),['task1','plain']);
