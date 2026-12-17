@@ -1866,6 +1866,12 @@ export interface PermissionRequestPayload {
    */
   remote?: boolean;
   /**
+   * With `remote`: the name of the Mac that asked, when it takes an allow for
+   * this request only there (Computer use, a request too long to send whole).
+   * The card offers no allow, says where it is given, and can still decline.
+   */
+  allowOn?: string;
+  /**
    * The agent that asks, when it is not the session's own: a delegate's
    * request shows in its parent's composer but comes from the delegate.
    */
