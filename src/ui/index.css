@@ -3989,6 +3989,15 @@ button.aegis-mdx-metadata-key:hover {
   -webkit-app-region: no-drag;
 }
 
+/* Below the sidebar's title-bar row nothing is window chrome, so its rows
+   need no holes in a drag region. Chromium counts an app-region box where
+   it lies, not where its scroller clips it: a row scrolled up under the
+   title bar would otherwise cut that bar out of the window drag.
+   `initial`, not `none`: Chromium reads `none` as no-drag. */
+.aegis-sidebar-panel-slot .no-drag {
+  -webkit-app-region: initial;
+}
+
 /* Responsive content container */
 .message-container {
   max-width: 56rem; /* max-w-4xl */
