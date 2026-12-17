@@ -265,6 +265,20 @@ def dispatch(ctx, run, attempt, now):
     }
 
 
+def parse_source(token):
+    require(
+        re.fullmatch(r"(?:[1-9][0-9]{0,19}/){3}[0-9a-f]{64}", token),
+        "invalid promotion pin",
+    )
+    source, attempt, receipt, digest = token.split("/")
+    return {
+        "run": source,
+        "attempt": attempt,
+        "receipt": receipt,
+        "digest": digest,
+    }
+
+
 def authorization(ctx, env, event, run, now):
     owner = REPO.split("/")[0]
     require(
@@ -282,18 +296,8 @@ def authorization(ctx, env, event, run, now):
     if ctx["intent"] == "promote":
         # The owner's confirmation pins the exact successful attempt and immutable ZIP.
         token = inputs["confirmation"].split(" ")[-1]
-        require(
-            re.fullmatch(r"(?:[1-9][0-9]{0,19}/){3}[0-9a-f]{64}", token),
-            "invalid promotion pin",
-        )
-        source, attempt, receipt, digest = token.split("/")
-        require(source != ctx["run"], "self promotion")
-        auth["source"] = {
-            "run": source,
-            "attempt": attempt,
-            "receipt": receipt,
-            "digest": digest,
-        }
+        auth["source"] = parse_source(token)
+        require(auth["source"]["run"] != ctx["run"], "self promotion")
         auth["confirmation"] += " " + token
     require(
         all(
@@ -394,7 +398,10 @@ def receipt_pin(context, ident, digest):
 def source_snapshot(context):
     """A promotion needs the rehearsal's authorization AND a fresh production one."""
     require(context["intent"] == "promote", "not a promotion")
-    source = context["authorization"]["source"]
+    return rehearsal_snapshot(context, context["authorization"]["source"])
+
+
+def rehearsal_snapshot(context, source):
     attempt = source["attempt"]
     ctx = {k: context[k] for k in ("sha", "version", "compression")}
     ctx.update(run=source["run"], intent="rehearse")

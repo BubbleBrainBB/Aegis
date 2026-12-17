@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import candidate as c
 import publish as p
+import verify
 import yaml
 from stage import stage
 from test_stage import fixtures
@@ -109,8 +110,16 @@ class Gates(unittest.TestCase):
         self.assertEqual(jobs["upgrade"]["needs"], ["rehearse", "seal"])
         self.assertEqual(
             flow["on"]["workflow_dispatch"]["inputs"]["intent"]["options"],
-            ["rehearse", "promote", "publish"],
+            ["rehearse", "verify", "promote", "publish"],
         )
+        self.assertNotIn("verify", c.ENVIRONMENTS)
+        self.assertNotIn("environment", jobs["verify"])
+        self.assertEqual(
+            jobs["verify"]["permissions"],
+            {"actions": "read", "deployments": "read", "contents": "read"},
+        )
+        self.assertIn("inputs.intent == 'verify'", jobs["verify"]["if"])
+        self.assertIn("inputs.intent != 'verify'", jobs["select"]["if"])
         for mode in ("publish", "rehearse"):
             name, _ = c.ENVIRONMENTS[mode]
             self.assertEqual(jobs[mode]["environment"], name)
@@ -626,6 +635,33 @@ class Rehearsal(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.main("publish")
             publish.assert_called_once()
+
+    def test_verify_has_no_publication_path(self):
+        env = {
+            "EXPECTED_SHA": SHA,
+            "VERSION": "0.1.10",
+            "INTENT": "verify",
+            "COMPRESSION": "hybrid",
+            "CONFIRMATION": f"verify v0.1.10 {SHA} 42/2/77/{self.source['digest']}",
+        }
+        with (
+            patch.object(verify, "api", self.get),
+            patch.object(p, "publish") as publish,
+        ):
+            for bad in [
+                {"INTENT": "promote"},
+                {"EXPECTED_SHA": "c" * 40},
+                {"CONFIRMATION": "promote"},
+                {"COMPRESSION": "maximum"},
+            ]:
+                with self.assertRaises(ValueError):
+                    verify.verify({**env, **bad})
+            verify.verify(env)
+            publish.assert_not_called()
+            for file in Path("sealed").iterdir():
+                self.assertEqual(
+                    file.read_bytes(), (Path("staged") / file.name).read_bytes()
+                )
 
     def test_promotion_after_upgrade_retry(self):
         # A successful upgrade retry carries forward the sealed job executions.

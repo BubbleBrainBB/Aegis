@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       intent:
-        description: 'Rehearse builds and checks. Promote releases those files. Publish rebuilds and releases.'
+        description: 'Rehearse builds. Verify checks a rehearsal read-only. Promote releases it. Publish rebuilds and releases.'
         required: true
         type: choice
-        options: [rehearse, promote, publish]
+        options: [rehearse, verify, promote, publish]
         default: rehearse
       sha:
         description: 'Full selected master SHA'
@@ -18,7 +18,7 @@ on:
         required: true
         type: string
       confirmation:
-        description: 'For promote copy the upgrade summary. Otherwise enter "<intent> v<version> <full SHA>".'
+        description: 'For promote copy the upgrade summary. For verify replace promote with verify. Otherwise "<intent> v<version> <full SHA>".'
         type: string
         required: true
       compression:
@@ -38,12 +38,41 @@ env:
   COMPRESSION: ${{ inputs.compression }}
 
 jobs:
+  # Independent of all release jobs. A PR branch may check the current master
+  # rehearsal, but cannot sign, seal, obtain a production token or publish.
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
+      github.actor_id == '108770159' && github.triggering_actor == 'BubbleBrainBB' &&
+      startsWith(github.ref, 'refs/heads/') && inputs.intent == 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      deployments: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Test release routes and rejection paths offline
+        run: |
+          python3 .github/distribution/test_stage.py
+          python3 .github/distribution/test_release.py
+      - name: Verify original rehearsal files and update metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: python3 .github/distribution/verify.py
+
   select:
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
       github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
-      github.triggering_actor == 'BubbleBrainBB'
+      github.triggering_actor == 'BubbleBrainBB' && inputs.intent != 'verify'
     permissions:
       actions: read
       deployments: read
