@@ -206,12 +206,14 @@ app.whenReady().then(async()=>{
   const pinned=async()=>JSON.stringify([await rect('document.querySelector(".aegis-sidebar-panel .aegis-sidebar-brand")'),await rect(nav('New Task')),await rect(nav('Search')),await rect(nav('My Tasks'))]);
   const mainBotAtTop=await rect(mainBotRow),pinnedAtTop=await pinned(),listTop=(await rect(scroller)).y;
   assert.ok(mainBotAtTop.y>=listTop&&mainBotAtTop.bottom-mainBotAtTop.y===44,'at the top the main bot is in view under My Tasks: '+JSON.stringify({mainBotAtTop,listTop}));
+  await shot('sidebar-main-bot-at-top');
   await scrollTo(60);
   assert.equal(await opacity(),'1','edge shows once the lists slide under the actions');
   const mainBotAway=await rect(mainBotRow);
   assert.equal(mainBotAway.y,mainBotAtTop.y-60,'the main bot moved with the lists');
   assert.ok(mainBotAway.bottom<=listTop,'and is out of sight altogether: '+JSON.stringify({mainBotAway,listTop}));
   assert.equal(await pinned(),pinnedAtTop,'the panel name and the three actions did not move');
+  await shot('sidebar-main-bot-scrolled-away');
   await scrollTo(0);assert.equal(await opacity(),'0','edge goes away back at the top');
   assert.deepEqual(await rect(mainBotRow),mainBotAtTop,'back at the top the main bot is there again');
   // My Tasks opens the page, most urgent first.
