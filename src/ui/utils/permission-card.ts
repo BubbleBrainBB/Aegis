@@ -62,6 +62,8 @@ export interface PermissionCardModel {
   stopResult: PermissionResult;
   /** Test hook kept from the previous card (data-<marker> on the subject). */
   marker?: 'bubble-project-trust' | 'ios-simulator-consent';
+  /** The Mac an allow has to be given on; this card can only decline. */
+  allowOn?: string;
 }
 
 const DECLINED = 'User declined tool execution.';
@@ -73,11 +75,20 @@ export function toPermissionCard(request: PermissionRequestPayload, agentName: s
   // A session on another Mac answers with allow/deny and scope only: a
   // decline note would be dropped on the way, so none is offered.
   if (!request.remote) return model;
+  const choices = model.choices.map((choice) =>
+    choice.takesNote ? { ...choice, takesNote: undefined, label: 'No' } : choice
+  );
+  if (!request.allowOn) return { ...model, choices };
+  // That Mac takes an allow for this request only on itself, so none is
+  // offered here: a button it would refuse is worse than no button.
+  const declines = choices.filter((choice) => choice.kind === 'reject');
   return {
     ...model,
-    choices: model.choices.map((choice) =>
-      choice.takesNote ? { ...choice, takesNote: undefined, label: 'No' } : choice
-    ),
+    choices: declines.length
+      ? declines
+      : [{ kind: 'reject', label: 'No', primaryLabel: 'Decline', result: model.declineResult }],
+    defaultIndex: 0,
+    allowOn: request.allowOn,
   };
 }
 

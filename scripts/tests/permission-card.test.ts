@@ -427,6 +427,52 @@ check('REMOTE-NOTE: no note field when the answer goes to another Mac', () => {
   assert.deepEqual(labels(model), ['Yes, run it', "Yes, and don't ask again", 'No']);
 });
 
+check('REMOTE-ALLOW-ON: a request the other Mac allows only on itself offers no allow', () => {
+  // What a Mac Mini sent for Codex's Computer use asking for an app, as a MacBook controlling it received it.
+  const computerUse = {
+    kind: 'computer-use', question: 'Allow ChatGPT to use Electron?', title: 'Allow ChatGPT to use Electron?', server: 'aegis-computer-use',
+    toolName: 'Computer Use', toolTitle: null, app: null, mutating: true, code: null, params: {}, paramLines: [],
+    canAllowForSession: false, canAllowUntilRevoked: false,
+  };
+  const request = { sessionId: 's', toolUseId: 't', toolName: 'Computer Use', remote: true, input: computerUse };
+  const held = toPermissionCard({ ...request, allowOn: 'BubbleBrain’s Mac Mini' } as PermissionRequestPayload, 'Codex');
+  assert.deepEqual(labels(held), ['No']);
+  assert.ok(held.choices.every((choice) => choice.result.behavior === 'deny'), 'nothing on the card allows');
+  assert.equal(held.choices[0].primaryLabel, 'Decline');
+  assert.equal(held.defaultIndex, 0);
+  assert.equal(held.allowOn, 'BubbleBrain’s Mac Mini');
+  assert.equal(held.declineResult.behavior, 'deny');
+  assert.equal(held.stopResult.behavior, 'deny');
+  assert.deepEqual(held.subject, { kind: 'details', text: 'Allow ChatGPT to use Electron?', lines: [] }, 'what is asked still shows');
+
+  // Every allow goes, the persistent ones too; a flagged request keeps its flag.
+  const grantable = toPermissionCard({
+    ...request, allowOn: 'Mac mini', input: { ...computerUse, canAllowForSession: true, canAllowUntilRevoked: true, app: 'Notes' },
+  } as PermissionRequestPayload, 'Codex');
+  assert.deepEqual(labels(grantable), ['No']);
+  const flaggedThere = toPermissionCard({
+    sessionId: 's', toolUseId: 't', toolName: 'Bash', remote: true, allowOn: 'Mac mini',
+    input: { kind: 'codex-approval', approvalKind: 'command', method: 'claude.canUseTool', question: 'q', title: 't', toolName: 'Bash', command: 'git clean -fdx', canAllowForSession: true, defaultToNo: true, acceptsDeclineMessage: true },
+  } as PermissionRequestPayload, 'Claude');
+  assert.deepEqual(labels(flaggedThere), ['No']);
+  assert.equal(flaggedThere.defaultIndex, 0);
+  assert.equal(flaggedThere.risky, true);
+  // An agent that sent no way to decline still gets one.
+  const noOptions = toPermissionCard({
+    sessionId: 's', toolUseId: 't', toolName: 'Bash', remote: true, allowOn: 'Mac mini',
+    input: { kind: 'acp-permission', provider: 'devin', question: 'q', title: 't', toolName: 'Bash', options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }] },
+  } as PermissionRequestPayload, 'Devin');
+  assert.deepEqual(noOptions.choices.map((choice) => [choice.kind, choice.result.behavior]), [['reject', 'deny']]);
+
+  // The same request where the other Mac does take the allow, and on this Mac itself: unchanged.
+  const open = toPermissionCard(request as PermissionRequestPayload, 'Codex');
+  assert.deepEqual(labels(open), ['Yes, allow it', 'No']);
+  assert.equal(open.allowOn, undefined);
+  const local = toPermissionCard({ ...request, remote: undefined, allowOn: 'ignored without remote' } as PermissionRequestPayload, 'Codex');
+  assert.equal(local.choices[0].result.behavior, 'allow');
+  assert.equal(local.allowOn, undefined);
+});
+
 check('OPENCODE-DIRECTORY: outside-folder access is not a command', () => {
   const model = card({
     kind: 'acp-permission', provider: 'opencode', question: 'OpenCode wants to external_directory: /outside/**', title: 'OpenCode wants to external_directory: /outside/**', toolName: 'Bash',

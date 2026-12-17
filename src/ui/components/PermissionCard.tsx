@@ -172,6 +172,11 @@ export function PermissionCard({ model, pendingCount = 1, onSubmit, onStop }: Pe
       </div>
 
       <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto px-3.5 py-3">
+        {model.allowOn ? (
+          <p className="m-0 text-[13.5px] font-semibold leading-normal text-[var(--text-primary)]" data-permission-allow-on>
+            Allow this on {model.allowOn}.
+          </p>
+        ) : null}
         {model.reason ? (
           <p className="m-0 text-[13.5px] font-semibold leading-normal text-[var(--text-primary)]" data-permission-reason>
             {model.reason}

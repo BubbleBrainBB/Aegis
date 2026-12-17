@@ -76,6 +76,15 @@ function cleanSettings(settings: RemoteTaskSettings): RemoteTaskSettings {
   return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined && value !== null && value !== "")) as RemoteTaskSettings;
 }
 
+/**
+ * True when the host takes an allow for this request only on itself: it says
+ * so with `canApprove: false`, which for a question or a plan only means that
+ * a bare allow is not the answer (those are answered with their own fields).
+ */
+export function allowedOnHostOnly(permission: RemotePermission): boolean {
+  return !permission.canApprove && !permission.questions && !permission.plan;
+}
+
 /** The card's result, as the fields the host's permission command takes. */
 export function permissionAnswer(permission: RemotePermission, result: PermissionResult) {
   const selections = Object.values(result.questionAnswers ?? {});
@@ -376,6 +385,7 @@ export class RemoteHostBridge {
           toolUseId: requestId,
           toolName: permission.toolName,
           remote: true,
+          ...(allowedOnHostOnly(permission) ? { allowOn: host.name } : {}),
           // Too large to send whole: the questions, or the command text, still draw the card.
           input: (permission.input ?? (permission.questions ? { questions: permission.questions } : { command: permission.detail })) as never,
         },

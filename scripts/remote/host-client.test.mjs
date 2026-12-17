@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { RemoteGateway } = require("../../dist-electron/electron/remote/gateway.js");
 const { RemoteJournal } = require("../../dist-electron/electron/remote/journal.js");
 const { RemoteHostClient } = require("../../dist-electron/electron/remote/host-client.js");
-const { RemoteHostBridge, permissionAnswer } = require("../../dist-electron/electron/remote/host-bridge.js");
+const { RemoteHostBridge, permissionAnswer, allowedOnHostOnly } = require("../../dist-electron/electron/remote/host-bridge.js");
 const { agentCatalog } = require("../../dist-electron/shared/remote/agent-catalog.js");
 const crypto = require("../../dist-electron/electron/remote/secure-channel.cjs");
 
@@ -253,6 +253,68 @@ await until(() => gateway.status === "connected", "gateway still connected");
   assert.deepEqual(permissionAnswer(plan, pick("Approve and execute")), { decision: "allow" });
   assert.deepEqual(permissionAnswer(plan, pick("Stay in plan mode")), { decision: "deny" });
   assert.deepEqual(permissionAnswer(plan, { behavior: "deny" }), { decision: "deny" });
+  // `canApprove: false` means "allow it over there" only for a plain approval: questions and plans are answered from here.
+  assert.equal(allowedOnHostOnly(base), false);
+  assert.equal(allowedOnHostOnly({ ...base, toolName: "Computer Use", canApprove: false }), true);
+  assert.equal(allowedOnHostOnly({ ...question, canApprove: false }), false);
+  assert.equal(allowedOnHostOnly({ ...plan, canApprove: false }), false);
+}
+
+// REMOTE-ALLOW-ON. A request the host allows only on itself (Computer use) reaches this Mac's
+// card saying so, so the card offers no allow. The host's rule is unchanged: an allow sent
+// anyway is refused there and approves nothing, and a decline from here still lands.
+{
+  const emitted = [];
+  const bridge = new RemoteHostBridge({
+    load: () => ({ hosts: [] }), save: () => {}, createIdentity: crypto.createIdentity,
+    environment: "fixture", emit: (event) => emitted.push(event), listChanged: () => {}, crypto, name: "MacBook Pro",
+  });
+  const desktop = { id: "cu", projectId: "p1", title: "Drag the window", provider: "codex", status: "running", updatedAt: 1, runId: null };
+  extraSessions.push(desktop);
+  const view = await bridge.add(JSON.stringify(gateway.pairing()));
+  const localId = `rh-${view.id}-cu`;
+  await until(() => bridge.sessions().some((s) => s.id === localId), "the bridge lists the Computer use session", 15000);
+  const hostName = bridge.overview()[0].name;
+  const cards = (toolUseId) => emitted.filter((event) => event.type === "permission.request" && event.payload.sessionId === localId && (!toolUseId || event.payload.toolUseId === toolUseId));
+  // As Codex's Computer use client asks for an app, word for word what a Mac Mini sent.
+  const input = {
+    kind: "computer-use", question: "Allow ChatGPT to use Electron?", title: "Allow ChatGPT to use Electron?", server: "aegis-computer-use",
+    toolName: "Computer Use", toolTitle: null, app: null, mutating: true, code: null, params: {}, paramLines: [],
+    canAllowForSession: false, canAllowUntilRevoked: false,
+  };
+  pending.add("cu1");
+  gateway.capture({ type: "permission.request", payload: { sessionId: "cu", toolUseId: "cu1", toolName: "Computer Use", input } });
+  await until(() => cards().length === 1, "the Computer use request reached this Mac");
+  const card = cards()[0].payload;
+  assert.equal(card.remote, true);
+  assert.equal(card.allowOn, hostName, "the card is told which Mac allows it");
+  assert.ok(hostName, "that Mac has a name to show");
+  assert.deepEqual(card.input, input);
+  // An allow sent anyway (a window from before this) is refused by the host, approves nothing, and the card returns as it was.
+  const before = calls.permission.length;
+  assert.equal(bridge.handleClientEvent({ type: "permission.response", payload: { sessionId: localId, toolUseId: card.toolUseId, result: { behavior: "allow", scope: "once" } } }), true);
+  await until(() => emitted.some((event) => event.type === "runner.error" && event.payload.sessionId === localId), "the refusal is said");
+  assert.equal(emitted.find((event) => event.type === "runner.error" && event.payload.sessionId === localId).payload.message, `This has to be done on ${hostName}.`);
+  assert.equal(calls.permission.length, before, "the host approved nothing");
+  assert.ok(pending.has("cu1"), "the request still waits on the host");
+  await until(() => cards(card.toolUseId).length === 2, "the card came back");
+  assert.equal(cards(card.toolUseId)[1].payload.allowOn, hostName);
+  // Declining from here is still taken.
+  bridge.handleClientEvent({ type: "permission.response", payload: { sessionId: localId, toolUseId: card.toolUseId, result: { behavior: "deny", message: "User declined tool execution." } } });
+  await until(() => calls.permission.length === before + 1, "the decline reached the host");
+  assert.deepEqual(calls.permission.at(-1), ["Computer Use", "deny"]);
+  await until(() => emitted.some((event) => event.type === "permission.dismissed" && event.payload.toolUseId === card.toolUseId), "the card is taken down");
+  // A request the host does take an allow for from here is not marked.
+  pending.add("cu2");
+  gateway.capture({ type: "permission.request", payload: { sessionId: "cu", toolUseId: "cu2", toolName: "Bash", input: { command: "npm test" } } });
+  await until(() => cards().some((event) => event.payload.toolName === "Bash"), "a plain approval reached this Mac");
+  const plain = cards().find((event) => event.payload.toolName === "Bash").payload;
+  assert.equal("allowOn" in plain, false);
+  bridge.handleClientEvent({ type: "permission.response", payload: { sessionId: localId, toolUseId: plain.toolUseId, result: { behavior: "allow", scope: "once" } } });
+  await until(() => calls.permission.length === before + 2, "the plain allow reached the host");
+  assert.deepEqual(calls.permission.at(-1), ["Bash", "allow"]);
+  extraSessions.splice(extraSessions.indexOf(desktop), 1);
+  bridge.close();
 }
 
 // What another Mac offers, in one shape whatever the agent.
