@@ -139,7 +139,11 @@ export interface BusyBotFace {
   order: number;
 }
 
-/** The faces beside the folded heading: bots something waits on first, then the ones that only work. Idle bots are left out. */
+/**
+ * The faces beside the folded heading: bots something waits on first, then the
+ * ones that only work. Idle bots are left out. The main bot is not among them:
+ * its own row stands above the heading and stays when the section folds.
+ */
 export function busyBotFaces(faces: readonly BusyBotFace[]): BusyBotFace[] {
   const busy = faces.filter((face) => face.working || face.waiting);
   return [...busy.filter((face) => face.waiting), ...busy.filter((face) => !face.waiting)];
@@ -170,7 +174,30 @@ export function foldedBotsLabel(faces: readonly BusyBotFace[]): string {
 }
 
 /**
- * The sidebar's Bots: the main bot first, which manages the others, then
+ * The main bot's own place in the sidebar: one row right under the actions
+ * and above the Bots heading, outside the list it manages. It is the first
+ * thing in the sidebar's scroller and moves with the bots and tasks under
+ * it; folding Bots leaves it where it is.
+ */
+export function SidebarMainBot() {
+  const sessions = useAppStore((state) => state.sessions);
+  const mainBotSessionId = useAppStore((state) => state.mainBotSessionId);
+  const sources = useTaskStateSources();
+  const mainBot = useMemo(
+    () => mainBotActivity(mainBotSessionId ? sessions[mainBotSessionId] : null, sources),
+    [mainBotSessionId, sessions, sources]
+  );
+  return (
+    // The same inset as the lists it scrolls with: the right padding keeps its fill clear of the scroller's thumb.
+    <div className="pl-2 pr-4 pt-2" data-sidebar-main-bot>
+      <MainBotRow running={mainBot.running} waiting={mainBot.waiting} />
+    </div>
+  );
+}
+
+/**
+ * The sidebar's Bots, without the main bot, which has the row above their
+ * heading (SidebarMainBot):
  * each bot by its face, name and role, with the tasks it does that are still
  * going hanging under it (the ones it was given, and the work sessions it
  * started itself), the one that changed last first. A bot with more than a
@@ -191,7 +218,6 @@ export function SidebarBots() {
   const sectionCollapsed = useBotStore((state) => state.sidebarSectionCollapsed);
   const toggleSectionCollapsed = useBotStore((state) => state.toggleSidebarSectionCollapsed);
   const sessions = useAppStore((state) => state.sessions);
-  const mainBotSessionId = useAppStore((state) => state.mainBotSessionId);
   const proposals = useFollowUpStore((state) => state.proposals);
   const parents = useMemo(() => subSessionParents(proposals), [proposals]);
   const sources = useTaskStateSources();
@@ -211,26 +237,21 @@ export function SidebarBots() {
     [bots, botTasks, sessions, parents, sources]
   );
   const activities = useMemo(() => rows.map((row) => botActivity(row.state, row.work)), [rows]);
-  // One reading of the main bot's state, for its row and for its face beside the folded heading.
-  const mainBot = useMemo(
-    () => mainBotActivity(mainBotSessionId ? sessions[mainBotSessionId] : null, sources),
-    [mainBotSessionId, sessions, sources]
-  );
   const busyFaces = useMemo(
     () =>
-      busyBotFaces([
-        { id: 'main', label: mainBotRowLabel(mainBot), shape: 'circle', color: 'black', working: mainBot.running > 0, waiting: mainBot.waiting > 0, order: 0 },
-        ...rows.map(({ bot }, index) => ({
+      busyBotFaces(
+        rows.map(({ bot }, index) => ({
           id: bot.id,
           label: botRowLabel(bot.name, bot.role, activities[index]),
           shape: bot.avatarShape,
           color: bot.avatarColor,
           working: activities[index].running > 0,
           waiting: activities[index].waiting > 0,
+          // The main bot's head is the first in the sidebar; the bots step on from it.
           order: index + 1,
-        })),
-      ]),
-    [rows, activities, mainBot]
+        }))
+      ),
+    [rows, activities]
   );
   const foldedLabel = foldedBotsLabel(busyFaces);
 
@@ -277,7 +298,6 @@ export function SidebarBots() {
           // The right padding keeps the rows' hover and selected fill clear of the scroller's thumb, as Active's does.
           className="space-y-0.5 pl-2 pr-4"
         >
-          <MainBotRow running={mainBot.running} waiting={mainBot.waiting} />
           {rows.map(({ bot, session, state, work }, index) => {
             const collapsed = collapsedSet.has(bot.id);
             const tasksListId = `sidebar-bot-tasks-${bot.id}`;
@@ -372,9 +392,9 @@ const ROW_ON = 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]';
 const ROW_OFF = 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]';
 
 /**
- * The main bot: the manager of the others. Its conversation is made the first
- * time it is opened. Its row says where that conversation stands the way a
- * bot's row does: the head tilts while it works, and Needs you with the amber
+ * The main bot: the manager of the others, on a row of its own above them
+ * (SidebarMainBot). Its conversation is made the first time it is opened. Its
+ * row says where that conversation stands the way a bot's row does: the head tilts while it works, and Needs you with the amber
  * dot takes over while it waits on you.
  */
 export const MainBotRow = memo(function MainBotRow({ running, waiting }: { running: number; waiting: number }) {

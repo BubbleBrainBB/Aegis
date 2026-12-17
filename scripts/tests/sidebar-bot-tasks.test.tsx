@@ -41,7 +41,7 @@ async function main() {
   });
 
   const { botTiltDelay } = await import('../../src/ui/components/bots/BotAvatar');
-  const { BotRow, BotTaskList, BusyBotFaces, SidebarBots, listBotFamilies, botActivity, botRowLabel, busyBotFaces, foldedBotsLabel, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
+  const { BotRow, BotTaskList, BusyBotFaces, SidebarBots, SidebarMainBot, listBotFamilies, botActivity, botRowLabel, busyBotFaces, foldedBotsLabel, mainBotRowLabel } = await import('../../src/ui/components/sidebar/SidebarBots');
   const { SIDEBAR_TASKS_SHOWN, compareTasksLatestFirst, shownSidebarTasks: shownBotTasks } = await import('../../src/ui/utils/sidebar-view');
   const { useBotStore } = await import('../../src/ui/store/useBotStore');
 
@@ -433,7 +433,13 @@ async function main() {
   assert.match(section, /data-bots-heading/);
   assert.match(section, /data-bots-list/);
   assert.doesNotMatch(section, /overflow-y-|max-h-/, 'the Bots list has no scroller and no height cap');
-  assert.match(section, /data-main-bot-row="true" aria-label="Aegis, Manager"[^>]* h-11 /, 'the main bot has the same two-line row');
+  // The main bot is not one of the list: its row stands by itself, above the section, on the same two lines.
+  assert.doesNotMatch(section, /data-main-bot-row/, 'the Bots section no longer holds the main bot');
+  const mainBotPlace = renderToStaticMarkup(createElement(SidebarMainBot));
+  assert.match(mainBotPlace, /^<div class="[^"]*" data-sidebar-main-bot="true"><div /, 'a place of its own');
+  assert.match(mainBotPlace, /data-main-bot-row="true" aria-label="Aegis, Manager"[^>]* h-11 /, 'the main bot has the same two-line row');
+  assert.match(mainBotPlace, /data-bot-role="true">Manager</);
+  assert.doesNotMatch(mainBotPlace, /data-bots-heading|data-bots-list|data-bot-row=|overflow-y-|max-h-/, 'and nothing of the list with it');
   assert.doesNotMatch(section, /data-bot-motion/, 'the pause goes by the window (utils/window-focus), not by this page\'s focus');
   assert.doesNotMatch(section, />Working</);
   for (const html of [five, seven, sevenOpen]) assert.doesNotMatch(html, /overflow-y-|max-h-/, 'nor has a bot\'s task list');

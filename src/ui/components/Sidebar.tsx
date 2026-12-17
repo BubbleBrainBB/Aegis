@@ -40,7 +40,7 @@ import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../utils/sidebar-width';
 import { SessionHistoryButtons } from './SessionHistoryButtons';
 import { SidebarProfileMenu } from './sidebar/SidebarProfileMenu';
 import { SidebarActiveSection } from './sidebar/SidebarActiveTasks';
-import { SidebarBots } from './sidebar/SidebarBots';
+import { SidebarBots, SidebarMainBot } from './sidebar/SidebarBots';
 import { SidebarScrollRegion } from './sidebar/SidebarScrollRegion';
 import { SettingsNavPanel } from './settings/Settings';
 import { SidebarUpdateButton } from './sidebar/SidebarUpdateButton';
@@ -560,6 +560,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
               </div>
 
               <SidebarScrollRegion>
+                <SidebarMainBot />
                 <SidebarBots />
                 <SidebarActiveSection />
               </SidebarScrollRegion>

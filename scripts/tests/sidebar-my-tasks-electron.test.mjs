@@ -101,18 +101,29 @@ app.whenReady().then(async()=>{
  const title=()=>js('document.querySelector("[data-main-titlebar] h1").textContent');
  try{
   await win.loadURL(process.env.QA_URL);await until('!!'+heading+'&&!!document.querySelector("[data-active-tasks] [data-session-id]")');
-  // The sidebar: three actions, the bots with the main bot first, then the tasks you are working through.
-  const newTask=await rect(nav('New Task')),search=await rect(nav('Search')),myTasks=await rect(nav('My Tasks')),mainBot=await rect('document.querySelector("[data-sidebar-bots] [data-main-bot-row]")'),label=await js('(()=>{const r=document.createRange();r.selectNodeContents('+heading+');const b=r.getBoundingClientRect();return {y:b.y,bottom:b.bottom}})()'),list=await rect(scroller);
+  // The sidebar: the panel's name, three actions, the main bot on a row of its own, the bots, then the tasks you are working through.
+  const newTask=await rect(nav('New Task')),search=await rect(nav('Search')),myTasks=await rect(nav('My Tasks')),brand=await rect('document.querySelector(".aegis-sidebar-panel .aegis-sidebar-brand")'),mainBot=await rect('document.querySelector("[data-sidebar-main-bot] [data-main-bot-row]")'),botsHeading=await rect('document.querySelector("[data-bots-heading]")'),botsToggle=await rect('document.querySelector("[data-bots-toggle]")'),label=await js('(()=>{const r=document.createRange();r.selectNodeContents('+heading+');const b=r.getBoundingClientRect();return {y:b.y,bottom:b.bottom}})()'),list=await rect(scroller);
   assert.equal(search.x,newTask.x,'Search lines up with New Task');
   assert.equal(myTasks.x,newTask.x,'My Tasks lines up with New Task');
   assert.ok(search.y>=newTask.bottom&&search.y-newTask.bottom<=4,'Search sits right under New Task: '+JSON.stringify({newTask,search}));
   assert.ok(myTasks.y>=search.bottom&&myTasks.y-search.bottom<=4,'My Tasks sits right under Search');
-  // The main bot is the first of the bots, under their own heading, not an action.
+  // The panel keeps its name at the top, above the actions.
+  assert.equal(await js('document.querySelector(".aegis-sidebar-panel .aegis-sidebar-brand")?.textContent.trim()'),'Aegis');
+  assert.ok(brand.bottom<=newTask.y,'the panel\'s name stands above the actions: '+JSON.stringify({brand,newTask}));
+  // The main bot manages the bots: its row stands by itself right under the actions and above the Bots heading,
+  // neither an action nor one of the list. It is the first thing in the scroller and moves with the lists.
   assert.equal(await js('!!'+nav('Ask Aegis')),false,'no Ask Aegis action');
-  assert.ok(mainBot.y>=myTasks.bottom+20,'the bots sit apart from the actions: '+JSON.stringify({myTasks,mainBot}));
-  assert.equal(await js('document.querySelector("[data-sidebar-bots] [data-main-bot-row]").textContent'),'AegisManager');
+  assert.ok(mainBot.y-myTasks.bottom>=8&&mainBot.y-myTasks.bottom<=16,'the main bot stands right under the actions, apart from them: '+JSON.stringify({myTasks,mainBot}));
+  assert.equal(mainBot.bottom-mainBot.y,44,'on the two lines a bot has');
+  assert.equal(mainBot.x,newTask.x,'in line with the actions');
+  assert.ok(botsHeading.y>=mainBot.bottom,'above the Bots heading: '+JSON.stringify({mainBot,botsHeading}));
+  assert.equal(await js('document.querySelector("[data-sidebar-main-bot] [data-main-bot-row]").textContent'),'AegisManager');
+  assert.equal(await js('!!document.querySelector("[data-sidebar-bots] [data-main-bot-row]")'),false,'not a row of the Bots list');
+  assert.equal(await js('(()=>{const place=document.querySelector("[data-sidebar-main-bot]");return '+scroller+'.firstElementChild===place&&place.nextElementSibling===document.querySelector("[data-sidebar-bots]")})()'),true,'the first thing in the scroller, right before the Bots');
+  // The bots come under it, with their own heading set apart from its row.
   assert.equal(await js('document.querySelector("[data-bots-heading]").textContent.trim()'),'Bots');
-  assert.ok(label.y>=mainBot.bottom,'Active comes after the bots');
+  assert.ok(botsToggle.y-mainBot.bottom>=16,'the Bots heading sits apart from the main bot: '+JSON.stringify({mainBot,botsToggle}));
+  assert.ok(label.y>=botsHeading.bottom,'Active comes after the bots');
   assert.ok(label.y-myTasks.bottom>=20,'Active sits clearly apart from the actions: '+JSON.stringify({myTasks,label}));
   // Bots and Active move in one scroller, headings and all; the actions stay above it and nothing else in the panel scrolls.
   assert.ok(list.y>=myTasks.bottom,'the scroller starts under the actions: '+JSON.stringify({myTasks,list}));
@@ -190,9 +201,19 @@ app.whenReady().then(async()=>{
   // The lists scroll under the actions.
   assert.equal(await state(),'hidden','no edge at the top of the list');assert.equal(await opacity(),'0');
   assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight'),'list overflows');
+  // The main bot's row goes with them: far enough, all of it is gone under the actions, which stay where they are.
+  const mainBotRow='document.querySelector("[data-sidebar-main-bot] [data-main-bot-row]")';
+  const pinned=async()=>JSON.stringify([await rect('document.querySelector(".aegis-sidebar-panel .aegis-sidebar-brand")'),await rect(nav('New Task')),await rect(nav('Search')),await rect(nav('My Tasks'))]);
+  const mainBotAtTop=await rect(mainBotRow),pinnedAtTop=await pinned(),listTop=(await rect(scroller)).y;
+  assert.ok(mainBotAtTop.y>=listTop&&mainBotAtTop.bottom-mainBotAtTop.y===44,'at the top the main bot is in view under My Tasks: '+JSON.stringify({mainBotAtTop,listTop}));
   await scrollTo(60);
   assert.equal(await opacity(),'1','edge shows once the lists slide under the actions');
+  const mainBotAway=await rect(mainBotRow);
+  assert.equal(mainBotAway.y,mainBotAtTop.y-60,'the main bot moved with the lists');
+  assert.ok(mainBotAway.bottom<=listTop,'and is out of sight altogether: '+JSON.stringify({mainBotAway,listTop}));
+  assert.equal(await pinned(),pinnedAtTop,'the panel name and the three actions did not move');
   await scrollTo(0);assert.equal(await opacity(),'0','edge goes away back at the top');
+  assert.deepEqual(await rect(mainBotRow),mainBotAtTop,'back at the top the main bot is there again');
   // My Tasks opens the page, most urgent first.
   await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
   assert.equal(await title(),'My Tasks');
