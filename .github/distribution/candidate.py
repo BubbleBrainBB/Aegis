@@ -451,8 +451,9 @@ def rehearsal_snapshot(context, source):
             and job["head_sha"] == sha,
             "different source job",
         )
-        if name.startswith("publish verified receipt "):
-            require(job["conclusion"] == "skipped", "unexpected production job")
+        # GitHub lists inactive jobs too. Older rehearsals predate verify.
+        if name == "verify" or name.startswith("publish verified receipt "):
+            require(job["conclusion"] == "skipped", f"unexpected active job: {name}")
         elif name in gates:
             passed = {
                 step["name"] for step in job["steps"] if step["conclusion"] == "success"

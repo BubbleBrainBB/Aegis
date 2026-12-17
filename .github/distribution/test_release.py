@@ -444,6 +444,16 @@ class Rehearsal(unittest.TestCase):
         self.jobs = Gates.matrix()
         for row in self.jobs:
             row["run_attempt"] = 2
+        for name in ("verify", "publish verified receipt 77"):
+            self.jobs.append(
+                dict(
+                    self.jobs[0],
+                    name=name,
+                    id=len(self.jobs),
+                    conclusion="skipped",
+                    steps=[],
+                )
+            )
         for name, steps in [
             ("select", ["Verify owner dispatch, master commit, version and intent"]),
             (
@@ -532,7 +542,7 @@ class Rehearsal(unittest.TestCase):
         return {
             "actions/runs/42": self.run,
             "actions/runs/42/attempts/2/jobs?per_page=100": {
-                "total_count": 12,
+                "total_count": 14,
                 "jobs": self.jobs,
             },
             "actions/runs/42/artifacts?per_page=100": {
@@ -729,6 +739,8 @@ class Rehearsal(unittest.TestCase):
             (self.jobs[2], "name", self.jobs[3]["name"]),
             (self.jobs[2], "id", self.jobs[3]["id"]),
             (self.jobs[4], "steps", []),
+            (self.jobs[8], "conclusion", "success"),
+            (self.jobs[9], "conclusion", "success"),
             (self.jobs[-2], "name", "rehearse verified receipt 99"),
             (self.jobs[-1], "conclusion", "failure"),
             (self.jobs[-1], "steps", []),
