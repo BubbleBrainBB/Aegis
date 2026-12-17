@@ -130,5 +130,6 @@ def check():
         p.write_bytes(original)
 
 
-with tempfile.TemporaryDirectory() as work, chdir(work):
-    check()
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as work, chdir(work):
+        check()
