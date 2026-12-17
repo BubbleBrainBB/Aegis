@@ -71,8 +71,17 @@ def tag_exists(tag, sha, marker):
     return True
 
 
-def publish(ctx, hashes, folder, digest):
-    require(ctx["intent"] == "publish" and len(hashes) == 15, "production only")
+def publish(ctx, hashes, folder, digest, *, recheck=None):
+    require(
+        ctx["intent"] in ("publish", "promote") and len(hashes) == 15, "production only"
+    )
+    if ctx["intent"] == "promote":
+        require(
+            recheck is not None
+            and digest == "sha256:" + ctx["authorization"]["source"]["digest"],
+            "promotion requires a pinned rehearsal",
+        )
+        recheck()
     version, sha = ctx["version"], ctx["sha"]
     tag = "v" + version
     marker = f"<!-- Aegis {sha} run {ctx['run']} receipt {digest} -->"
@@ -116,6 +125,8 @@ def publish(ctx, hashes, folder, digest):
                 missing(release, hashes),
             )
         )
+    if ctx["intent"] == "promote":
+        recheck()
     draft = api(endpoint)
     require(
         draft["draft"]
@@ -136,7 +147,11 @@ def publish(ctx, hashes, folder, digest):
     published = api(endpoint, {"draft": False, "make_latest": "true"}, method="PATCH")
     require(
         not published["draft"]
+        and not published["prerelease"]
+        and published["target_commitish"] == sha
+        and marker in published["body"]
         and published["tag_name"] == tag
+        and tag_exists(tag, sha, marker)
         and not missing(published, hashes),
         "check public release",
     )

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       intent:
-        description: 'Rehearse is read-only. Publish automatically goes live when all gates pass.'
+        description: 'Rehearse builds and checks. Promote releases those files. Publish rebuilds and releases.'
         required: true
         type: choice
-        options: [rehearse, publish]
+        options: [rehearse, promote, publish]
         default: rehearse
       sha:
         description: 'Full selected master SHA'
@@ -18,7 +18,7 @@ on:
         required: true
         type: string
       confirmation:
-        description: 'Confirm once with the exact text "<intent> v<version> <full SHA>"'
+        description: 'For promote copy the upgrade summary. Otherwise enter "<intent> v<version> <full SHA>".'
         type: string
         required: true
       compression:
@@ -50,6 +50,7 @@ jobs:
       contents: read
     outputs:
       authorization: ${{ steps.authorize.outputs.authorization }}
+      receipt: ${{ steps.authorize.outputs.receipt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -60,9 +61,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/distribution/candidate.py select
 
-  # Bypass only the push/PR tree shortcut. Always execute the entire test matrix.
+  # Both paths that build a candidate run the full matrix, regardless of PR CI.
   test:
     needs: select
+    if: inputs.intent != 'promote'
     uses: ./.github/workflows/full-tests.yml
 
   build:
@@ -72,7 +74,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
       github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
-      github.triggering_actor == 'BubbleBrainBB'
+      github.triggering_actor == 'BubbleBrainBB' && inputs.intent != 'promote'
     timeout-minutes: 90
     env:
       RC_ARCH: ${{ matrix.key }}
@@ -338,11 +340,15 @@ jobs:
 
   publish:
     needs: [select, seal]
+    # Only promotion expects a skipped seal. Never bypass a failed dependency.
     if: >-
+      !cancelled() && needs.select.result == 'success' &&
       github.event_name == 'workflow_dispatch' && github.repository == 'BubbleBrainBB/Aegis' &&
       github.ref == 'refs/heads/master' && github.actor_id == '108770159' &&
-      github.triggering_actor == 'BubbleBrainBB' && inputs.intent == 'publish'
-    name: 'publish verified receipt ${{ needs.seal.outputs.receipt }}'
+      github.triggering_actor == 'BubbleBrainBB' &&
+      ((inputs.intent == 'publish' && needs.seal.result == 'success') ||
+       (inputs.intent == 'promote' && needs.seal.result == 'skipped'))
+    name: 'publish verified receipt ${{ needs.seal.outputs.receipt || needs.select.outputs.receipt }}'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -403,7 +409,7 @@ jobs:
           echo "manifest=$(sha256sum staged/latest-linux.yml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
   upgrade:
-    needs: rehearse
+    needs: [rehearse, seal]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -427,3 +433,12 @@ jobs:
           echo "$APPIMAGE_SHA  local-feed/Aegis-$VERSION-linux-x86_64.AppImage" | sha256sum -c -
           echo "$MANIFEST_SHA  local-feed/latest-linux.yml" | sha256sum -c -
           bash .github/distribution/upgrade.sh
+      - name: Show the exact promotion confirmation
+        env:
+          RECEIPT: ${{ needs.seal.outputs.receipt }}
+          DIGEST: ${{ needs.seal.outputs.digest }}
+        run: |
+          echo "Use the same master SHA, version and $COMPRESSION compression with intent promote." >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          echo "promote v$VERSION $GITHUB_SHA $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$RECEIPT/$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"

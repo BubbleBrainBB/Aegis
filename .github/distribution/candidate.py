@@ -24,6 +24,7 @@ ENVIRONMENTS = {
     "publish": ("aegis-release", 30928668949),
     "rehearse": ("aegis-release-check", 30983424293),
 }
+ENVIRONMENTS["promote"] = ENVIRONMENTS["publish"]
 KEYS = ("arm64", "x64", "windows", "linux")
 TESTS = ["Test & Build (Linux)"] + [f"Test (macOS, shard {i}/3)" for i in range(1, 4)]
 
@@ -127,6 +128,7 @@ def archive_pin(meta, context, now):
     source = meta["workflow_run"]
     require(
         str(source["id"]) == context["run"]
+        and source["repository_id"] == source["head_repository_id"] == REPOSITORY
         and source["head_sha"] == context["sha"]
         and source["head_branch"] == "master",
         "archive source",
@@ -160,17 +162,29 @@ def carried_jobs(current, original, context):
     return pinned
 
 
-def snapshot(context, receipt_attempt=None):
+def page(path, key):
+    result = api(path)
+    require(result["total_count"] == len(result[key]), "incomplete GitHub response")
+    return result[key]
+
+
+def snapshot(context, receipt_attempt=None, *, rows=None, attempt=None):
     endpoint = "actions/runs/" + context["run"]
-    current = api(endpoint + "/jobs?filter=latest&per_page=100")["jobs"]
-    if receipt_attempt and receipt_attempt != os.environ["GITHUB_RUN_ATTEMPT"]:
-        previous = api(f"{endpoint}/attempts/{receipt_attempt}/jobs?per_page=100")[
-            "jobs"
-        ]
+    current = (
+        rows
+        if rows is not None
+        else page(endpoint + "/jobs?filter=latest&per_page=100", "jobs")
+    )
+    if receipt_attempt and receipt_attempt != (
+        attempt or os.environ["GITHUB_RUN_ATTEMPT"]
+    ):
+        previous = page(
+            f"{endpoint}/attempts/{receipt_attempt}/jobs?per_page=100", "jobs"
+        )
         jobs = carried_jobs(current, previous, context)
     else:
         jobs = jobs_for(current, context["sha"], context["run"])
-    rows = api(endpoint + "/artifacts?per_page=100")["artifacts"]
+    rows = page(endpoint + "/artifacts?per_page=100", "artifacts")
     archives = {}
     for meta in rows:
         if not meta["name"].startswith("rc-"):
@@ -178,7 +192,11 @@ def snapshot(context, receipt_attempt=None):
         key = meta["name"][3:]
         require(key in KEYS and key not in archives, "duplicate or unknown archive")
         archives[key] = archive_pin(meta, context, datetime.now(UTC))
-    require(set(archives) == set(KEYS), "incomplete archives")
+    require(
+        set(archives) == set(KEYS)
+        and len({pin["id"] for pin in archives.values()}) == len(KEYS),
+        "incomplete or repeated archives",
+    )
     return {**context, "jobs": jobs, "archives": archives}
 
 
@@ -216,40 +234,19 @@ def download(snapshot):
         list(pool.map(fetch, snapshot["archives"].values()))
 
 
-def authorization(ctx, env, event, run, now):
-    """GitHub owns the sender, original actor and latest retry actor, never inputs."""
-    owner = REPO.split("/")[0]
-    require(
-        event["sender"]["id"]
-        == run["actor"]["id"]
-        == run["triggering_actor"]["id"]
-        == OWNER
-        and env["GITHUB_ACTOR_ID"] == str(OWNER)
-        and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == owner
-        and event["repository"]["owner"]["id"] == OWNER
-        and event["repository"]["id"] == run["repository"]["id"] == REPOSITORY,
-        "only the repository owner may dispatch or retry",
-    )
+def dispatch(ctx, run, attempt, now):
+    """Reconstruct authorization from GitHub, never from a downloaded receipt."""
     require(
         str(run["id"]) == ctx["run"]
-        and str(run["run_attempt"]) == env["GITHUB_RUN_ATTEMPT"]
+        and str(run["run_attempt"]) == attempt
+        and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER
+        and run["repository"]["id"] == REPOSITORY
         and run["event"] == "workflow_dispatch"
         and run["workflow_id"] == WORKFLOW
         and run["path"] == PATH
-        and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{PATH}@refs/heads/master"
         and run["head_branch"] == "master"
-        and run["head_sha"] == env["GITHUB_WORKFLOW_SHA"] == ctx["sha"],
+        and run["head_sha"] == ctx["sha"],
         "unexpected workflow or run",
-    )
-    inputs = event["inputs"]
-    confirmation = f"{ctx['intent']} v{ctx['version']} {ctx['sha']}"
-    require(
-        all(
-            inputs[key] == ctx[key]
-            for key in ("intent", "sha", "version", "compression")
-        )
-        and inputs.get("confirmation") == confirmation,
-        "confirmation must match intent, version and full SHA",
     )
     require(
         timedelta(0)
@@ -258,14 +255,55 @@ def authorization(ctx, env, event, run, now):
         "dispatch expired or invalid",
     )
     return {
-        "confirmation": confirmation,
+        "confirmation": f"{ctx['intent']} v{ctx['version']} {ctx['sha']}",
         "owner_id": OWNER,
         "repository_id": REPOSITORY,
         "workflow_id": WORKFLOW,
-        "ref": env["GITHUB_REF"],
+        "ref": "refs/heads/master",
         "created_at": run["created_at"],
         "environment_id": ENVIRONMENTS[ctx["intent"]][1],
     }
+
+
+def authorization(ctx, env, event, run, now):
+    owner = REPO.split("/")[0]
+    require(
+        event["sender"]["id"] == event["repository"]["owner"]["id"] == OWNER
+        and event["repository"]["id"] == REPOSITORY
+        and env["GITHUB_ACTOR_ID"] == str(OWNER)
+        and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == owner
+        and env["GITHUB_REF"] == "refs/heads/master"
+        and env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{PATH}@refs/heads/master"
+        and env["GITHUB_WORKFLOW_SHA"] == ctx["sha"],
+        "only the repository owner may dispatch or retry on master",
+    )
+    auth = dispatch(ctx, run, env["GITHUB_RUN_ATTEMPT"], now)
+    inputs = event["inputs"]
+    if ctx["intent"] == "promote":
+        # The owner's confirmation pins the exact successful attempt and immutable ZIP.
+        token = inputs["confirmation"].split(" ")[-1]
+        require(
+            re.fullmatch(r"(?:[1-9][0-9]{0,19}/){3}[0-9a-f]{64}", token),
+            "invalid promotion pin",
+        )
+        source, attempt, receipt, digest = token.split("/")
+        require(source != ctx["run"], "self promotion")
+        auth["source"] = {
+            "run": source,
+            "attempt": attempt,
+            "receipt": receipt,
+            "digest": digest,
+        }
+        auth["confirmation"] += " " + token
+    require(
+        all(
+            inputs[key] == ctx[key]
+            for key in ("intent", "sha", "version", "compression")
+        )
+        and inputs.get("confirmation") == auth["confirmation"],
+        "confirmation must match intent, version, full SHA and source",
+    )
+    return auth
 
 
 def verify_environment(intent):
@@ -342,21 +380,100 @@ def restore(receipt):
     return out
 
 
-def deliver(context):
-    pin = archive_pin(
-        api("actions/artifacts/" + os.environ["RECEIPT"]),
-        context,
-        datetime.now(UTC),
-    )
+def receipt_pin(context, ident, digest):
+    pin = archive_pin(api("actions/artifacts/" + ident), context, datetime.now(UTC))
     require(
-        re.fullmatch(r"receipt-[1-9][0-9]*", pin["name"])
-        and pin["digest"] == "sha256:" + os.environ["DIGEST"],
+        str(pin["id"]) == ident
+        and re.fullmatch(r"receipt-[1-9][0-9]*", pin["name"])
+        and pin["digest"] == "sha256:" + digest,
         "unsealed receipt",
     )
+    return pin
+
+
+def source_snapshot(context):
+    """A promotion needs the rehearsal's authorization AND a fresh production one."""
+    require(context["intent"] == "promote", "not a promotion")
+    source = context["authorization"]["source"]
+    attempt = source["attempt"]
+    ctx = {k: context[k] for k in ("sha", "version", "compression")}
+    ctx.update(run=source["run"], intent="rehearse")
+    endpoint = "actions/runs/" + ctx["run"]
+    run = api(endpoint)
+    ctx["authorization"] = dispatch(ctx, run, attempt, datetime.now(UTC))
+    sha = ctx["sha"]
+    require(
+        run["head_repository"]["id"] == REPOSITORY
+        and run["status"] == "completed"
+        and run["conclusion"] == "success"
+        and run["display_title"] == f"rehearse Aegis v{ctx['version']} at {sha}"
+        and run["referenced_workflows"]
+        == [
+            {
+                "path": f"{REPO}/.github/workflows/full-tests.yml@{sha}",
+                "ref": "refs/heads/master",
+                "sha": sha,
+            }
+        ],
+        "expected a completed master rehearsal with the selected full tests",
+    )
+    verify_environment("rehearse")
+    pin = receipt_pin(ctx, source["receipt"], source["digest"])
+    sealed = pin["name"].removeprefix("receipt-")
+    require(int(sealed) <= int(attempt), "future receipt")
+    rows = page(f"{endpoint}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    require(len({row["id"] for row in rows}) == len(rows), "duplicate source job")
+    matrix = {f"test / {test}" for test in TESTS} | {f"Package ({k})" for k in KEYS}
+    gates = {
+        "select": {"Verify owner dispatch, master commit, version and intent"},
+        "seal": {
+            "Validate exact jobs, archives and update files",
+            "Record sealed delivery",
+        },
+        f"rehearse verified receipt {pin['id']}": {
+            "Verify dispatch and deliver exact files",
+            "Bind the upgrade test to the verified bytes",
+        },
+        "upgrade": {"Install v0.1.9 and update from loopback only"},
+    }
+    for job in rows:
+        name = job["name"]
+        require(
+            str(job["run_id"]) == ctx["run"]
+            and str(job["run_attempt"]) == attempt
+            and job["head_sha"] == sha,
+            "different source job",
+        )
+        if name.startswith("publish verified receipt "):
+            require(job["conclusion"] == "skipped", "unexpected production job")
+        elif name in gates:
+            passed = {
+                step["name"] for step in job["steps"] if step["conclusion"] == "success"
+            }
+            require(
+                job["conclusion"] == "success" and gates.pop(name) <= passed,
+                f"source gate failed: {name}",
+            )
+        else:
+            require(name in matrix, f"unexpected source job: {name}")
+    require(not gates, f"missing source gates: {list(gates)}")
+    return pin, snapshot(ctx, sealed, rows=rows, attempt=attempt)
+
+
+def load_receipt(pin, current):
     fetch(pin)
     receipt = json.loads((Path("inputs") / pin["name"] / "receipt.json").read_text())
-    current = snapshot(context, pin["name"].removeprefix("receipt-"))
     verify_receipt(receipt, current)
+    return receipt
+
+
+def deliver(context):
+    if context["intent"] == "promote":
+        pin, current = source_snapshot(context)
+    else:
+        pin = receipt_pin(context, os.environ["RECEIPT"], os.environ["DIGEST"])
+        current = snapshot(context, pin["name"].removeprefix("receipt-"))
+    receipt = load_receipt(pin, current)
     download(current)
     folder = restore(receipt)
     print(
@@ -364,10 +481,18 @@ def deliver(context):
         json.dumps(receipt["sha256"], sort_keys=True),
         flush=True,
     )
-    if context["intent"] == "publish":
+    if context["intent"] in ("publish", "promote"):
         from publish import publish
 
-        publish(context, receipt["sha256"], folder, pin["digest"])
+        def recheck():
+            if context["intent"] == "promote":
+                require(source_snapshot(context) == (pin, current), "rehearsal changed")
+                require(
+                    api("git/ref/heads/master")["object"]["sha"] == context["sha"],
+                    "master moved",
+                )
+
+        publish(context, receipt["sha256"], folder, pin["digest"], recheck=recheck)
     else:
         print("Read-only rehearsal complete. No tag or release writes.")
 
@@ -383,11 +508,17 @@ def main(command):
     ctx = authorize(ctx, command)
     print(json.dumps(ctx), flush=True)
     if command == "select":
-        if ctx["intent"] == "publish":
+        if ctx["intent"] in ("publish", "promote"):
             from publish import check_new
 
             check_new(ctx["version"])
+            if ctx["intent"] == "promote":
+                pin, current = source_snapshot(ctx)
+                load_receipt(pin, current)
+                with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                    print("receipt=" + str(pin["id"]), file=output)
     elif command == "seal":
+        require(ctx["intent"] != "promote", "cannot reseal a promotion")
         from stage import stage
 
         current = snapshot(ctx)
@@ -402,7 +533,8 @@ def main(command):
             json.dumps(receipt, sort_keys=True, indent=2) + "\n"
         )
     else:
-        require(command == ctx["intent"], "wrong delivery job")
+        expected = "publish" if ctx["intent"] == "promote" else ctx["intent"]
+        require(command == expected, "wrong delivery job")
         deliver(ctx)
 
 
