@@ -420,7 +420,8 @@ export function TasksView() {
         </h1>
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col" data-tasks-view>
+      {/* A list to pick from, as the sidebar is: dragging across it or ⌘A selects no text. */}
+      <div className="flex min-h-0 flex-1 select-none flex-col" data-tasks-view>
         <div className="flex h-12 flex-shrink-0 items-center justify-between gap-2 px-2">
           <div className="flex min-w-0 items-center gap-1.5">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto" role="group" aria-label="Filter tasks">

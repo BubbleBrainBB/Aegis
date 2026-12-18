@@ -232,6 +232,11 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-session-id=done] [role=img]").getAttribute("aria-label")'),'Completed');
   assert.equal(await js('!!document.querySelector("[data-session-id=done] [data-task-project]")'),false,'rows leave the project to the hover card');
   assert.equal(await js('document.querySelector("[data-session-id=running] [data-task-date]").textContent'),'1m');
+  // The page is a list to pick from, as the sidebar is: its words do not join a text selection.
+  assert.deepEqual(await js('["[data-tasks-view]","[data-task-list] [data-session-id=review] .marquee-title-inner","[data-task-list] [data-session-id=running] [data-task-date]","[aria-label=\\"Filter tasks\\"] button"].map(s=>getComputedStyle(document.querySelector(s)).userSelect)'),['none','none','none','none']);
+  await js('document.execCommand("selectAll")');
+  assert.equal(await js('getSelection().toString().includes("Rewrite the sidebar as a task page")'),false,'Select All takes none of the page\'s text');
+  await js('getSelection().removeAllRanges()');
   await shot('page');
   await pending('review',true);await until('!!document.querySelector("[data-task-list] [data-session-id=review] [data-title-loading]")');
   await shot('page-title-loading');
