@@ -83,8 +83,26 @@ struct DrawerView: View {
     private var folded: Set<String> { Set(foldedRaw.split(separator: "\n").map(String.init)) }
 
     var body: some View {
+        if fullScreen {
+            // A page of its own, with the system's bar: its "•••" is a toolbar button, which an
+            // iPhone Duo's outer display lays out in the trailing strip like every other page's.
+            NavigationStack {
+                list
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) { moreMenu }
+                    }
+                    // The title stays at the top left, large, as Codex's list has it.
+                    .navigationTitle("Aegis")
+                    .toolbarTitleDisplayMode(.inlineLarge)
+            }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
         let lists = model.pairedClients.compactMap { client in client.snapshot.map { (client: client, list: $0.sidebar) } }
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             head(waiting: lists.reduce(0) { $0 + $1.list.waitingCount })
             ScrollView {
                 // Ages are words ("5m"): said again each minute.
@@ -124,13 +142,12 @@ struct DrawerView: View {
 
     private func head(waiting: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
+            // Full screen the bar above carries the title.
+            if !fullScreen {
                 Text("Aegis").font(.app(22, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                if fullScreen { moreButton }
+                    .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 6)
             }
-            .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 6)
             if searching {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
@@ -356,7 +373,7 @@ struct DrawerView: View {
     }
 
     /// "•••": the Mac and the app's settings, where the docked sidebar has the Mac row.
-    private var moreButton: some View {
+    private var moreMenu: some View {
         Menu {
             if model.severalMacs {
                 Button("Devices", systemImage: "laptopcomputer") { model.push(.devices) }
@@ -366,15 +383,8 @@ struct DrawerView: View {
             Button("Projects", systemImage: "folder") { model.push(.projects) }
             Button("Settings", systemImage: "gearshape") { model.push(.settings) }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.app(17, weight: .semibold))
-                .foregroundStyle(Color.ink)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+            Label("More", systemImage: "ellipsis")
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("More")
     }
 
     /// The composer's resting look at the foot of the list: tapping it opens a new task with the keyboard up.
