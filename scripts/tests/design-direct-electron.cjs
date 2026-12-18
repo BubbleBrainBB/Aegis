@@ -17,8 +17,30 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
     for (const f of w.webContents.mainFrame.framesInSubtree.filter((f) => f.url === "about:srcdoc"))
       if (await f.executeJavaScript('!!document.querySelector("[data-aegis-node-id=hero]")').catch(() => false)) return f;
   };
-  const center = (selector) =>
-    js(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  // After a save the previous selection can still be visible for a frame.
+  // Only start a native gesture on the current layer at stable coordinates.
+  let selectedId;
+  const center = async (selector) => {
+    const revision = board().contentRevision;
+    const target = `[data-board-id="${boardId}"] ${selector}:not(.is-hover)`;
+    let previous;
+    await until(async () => {
+      const point = await js(`(() => {
+        const sel = qa.design.getState().selections[qa.a];
+        if (sel?.nodeId !== ${JSON.stringify(selectedId)} || sel.contentRevision !== ${revision}) return null;
+        const el = document.querySelector(${JSON.stringify(target)});
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+        if (el.hasAttribute("data-element-resize") && !el.contains(document.elementFromPoint(x, y))) return null;
+        return { x, y };
+      })()`);
+      const stable = point && previous?.x === point.x && previous.y === point.y;
+      previous = point;
+      return stable;
+    }, "stable gesture target " + selector + " on " + selectedId);
+    return previous;
+  };
   const mouse = (type, p, clickCount = 1) => w.webContents.sendInputEvent({ type, button: "left", clickCount, x: Math.round(p.x), y: Math.round(p.y) });
   const drag = async (from, to, { escape = false } = {}) => {
     w.focus();
@@ -37,8 +59,18 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
     mouse("mouseUp", to);
     await wait(200);
   };
+  const selectNode = async (selector) => {
+    selectedId = await (await frame()).executeJavaScript(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)});
+      node.click();
+      return node.dataset.aegisNodeId;
+    })()`);
+    assert(selectedId, "layer id for " + selector);
+    await until(() => js(`qa.design.getState().selections[qa.a]?.nodeId === ${JSON.stringify(selectedId)} &&
+      !!document.querySelector('[data-board-id="${boardId}"] .design-selection:not(.is-hover)')`), "selected " + selector);
+  };
   const select = async () => {
-    await (await frame()).executeJavaScript('document.querySelector("[data-aegis-node-id=hero]").click()');
+    await selectNode("[data-aegis-node-id=hero]");
     await until(() => js('!!document.querySelector(\'[data-element-resize="e"]\')'), "selected layer shows resize handles");
   };
   const heroStyle = () => /data-aegis-node-id="hero"[^>]*style="([^"]*)"|style="([^"]*)"[^>]*data-aegis-node-id="hero"/.exec(board().html)?.slice(1).find(Boolean) ?? "";
@@ -67,12 +99,6 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   assert(/width:\s*fit-content/.test(heroStyle()), "double-click handle = Hug");
 
   // Only auto layout (flex/grid) children reorder: the nav logo moves past its links.
-  const selectNode = async (selector) => {
-    await (await frame()).executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    // Small layers render without handles at fit zoom; the selection box is enough.
-    await until(() => js("!!document.querySelector(\".design-selection:not(.is-hover)\")"), "selected " + selector);
-    await wait(60);
-  };
   const order = () => {
     const h = board().html;
     const nav = h.slice(h.indexOf("<nav"), h.indexOf("</nav>"));
