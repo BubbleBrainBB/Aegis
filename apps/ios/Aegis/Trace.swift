@@ -161,6 +161,8 @@ struct WorkBlockView: View {
             ForEach(work.actions) { group in row(group) }
         }
         .animation(.snappy(duration: 0.25), value: work.defaultExpanded)
+        // Its steps' pictures come from this chat's history on the Mac.
+        .environment(\.traceSessionId, chatId)
     }
 
     @ViewBuilder private func row(_ group: AegisKit.WorkGroup) -> some View {
@@ -279,8 +281,18 @@ private struct StageGroupView: View {
     }
 }
 
+struct TraceSessionKey: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues {
+    /// The chat a trace is drawn in.
+    var traceSessionId: String? {
+        get { self[TraceSessionKey.self] }
+        set { self[TraceSessionKey.self] = newValue }
+    }
+}
+
 private struct StageRow: View {
     let stage: Stage
+    @Environment(\.traceSessionId) private var sessionId
     @State private var choice: Bool?
     private var open: Bool { choice ?? stage.defaultOpen }
 
@@ -333,6 +345,10 @@ private struct StageRow: View {
                             OutputBlock(text: command.text, isError: command.isError)
                         }
                         if !stage.genericText.isEmpty { OutputBlock(text: stage.genericText, isError: false) }
+                        // What the step's tools made or looked at, and Computer use screenshots.
+                        if let images = stage.images, !images.isEmpty, let sessionId {
+                            MessageAttachments(attachments: images, sessionId: sessionId, alignment: .leading)
+                        }
                     }
                     .padding(.vertical, 4)
                 }

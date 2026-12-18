@@ -325,6 +325,8 @@ public struct Stage: Decodable, Equatable, Sendable, Identifiable {
     public let failed: Bool?
     public let files: [File]
     public let commands: [Command]
+    /// Pictures the step's tools made or looked at, and Computer use screenshots.
+    public let images: [Attachment]?
     public let genericText: String
     public let lanes: [Lane]
     public let board: Board?

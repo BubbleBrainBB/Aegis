@@ -42,6 +42,32 @@ test("completed turn: prompt, collapsible work block, answer", () => {
   assert.equal(model.lastAnswerText, "All green.");
 });
 
+test("a step's pictures and screenshots, and the person's attachments, carry what the phone asks the Mac for", () => {
+  const shot = "a".repeat(64);
+  const seen = {
+    id: "r1", role: "tool", text: "",
+    raw: { type: "user", uuid: "r1", createdAt: 3000, message: { content: [{
+      type: "tool_result", tool_use_id: "t1", content: "Read image",
+      images: [{ id: "img-1", path: "/p/a.png", name: "a.png", size: 12, mimeType: "image/png", kind: "image" }],
+      mediaRefs: [{ sessionId: "s", sha256: shot, mimeType: "image/png", sizeBytes: 34 }],
+    }] } },
+  };
+  const ask = { ...prompt("p1", "Look", 1000) };
+  ask.raw = { ...ask.raw, attachments: [{ id: "att-1", path: "/p/clip.mp4", name: "clip.mp4", size: 99, mimeType: "video/mp4", kind: "file" }] };
+  const model = call("renderSession", {
+    messages: [ask, toolUse("a1", "t1", "open a.png", 2000), seen, answer("a2", "Seen.", 64000)],
+    running: false,
+    status: "idle",
+  });
+  assert.deepEqual(model.items[0].attachments, [{ id: "att-1", name: "clip.mp4", image: false, size: 99, mimeType: "video/mp4" }]);
+  const stage = model.items.find((i) => i.kind === "work").work.groups[0].stages[0];
+  assert.equal(stage.expandable, true);
+  assert.deepEqual(stage.images, [
+    { id: "img-1", name: "a.png", image: true, size: 12, mimeType: "image/png" },
+    { id: "cu:" + shot, name: "Screenshot.png", image: true, size: 34, mimeType: "image/png" },
+  ]);
+});
+
 test("running turn stays expanded and shows progress", () => {
   const model = call("renderSession", {
     messages: [prompt("p1", "Run the tests", 1000), toolUse("a1", "t1", "npm test", 2000)],

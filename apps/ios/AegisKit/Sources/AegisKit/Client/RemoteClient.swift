@@ -1096,8 +1096,21 @@ public final class RemoteClient {
         return reply.data.flatMap { Data(base64Encoded: $0) }
     }
 
-    /// Fetches a file attached to a message in `sessionId` into `destination`, chunk by chunk,
-    /// reporting how much has arrived (0–1). Cancelling the task stops it and leaves nothing behind.
+    /// One chunk of a file attached to a message in `sessionId`, from `offset`, and the file's size.
+    public func attachmentChunk(sessionId: String, attachmentId: String, offset: Int) async throws -> (data: Data, size: Int, done: Bool) {
+        let chunk = try await request(["method": "attachment.read", "sessionId": .string(sessionId),
+                                       "attachmentId": .string(attachmentId), "offset": .number(Double(offset))],
+                                      as: RemoteAttachmentChunk.self, timeout: 30)
+        guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+        return (data, chunk.size, chunk.done)
+    }
+
+    /// Chunks asked for at once: each is a round trip, through the relay a long one.
+    public static let attachmentWindow = 4
+
+    /// Fetches a file attached to a message in `sessionId` into `destination`, reporting how
+    /// much has arrived (0–1). The first chunk says how large the file is; the rest come
+    /// several at a time. Cancelling the task stops it and leaves nothing behind.
     public func downloadAttachment(sessionId: String, attachmentId: String, to destination: URL,
                                    progress: (Double) -> Void) async throws {
         let partial = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).part")
@@ -1105,19 +1118,37 @@ public final class RemoteClient {
         FileManager.default.createFile(atPath: partial.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: partial) }
         let handle = try FileHandle(forWritingTo: partial)
-        var offset = 0
         do {
-            while true {
-                try Task.checkCancellation()
-                let chunk = try await request(["method": "attachment.read", "sessionId": .string(sessionId),
-                                               "attachmentId": .string(attachmentId), "offset": .number(Double(offset))],
-                                              as: RemoteAttachmentChunk.self, timeout: 30)
-                guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
-                try handle.write(contentsOf: data)
-                offset += data.count
-                progress(chunk.size > 0 ? min(1, Double(offset) / Double(chunk.size)) : 1)
-                if chunk.done { break }
-                if data.isEmpty { throw URLError(.cannotDecodeContentData) }
+            let first = try await attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: 0)
+            try handle.write(contentsOf: first.data)
+            let size = first.size
+            let step = first.data.count
+            var received = step
+            progress(size > 0 ? min(1, Double(received) / Double(size)) : 1)
+            if !first.done {
+                guard step > 0 else { throw URLError(.cannotDecodeContentData) }
+                let offsets = Array(stride(from: step, to: size, by: step))
+                try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                    var next = 0
+                    while next < offsets.count || received < size {
+                        while next < offsets.count, next - (received - step) / step < Self.attachmentWindow {
+                            let offset = offsets[next]
+                            next += 1
+                            group.addTask {
+                                try Task.checkCancellation()
+                                let chunk = try await self.attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: offset)
+                                guard chunk.data.count == min(step, size - offset) else { throw URLError(.cannotDecodeContentData) }
+                                return (offset, chunk.data)
+                            }
+                        }
+                        guard let (offset, data) = try await group.next() else { break }
+                        try handle.seek(toOffset: UInt64(offset))
+                        try handle.write(contentsOf: data)
+                        received += data.count
+                        progress(min(1, Double(received) / Double(size)))
+                    }
+                }
+                guard received == size else { throw URLError(.cannotDecodeContentData) }
             }
             try handle.close()
         } catch {

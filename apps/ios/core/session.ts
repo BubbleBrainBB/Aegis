@@ -70,6 +70,8 @@ export interface Stage {
   /** Edit stages: the change record diff per file (hunks, sometimes with headers). */
   files: { id: string; name: string; path: string; addedLines: number; removedLines: number; diff: string | null }[];
   commands: { id: string; text: string; isError: boolean }[];
+  /** Pictures the step's tools made or looked at, and Computer use screenshots; the Mac hands them over by id. */
+  images: { id: string; name: string; image: boolean; size?: number; mimeType?: string }[];
   genericText: string;
   /** One lane, or a board of parallel subagents. */
   lanes: Lane[];
@@ -297,6 +299,7 @@ function stageModel(stage: WorkstreamStage): Stage {
       expandable: false,
       files: [],
       commands: [],
+      images: [],
       genericText: "",
       lanes: tasks.map(lane),
       board: tasks.length > 1 ? { title: `${tasks.length} subagents in parallel`, meta: meta.join(" · ") } : null,
@@ -304,10 +307,11 @@ function stageModel(stage: WorkstreamStage): Stage {
   }
   const generic = stage.files.length === 0 && stage.commands.length === 0;
   const genericText = generic ? tail(stage.entries.map(entryOutput).filter(Boolean).join("\n\n")) : "";
+  const images = stageImages(stage);
   return {
     ...base,
     kind: "row",
-    expandable: stage.files.length > 0 || stage.commands.length > 0 || !!genericText,
+    expandable: stage.files.length > 0 || stage.commands.length > 0 || !!genericText || images.length > 0,
     files: stage.files.map((f) => ({
       id: f.id,
       name: f.fileName,
@@ -321,10 +325,32 @@ function stageModel(stage: WorkstreamStage): Stage {
       text: "$ " + c.command + (c.output ? "\n" + tail(c.output) : ""),
       isError: c.status === "error",
     })),
+    images,
     genericText,
     lanes: [],
     board: null,
   };
+}
+
+/** A step's pictures, once each: what its tools saved, then Computer use screenshots ("cu:" and their hash). */
+function stageImages(stage: WorkstreamStage): Stage["images"] {
+  const seen = new Set<string>();
+  const images: Stage["images"] = [];
+  for (const entry of stage.entries) {
+    if (entry.type !== "tool") continue;
+    for (const image of entry.result?.images ?? []) {
+      if (seen.has(image.id)) continue;
+      seen.add(image.id);
+      images.push({ id: image.id, name: image.name, image: true, size: image.size, mimeType: image.mimeType });
+    }
+    for (const ref of entry.result?.mediaRefs ?? []) {
+      const id = "cu:" + ref.sha256;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      images.push({ id, name: ref.mimeType.includes("png") ? "Screenshot.png" : "Screenshot.jpg", image: true, size: ref.sizeBytes, mimeType: ref.mimeType });
+    }
+  }
+  return images;
 }
 
 const inputField = (input: unknown, name: string): string => {

@@ -372,7 +372,8 @@ final class AppModel {
         return image
     }
 
-    /// Fetches an attachment from the Mac and shows it; tapping it again while it comes stops it.
+    /// Fetches an attachment from the Mac and shows it (a video plays while it comes); tapping
+    /// it again while it comes stops it.
     func open(_ attachment: Attachment, in sessionId: String) {
         if let running = attachmentDownloads[attachment.id] {
             running.cancel()
@@ -380,12 +381,22 @@ final class AppModel {
         }
         let folder = Self.attachmentCache.appendingPathComponent(Self.safeName(attachment.id), isDirectory: true)
         let destination = folder.appendingPathComponent(Self.safeName(attachment.name))
-        if let size = try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int,
-           attachment.size == nil || attachment.size == size {
+        let downloaded = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int).map {
+            attachment.size == nil || attachment.size == $0
+        } ?? false
+        let mac = owner(ofSession: sessionId) ?? client
+        // A video plays as it comes: the player fetches what it needs.
+        if attachment.video, VideoPlayback.streams(attachment) {
+            if downloaded { VideoPlayback.play(file: destination); return }
+            VideoPlayback.play(attachment) { offset in
+                try await mac.attachmentChunk(sessionId: sessionId, attachmentId: attachment.id, offset: offset)
+            }
+            return
+        }
+        if downloaded {
             quickLookURL = destination
             return
         }
-        let mac = owner(ofSession: sessionId) ?? client
         attachmentProgress[attachment.id] = 0
         attachmentDownloads[attachment.id] = Task { [weak self] in
             do {

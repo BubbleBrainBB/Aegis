@@ -71,6 +71,7 @@ const MAX_LAN_SOCKETS = 8;
 const MAX_WORKFLOWS = 20;
 /** Attachment pictures kept for phones that scroll back and forth. */
 const MAX_PREVIEWS = 64;
+const ATTACHMENT_LOOKUP_TTL = 60_000;
 
 interface Project extends RemoteProject {
   path: string;
@@ -130,6 +131,10 @@ export interface RemoteRuntime {
   accent?(): RemoteAccent | null;
   /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
   attachmentReadable?(path: string): boolean;
+  /** Whether `path`, which a tool result of the session names, is a picture a phone may read. */
+  imageReadable?(path: string): boolean;
+  /** Where a session's Computer use screenshot with this hash is kept, once checked; null when it is not. */
+  computerUseFrame?(sessionId: string, sha256: string): { path: string; mimeType: string } | null;
   /** A JPEG of the file (a picture, a video's frame, a document's page); null when there is none. */
   attachmentPreview?(path: string): Promise<Buffer | null>;
   workflowAction?(action: WorkflowAction): Promise<WorkflowActionResult>;
@@ -202,6 +207,7 @@ export class RemoteGateway {
   private histories = new Map<string, History>();
   /** Attachment pictures by attachment id; an attachment's file never changes. */
   private previews = new Map<string, RemoteAttachmentPreview>();
+  private attachmentPaths = new Map<string, { attachment: { id: string; path: string; mimeType: string }; at: number }>();
   private historyReadAt = new Map<string, number>();
   private links = new Set<Link>();
   /** Per phone, its newest connection: the one that gets events. */
@@ -677,19 +683,43 @@ export class RemoteGateway {
    * history, and must be one of the Mac's attachment copies.
    */
   private attachmentOf(sessionId: string, attachmentId: string) {
+    // A video comes in thousands of chunks: look it up once a minute, not once a chunk.
+    const key = sessionId + "\0" + attachmentId;
+    const known = this.attachmentPaths.get(key);
+    if (known && Date.now() - known.at < ATTACHMENT_LOOKUP_TTL) return known.attachment;
+    const attachment = this.findAttachment(sessionId, attachmentId);
+    this.attachmentPaths.set(key, { attachment, at: Date.now() });
+    if (this.attachmentPaths.size > MAX_PREVIEWS) this.attachmentPaths.delete(this.attachmentPaths.keys().next().value!);
+    return attachment;
+  }
+  private findAttachment(sessionId: string, attachmentId: string) {
     const base = this.state();
     this.allowedSession(sessionId, [...base.sessions, ...(base.members ?? [])]);
+    const found = (path: unknown, mimeType: unknown, readable: ((path: string) => boolean) | undefined) => {
+      if (typeof path !== "string" || !readable?.(path)) throw new Error("FILE_UNAVAILABLE");
+      return { id: attachmentId, path, mimeType: typeof mimeType === "string" ? mimeType : "application/octet-stream" };
+    };
     for (const message of this.historyOf(sessionId).messages) {
-      const raw = message.raw as { type?: unknown; attachments?: unknown } | undefined;
-      if (raw?.type !== "user_prompt" || !Array.isArray(raw.attachments)) continue;
-      for (const item of raw.attachments as Array<Record<string, unknown>>) {
-        if (item?.id !== attachmentId || typeof item.path !== "string") continue;
-        if (!this.runtime.attachmentReadable?.(item.path)) throw new Error("FILE_UNAVAILABLE");
-        return {
-          id: attachmentId,
-          path: item.path,
-          mimeType: typeof item.mimeType === "string" ? item.mimeType : "application/octet-stream",
-        };
+      const raw = message.raw as { type?: unknown; attachments?: unknown; message?: { content?: unknown } } | undefined;
+      // What the person attached to a message: one of the app's attachment copies.
+      if (raw?.type === "user_prompt" && Array.isArray(raw.attachments)) {
+        for (const item of raw.attachments as Array<Record<string, unknown>>)
+          if (item?.id === attachmentId) return found(item.path, item.mimeType, this.runtime.attachmentReadable?.bind(this.runtime));
+      }
+      // What a tool made or looked at: a picture it saved, or a Computer use screenshot.
+      const content = raw?.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content as Array<Record<string, unknown>>) {
+        if (Array.isArray(block?.images))
+          for (const item of block.images as Array<Record<string, unknown>>)
+            if (item?.id === attachmentId) return found(item.path, item.mimeType, this.runtime.imageReadable?.bind(this.runtime));
+        if (Array.isArray(block?.mediaRefs) && attachmentId.startsWith("cu:"))
+          for (const ref of block.mediaRefs as Array<Record<string, unknown>>) {
+            if ("cu:" + ref?.sha256 !== attachmentId || typeof ref.sessionId !== "string" || typeof ref.sha256 !== "string") continue;
+            const frame = this.runtime.computerUseFrame?.(ref.sessionId, ref.sha256);
+            if (!frame) throw new Error("FILE_UNAVAILABLE");
+            return { id: attachmentId, ...frame };
+          }
       }
     }
     throw new Error("FILE_UNAVAILABLE");

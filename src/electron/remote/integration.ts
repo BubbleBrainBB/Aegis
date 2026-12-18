@@ -1,5 +1,5 @@
 import { app, dialog, nativeImage, safeStorage, type BrowserWindow } from "electron";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { basename, join, sep } from "path";
 import { createHash } from "crypto";
 import * as sessions from "../libs/session-store";
@@ -16,6 +16,8 @@ import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type Re
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
+import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
+import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -195,6 +197,17 @@ function attachmentCopy(path: string): boolean {
   }
 }
 
+/** A picture a tool saved (DeepSeek, Pi, Qoder…): a plain file named as a picture, no larger than an attachment may be. */
+function savedPicture(path: string): boolean {
+  if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) return false;
+  try {
+    const stats = lstatSync(path);
+    return stats.isFile() && stats.size > 0 && stats.size <= MAX_ATTACHMENT_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A JPEG of an attachment small enough for one message: macOS draws pictures, a video's
  * frame and a document's first page. Elsewhere only pictures have one.
@@ -348,6 +361,11 @@ export function setupRemoteIPC(
       projects: listProjects,
       accent: () => accent,
       attachmentReadable: attachmentCopy,
+      imageReadable: savedPicture,
+      computerUseFrame: (sessionId, sha256) => {
+        const frame = resolveComputerUseArtifact(app.getPath("userData"), sessionId, sha256);
+        return frame ? { path: frame.path, mimeType: frame.mimeType } : null;
+      },
       attachmentPreview,
       options: agentOptions,
       capabilities: (provider, projectPath, sessionId) => {

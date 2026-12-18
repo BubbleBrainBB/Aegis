@@ -348,10 +348,13 @@ endstream endobj
 trailer<</Root 1 0 R>>
 %%EOF
 `), "application/pdf"),
+  // Long enough to come in several chunks at once.
+  attachmentFile("build.log", Buffer.from(Array.from({ length: 12000 }, (_, i) => `line ${String(i + 1).padStart(5, "0")} of the build log\n`).join("")), "text/plain"),
 ];
 try {
   const clip = join(root, "clip.mp4");
-  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=640x360:rate=30", "-pix_fmt", "yuv420p", clip]);
+  // Twenty seconds, with its index at the end as ffmpeg writes it: the phone plays it while it comes.
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=20:size=1280x720:rate=30", "-b:v", "3M", "-pix_fmt", "yuv420p", clip]);
   mediaAttachments.splice(1, 0, attachmentFile("walkthrough.mp4", readFileSync(clip), "video/mp4"));
 } catch {
   // No ffmpeg: the picture and the PDF are enough.
@@ -361,8 +364,15 @@ try {
   const ask = "Here is the sign-in screen and a walkthrough. Does the button read well, and is anything off?";
   const reply = "The button reads well: it is the one strong color on the card. The heading sits close to the card's top edge; give it 8 more points. The walkthrough shows the field losing focus after the first tap.";
   sessions.push({ id: "media", projectId: "project", title: "Review the sign-in screenshots", provider: "claude", status: "idle", updatedAt: at + 60000, runId: null, state: "review" });
+  // A picture a tool saved outside the attachment copies, as an agent's image tools do.
+  const rendered = join(root, "rendered.png");
+  writeFileSync(rendered, png(480, 320, (x, y) => (Math.hypot(x - 240, y - 160) < 110 ? [79, 70, 229] : [245, 243, 255])));
+  const look = { type: "tool_use", id: "media-look", name: "Read", input: { file_path: "/fixture/aegis/design/signin-fixed.png" } };
+  const seen = { type: "tool_result", tool_use_id: "media-look", content: "Read image (480×320)", images: [{ id: "tool-rendered", path: rendered, name: "signin-fixed.png", size: 0, mimeType: "image/png", kind: "image" }] };
   history.media = [
     { id: "media-ask", role: "user", text: ask, at, raw: { type: "user_prompt", uuid: "media-ask", prompt: ask, attachments: mediaAttachments, createdAt: at } },
+    { id: "media-look", role: "assistant", text: "", at: at + 20000, raw: { type: "assistant", uuid: "media-look", createdAt: at + 20000, message: { content: [look] } } },
+    { id: "media-seen", role: "tool", text: "", at: at + 22000, raw: { type: "user", uuid: "media-seen", createdAt: at + 22000, message: { content: [seen] } } },
     { id: "media-reply", role: "assistant", text: reply, at: at + 60000, raw: { type: "assistant", uuid: "media-reply", createdAt: at + 60000, message: { content: [{ type: "text", text: reply }] } } },
   ];
 }
@@ -452,6 +462,7 @@ const runtime = {
   // A theme other than the phone's own indigo, so the phone shows it follows the Mac.
   accent: () => ({ light: "#cc7d5e", dark: "#cc7d5e" }),
   attachmentReadable: (path) => path.startsWith(attachmentDir + "/"),
+  imageReadable: (path) => path.startsWith(root + "/") && path.endsWith(".png"),
   attachmentPreview: async (path) => fixturePreview(path),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),

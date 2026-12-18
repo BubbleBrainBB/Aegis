@@ -2,21 +2,23 @@ import AegisKit
 import QuickLook
 import SwiftUI
 
-/// The files attached to a message the person sent: pictures and videos as their pictures,
+/// The files attached to a message the person sent, or a step's pictures: pictures and videos as their pictures,
 /// other files as a row with their name and size. Tapping one fetches it from the Mac and
 /// opens it in Quick Look (zoom, play, share).
 struct MessageAttachments: View {
     let attachments: [Attachment]
     let sessionId: String
+    /// The person's messages sit at the trailing edge; a step's pictures at the leading one.
+    var alignment: HorizontalAlignment = .trailing
 
     var body: some View {
         let visual = attachments.filter(\.visual)
         let files = attachments.filter { !$0.visual }
-        VStack(alignment: .trailing, spacing: 6) {
+        VStack(alignment: alignment, spacing: 6) {
             if visual.count == 1, let only = visual.first {
                 AttachmentTile(attachment: only, sessionId: sessionId, size: CGSize(width: 220, height: 160))
             } else if !visual.isEmpty {
-                // Rows of three, the last row against the trailing edge like the bubble.
+                // Rows of three, the last row against the same edge as the rest.
                 let rows = stride(from: 0, to: visual.count, by: 3).map { Array(visual[$0 ..< min($0 + 3, visual.count)]) }
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 6) {

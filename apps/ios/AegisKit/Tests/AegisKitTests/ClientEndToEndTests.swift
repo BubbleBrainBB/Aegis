@@ -127,6 +127,12 @@ import Testing
         await #expect(throws: (any Error).self) {
             try await client.downloadAttachment(sessionId: "media", attachmentId: "att-nope", to: pdf) { _ in }
         }
+        // A file of several chunks, fetched a few at a time and put back in order.
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-build.log")
+        try await client.downloadAttachment(sessionId: "media", attachmentId: "att-build.log", to: log) { _ in }
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 12000)
+        #expect(lines.enumerated().allSatisfy { $0.element == "line \(String(format: "%05d", $0.offset + 1)) of the build log" })
 
         // A reply streams in as pushed events: live text first, then the committed message.
         client.select("stream")

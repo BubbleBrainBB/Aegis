@@ -10,7 +10,25 @@ const TEXT_LIMIT = 64000;
 const VALUE_LIMIT = 8000;
 const ARRAY_LIMIT = 200;
 const MESSAGE_BYTES = 192 * 1024;
-const DROPPED_KEYS = new Set(["images", "mediaRefs", "signature", "encrypted_content"]);
+const DROPPED_KEYS = new Set(["signature", "encrypted_content"]);
+/** Pictures a tool result names: the phone shows them and asks the Mac for each by id. */
+const MEDIA_LIMIT = 20;
+const pick = (value: unknown, keys: string[]) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    const field = record[key];
+    if (typeof field === "string" ? field.length <= 4096 : typeof field === "number") out[key] = field;
+  }
+  return out;
+};
+const MEDIA_KEYS: Record<string, string[]> = {
+  // Saved files (the Mac checks each is a picture before handing it over).
+  images: ["id", "path", "name", "size", "mimeType", "kind"],
+  // Computer use screenshots, filed by hash in the session's folder.
+  mediaRefs: ["sessionId", "sha256", "mimeType", "sizeBytes"],
+};
 
 function trim(text: string, limit: number) {
   return text.length > limit ? text.slice(0, limit) + "\n…" : text;
@@ -28,6 +46,10 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(record)) {
     if (DROPPED_KEYS.has(k)) continue;
+    if (k in MEDIA_KEYS) {
+      if (Array.isArray(v)) out[k] = v.slice(0, MEDIA_LIMIT).map((item) => pick(item, MEDIA_KEYS[k])).filter(Boolean);
+      continue;
+    }
     const next = sanitize(v, k, depth + 1);
     if (next !== undefined) out[k] = next;
   }
