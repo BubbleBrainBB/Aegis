@@ -67,6 +67,9 @@ struct TaskStateIcon: View {
 /// My Tasks. With several Macs each has its own heading and lists.
 struct DrawerView: View {
     @Environment(AppModel.self) private var model
+    /// Narrow, the list is a page of its own: Settings sit behind "•••" at the top and a
+    /// "New task" bar floats at the bottom, as in Codex on the phone. Docked it keeps the Mac row.
+    var fullScreen = false
     @State private var query = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool
@@ -101,7 +104,10 @@ struct DrawerView: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
-            macRow
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if fullScreen && !searching { newTaskBar }
+            }
+            if !fullScreen { macRow }
         }
         .foregroundStyle(Color.text1)
         .background(Color.page)
@@ -116,9 +122,13 @@ struct DrawerView: View {
 
     private func head(waiting: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Aegis").font(.app(22, weight: .bold))
-                .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 6)
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text("Aegis").font(.app(22, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if fullScreen { moreButton }
+            }
+            .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 6)
             if searching {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
@@ -341,6 +351,56 @@ struct DrawerView: View {
         .padding(.horizontal, 10)
         .padding(.top, 18)
         .padding(.bottom, 2)
+    }
+
+    /// "•••": the Mac and the app's settings, where the docked sidebar has the Mac row.
+    private var moreButton: some View {
+        Menu {
+            if model.severalMacs {
+                Button("Devices", systemImage: "laptopcomputer") { model.push(.devices) }
+            } else {
+                Button(model.macName, systemImage: "laptopcomputer") { model.push(.settings) }
+            }
+            Button("Projects", systemImage: "folder") { model.push(.projects) }
+            Button("Settings", systemImage: "gearshape") { model.push(.settings) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.app(17, weight: .semibold))
+                .foregroundStyle(Color.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("More")
+    }
+
+    /// The composer's resting look at the foot of the list: tapping it opens a new task with the keyboard up.
+    private var newTaskBar: some View {
+        Button {
+            Haptics.tap()
+            model.openHome()
+            model.wantsComposerFocus = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "plus").font(.app(18, weight: .medium)).foregroundStyle(Color.ink)
+                Text("message to agent").font(.app(16)).foregroundStyle(Color.text3)
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    StatusDot(online: model.ready)
+                    Text(model.macName).lineLimit(1)
+                }
+                .font(.app(12)).foregroundStyle(Color.text3)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 50)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityLabel("New task")
     }
 
     private var macRow: some View {

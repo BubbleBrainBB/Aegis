@@ -44,8 +44,21 @@ final class AppModel {
 
     // Navigation
     var screen: Screen = .home
-    var path: [Route] = []
+    var path: [Route] = [] {
+        didSet {
+            // A page pushed from the full-screen list goes back to the list, not to the task under it.
+            if path.isEmpty, !oldValue.isEmpty, listUnderPush {
+                listUnderPush = false
+                drawerOpen = true
+            }
+        }
+    }
+    /// Narrow, the list is open: on a phone it is the page under everything, not a drawer.
     var drawerOpen = false
+    /// A page was pushed while the full-screen list was open.
+    @ObservationIgnored private var listUnderPush = false
+    /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.
+    var wantsComposerFocus = false
     /// Wide layout (an unfolded iPhone Duo): the sidebar is docked beside the page.
     var wideLayout = false
     /// The docked sidebar, hidden with the sidebar button.
@@ -329,6 +342,7 @@ final class AppModel {
     // MARK: Navigation
 
     func openHome() {
+        listUnderPush = false
         drawerOpen = false
         path = []
         screen = .home
@@ -337,6 +351,7 @@ final class AppModel {
     }
 
     func open(session id: String) {
+        listUnderPush = false
         drawerOpen = false
         path = []
         if let owner = owner(ofSession: id) { activate(owner) }
@@ -346,12 +361,14 @@ final class AppModel {
     }
 
     func push(_ route: Route) {
+        if !wideLayout && drawerOpen { listUnderPush = true }
         drawerOpen = false
         path.append(route)
     }
 
     /// My Tasks, in place of whatever was pushed over the page.
     func openTasks() {
+        if !wideLayout && drawerOpen { listUnderPush = true }
         drawerOpen = false
         if path != [.tasks] { path = [.tasks] }
     }

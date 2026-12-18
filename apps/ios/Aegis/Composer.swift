@@ -27,6 +27,17 @@ struct Composer: View {
     private var r: ResolvedSettings { catalog.resolve(settings) }
     private var expanded: Bool { focused || picker || !model.draft.isEmpty || !model.attachments.isEmpty }
 
+
+    /// Only a new task's composer takes it: a task's, on its way off screen as the new task opens, must not.
+    private func takeFocusIfAsked() {
+        guard model.wantsComposerFocus, choosesAgent else { return }
+        model.wantsComposerFocus = false
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            focused = true
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
         // Collapsed it is a single-line pill; focused (or holding a draft) it opens
@@ -46,6 +57,10 @@ struct Composer: View {
                 .padding(.top, expanded ? 2 : 0)
                 .focused($focused)
                 .accessibilityLabel("Message")
+                // Asked to take the keyboard (the list's "New task" bar), whether this composer was
+                // on screen already or comes with the page; after the push settles.
+                .onAppear { takeFocusIfAsked() }
+                .onChange(of: model.wantsComposerFocus) { _, _ in takeFocusIfAsked() }
             if expanded {
                 HStack(spacing: 2) {
                     attachMenu

@@ -117,7 +117,9 @@ private func foldBand(in geo: GeometryProxy) -> CGRect? {
 
 /// The sidebar and the page, in one tree for every width. By the room there is,
 /// not by device or orientation: 700 pt or more docks the sidebar beside the
-/// page (an unfolded iPhone Duo), less keeps it behind the page as a drawer.
+/// page (an unfolded iPhone Duo). Less makes the list a page of its own that
+/// fills the screen: opening a task pushes it over the list, and Back (or a
+/// swipe from the left edge) brings the list back, as in Codex on the phone.
 /// Half open like a book, the two keep to their own side of the fold. Only the
 /// geometry changes between these, so opening or closing the device keeps the
 /// page as it was: the task, where it was read to, the draft, the keyboard and
@@ -135,36 +137,34 @@ private struct MainShell: View {
             } : nil
             // Half open, the sidebar has the left half to itself: putting it away would leave that half empty.
             let docked = wide && (!model.sidebarHidden || book != nil)
-            let side = wide ? (book?.minX ?? Layout.sidebarWidth) : min(geo.size.width * 0.82, 330)
+            // Narrow, the list is a page as wide as the screen.
+            let side = wide ? (book?.minX ?? Layout.sidebarWidth) : geo.size.width
             let pageLeading = docked ? (book?.maxX ?? side) : 0
             // The drawer: how far the page has slid aside.
             let slide = wide ? 0 : min(side, max(0, (model.drawerOpen ? side : 0) + drag))
             let shown = wide ? (docked ? 1 : 0) : slide / side
             ZStack(alignment: .leading) {
-                DrawerView()
+                DrawerView(fullScreen: !wide)
                     .frame(width: side)
                     .overlay(alignment: .trailing) {
                         // The fold itself divides the two when the device is half open.
                         Rectangle().fill(Color.hair).frame(width: 0.5).ignoresSafeArea().opacity(wide && book == nil ? 1 : 0)
                     }
+                    // Narrow, it moves a third of the way under the page and dims, as a page under a push does.
+                    .overlay { Color.black.opacity(wide ? 0 : 0.08 * Double(1 - shown)).ignoresSafeArea().allowsHitTesting(false) }
                     .offset(x: wide ? (docked ? 0 : -side) : -side * 0.3 * (1 - shown))
-                    .opacity(Double(shown))
+                    .opacity(wide ? Double(shown) : 1)
                     .allowsHitTesting(shown > 0)
                     .accessibilityHidden(shown == 0)
 
                 PageStack()
                     .environment(\.pageWidth, geo.size.width - pageLeading)
-                    .overlay {
-                        Color.black.opacity(wide ? 0 : 0.2 * Double(shown))
-                            .ignoresSafeArea()
-                            .allowsHitTesting(!wide && model.drawerOpen)
-                            .onTapGesture { model.drawerOpen = false }
-                    }
+                    .accessibilityHidden(!wide && model.drawerOpen)
                     // The mask must cover the safe areas too: clipping to the view's own
                     // frame cut off content under the status bar and home indicator, which
                     // broke the scroll-edge glass into a hard band.
                     .mask { RoundedRectangle(cornerRadius: !wide && shown > 0 ? 24 : 0).ignoresSafeArea() }
-                    .shadow(color: .black.opacity(wide ? 0 : 0.12 * Double(shown)), radius: 12)
+                    .shadow(color: .black.opacity(wide || shown == 0 || shown == 1 ? 0 : 0.12), radius: 12)
                     .padding(.leading, pageLeading)
                     .offset(x: slide)
                     .simultaneousGesture(!wide && model.path.isEmpty ? drawerGesture : nil)
@@ -173,8 +173,11 @@ private struct MainShell: View {
             .animation(.interpolatingSpring(duration: 0.32, bounce: 0), value: model.sidebarHidden)
             .animation(.interpolatingSpring(duration: 0.32, bounce: 0), value: book)
             .onChange(of: book != nil, initial: true) { _, split in model.foldSplit = split }
-            .ignoresSafeArea(.keyboard, edges: !wide && model.drawerOpen ? .bottom : [])
-            .onAppear { model.wideLayout = wide }
+            .onAppear {
+                model.wideLayout = wide
+                // A phone starts on the list, as the page under everything; a task it was opened to stays.
+                if !wide, model.screen == .home, model.path.isEmpty { model.drawerOpen = true }
+            }
             .onChange(of: wide) { _, wide in
                 model.wideLayout = wide
                 model.drawerOpen = false
@@ -187,7 +190,7 @@ private struct MainShell: View {
         .sheet(item: Bindable(model).diffReview) { DiffSheet(review: $0) }
     }
 
-    /// Edge swipe opens the sidebar; a left swipe closes it.
+    /// A swipe from the left edge brings the list back, as Back does.
     private var drawerGesture: some Gesture {
         DragGesture(minimumDistance: 12)
             .updating($drag) { value, state, _ in
@@ -241,13 +244,23 @@ struct SidebarButton: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         // Half open like a book the sidebar keeps its half: there is nothing to toggle.
-        if !model.foldSplit {
+        if model.foldSplit {
+            EmptyView()
+        } else if model.wideLayout {
             Button {
-                if model.wideLayout { model.sidebarHidden.toggle() } else { model.drawerOpen = true }
+                model.sidebarHidden.toggle()
             } label: {
                 MenuGlyph().stroke(Color.ink, style: StrokeStyle(lineWidth: 1.7, lineCap: .round)).frame(width: 21, height: 21)
             }
-            .accessibilityLabel(model.wideLayout ? (model.sidebarHidden ? "Show sidebar" : "Hide sidebar") : "Open sidebar")
+            .accessibilityLabel(model.sidebarHidden ? "Show sidebar" : "Hide sidebar")
+        } else {
+            // Narrow, the list is the page under this one: Back goes to it.
+            Button {
+                model.drawerOpen = true
+            } label: {
+                Image(systemName: "chevron.left").font(.app(18, weight: .semibold)).foregroundStyle(Color.ink).frame(width: 21, height: 21)
+            }
+            .accessibilityLabel("Tasks")
         }
     }
 }
