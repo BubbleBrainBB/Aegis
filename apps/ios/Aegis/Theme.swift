@@ -83,6 +83,8 @@ let providerLabels: [String: String] = [
 ]
 func providerLabel(_ id: String) -> String { providerLabels[id] ?? id }
 let agentProviders = ["claude", "codex", "bubble", "devin", "mimo", "minimax"]
+/// Agents a phone can start only on Macs that say they take them (newer Macs), in the picker's order.
+let laterAgentProviders = ["antigravity"]
 
 struct ProviderGlyph: View {
     let provider: String

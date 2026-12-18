@@ -243,9 +243,14 @@ final class AppModel {
     var stalledCount: Int { client.stalledCount }
 
     func catalog(_ provider: String) -> AgentCatalog { catalogs[provider] ?? .placeholder(provider) }
+    /// The agents a new task can start on, on the open Mac: the ones every Mac takes, and
+    /// the later ones only where the Mac's catalog lists them.
+    var offeredProviders: [String] {
+        agentProviders + laterAgentProviders.filter { client.agentOptions?[$0] != nil }
+    }
 
     func reloadCatalogs() async {
-        for provider in agentProviders {
+        for provider in offeredProviders {
             catalogs[provider] = await core.catalog(provider: provider, options: client.agentOptions, extraModels: sessionModels[provider] ?? [])
         }
     }

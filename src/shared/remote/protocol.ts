@@ -6,7 +6,7 @@ export const environmentSchema = z.enum(["development", "production", "fixture"]
 export type RemoteEnvironment = z.infer<typeof environmentSchema>;
 export const environmentLabel = (value: RemoteEnvironment) =>
   ({ development: "Aegis Dev", production: "Aegis", fixture: "Fixture" })[value];
-export const providerSchema = z.enum(["claude", "codex", "bubble", "devin", "mimo", "minimax"]);
+export const providerSchema = z.enum(["claude", "codex", "bubble", "devin", "mimo", "minimax", "antigravity"]);
 const id = z.string().min(1).max(160);
 const short = z.string().trim().min(1).max(120);
 /**
@@ -258,6 +258,19 @@ export interface RemoteAgentOptions {
     availableModels: Array<{ id: string; label: string }>;
     /** Per model id; models whose efforts could not be read are absent. */
     thoughtLevels: Record<string, RemoteDevinThoughtLevels>;
+  };
+  /**
+   * Newer Macs. Models and thinking levels as Devin's; the modes are agy's own,
+   * listed as it names them, and Full Access is Aegis's (a launch option of agy).
+   */
+  antigravity?: {
+    defaultModel: string | null;
+    availableModels: Array<{ id: string; label: string }>;
+    thoughtLevels: Record<string, RemoteDevinThoughtLevels>;
+    modes: Array<{ id: string; label: string }>;
+    defaultMode: string | null;
+    /** This agy can be started with its skip-permissions option. */
+    fullAccess: boolean;
   };
   bubble?: {
     defaultModel: string | null;

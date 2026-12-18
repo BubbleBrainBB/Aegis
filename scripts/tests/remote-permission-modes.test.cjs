@@ -389,5 +389,20 @@ sessions.close();
   assert.deepEqual(keptSettings(null), keptSettings('claude'));
 }
 
+// Antigravity: its modes are agy's own ids, an open set, so one that looks like an id is passed on
+// (the desktop checks it against what agy offers), and Full Access is Aegis's own id.
+{
+  assert.deepEqual(
+    remoteTaskPayload('antigravity', { settings: { model: 'gemini-3-pro', effort: 'high', permissionMode: 'accept-edits' } }),
+    { model: 'gemini-3-pro', attachments: undefined, antigravityPermissionMode: 'accept-edits', antigravityThoughtLevel: 'high' },
+  );
+  assert.equal(remoteTaskPayload('antigravity', {}).antigravityPermissionMode, 'default', 'a new task starts in agy\'s default mode');
+  assert.equal(remoteTaskPayload('antigravity', { settings: { permissionMode: 'full-access' } }).antigravityPermissionMode, 'full-access');
+  assert.equal(remoteTaskPayload('antigravity', { settings: { permissionMode: 'rm -rf /' } }).antigravityPermissionMode, 'default', 'not an id: dropped');
+  assert.equal(remoteTaskPayload('antigravity', {}, { permissionMode: 'plan' }).antigravityPermissionMode, undefined, 'a follow-up that names no mode leaves the session\'s');
+  assert.deepEqual(sessionTaskSettings({ provider: 'antigravity', model: 'm', antigravity_permission_mode: 'plan' }), { model: 'm', permissionMode: 'plan' });
+  assert.deepEqual(keptSettings('antigravity'), ['model', 'permissionMode']);
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('remote-permission-modes: ok');

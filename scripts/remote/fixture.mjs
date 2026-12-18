@@ -314,6 +314,15 @@ const runtime = {
         { name: "gpt-5", label: "GPT-5", enabled: true, isDefault: false, defaultReasoningEffort: "medium", supportedReasoningLevels: [{ effort: "minimal" }, { effort: "low" }, { effort: "medium" }, { effort: "high" }] },
       ],
     },
+    // agy's own modes, as its ACP session lists them, and Full Access as a launch option.
+    antigravity: {
+      defaultModel: "gemini-3-pro",
+      availableModels: [{ id: "gemini-3-pro", label: "Gemini 3 Pro" }, { id: "gemini-3-flash", label: "Gemini 3 Flash" }],
+      thoughtLevels: { "gemini-3-pro": { levels: [{ id: "low", label: "Low" }, { id: "high", label: "High" }], defaultLevel: "high" } },
+      modes: [{ id: "default", label: "Default" }, { id: "accept-edits", label: "Accept edits" }, { id: "auto", label: "Auto" }, { id: "plan", label: "Plan" }],
+      defaultMode: "default",
+      fullAccess: true,
+    },
     // Enough Bubble models for the phone's model sheet to switch to its searchable list.
     bubble: {
       defaultModel: "deepseek-v4-flash",

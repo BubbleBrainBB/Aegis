@@ -25,6 +25,7 @@ import { getBubbleModelConfig } from "../libs/bubble-settings";
 import { getDevinModelConfig, getDevinThoughtLevels } from "../libs/devin-cli";
 import { getMimoModelConfig } from "../libs/mimo-cli";
 import { getMinimaxModelConfig, getMinimaxThinkingEfforts } from "../libs/minimax-cli";
+import { getAntigravityModelConfig, getAntigravityThoughtLevels } from "../libs/antigravity-cli";
 import { importAttachmentBytes } from "../libs/file-attachments";
 import { composerCapabilities } from "./capabilities";
 import { isRemoteSessionId, RemoteHostBridge, type SavedHosts } from "./host-bridge";
@@ -77,13 +78,39 @@ async function minimaxOptions(): Promise<RemoteAgentOptions["minimax"] | null> {
   return { defaultModel: config.defaultModel, availableModels: config.availableModels, thoughtLevels };
 }
 
+/** Antigravity's catalog: its models with their thinking levels, and the modes agy offers (all cached by antigravity-cli). */
+async function antigravityOptions(): Promise<RemoteAgentOptions["antigravity"] | null> {
+  const config = await getAntigravityModelConfig();
+  if (!config.availableModels.length) return null;
+  const thoughtLevels: NonNullable<RemoteAgentOptions["antigravity"]>["thoughtLevels"] = {};
+  await Promise.race([
+    Promise.all(
+      config.availableModels.map(async ({ id }) => {
+        const levels = await getAntigravityThoughtLevels(id);
+        if (levels.failed) return;
+        thoughtLevels[id] = { levels: levels.levels, defaultLevel: levels.defaultLevel };
+      }),
+    ),
+    new Promise((resolve) => setTimeout(resolve, 8000)),
+  ]);
+  return {
+    defaultModel: config.defaultModel,
+    availableModels: config.availableModels.map(({ id, label }) => ({ id, label })),
+    thoughtLevels,
+    modes: config.modes.map(({ id, label }) => ({ id, label })),
+    defaultMode: config.defaultMode,
+    fullAccess: config.fullAccess,
+  };
+}
+
 async function agentOptions(): Promise<RemoteAgentOptions> {
-  const [claude, bubble, devin, mimo, minimax] = await Promise.all([
+  const [claude, bubble, devin, mimo, minimax, antigravity] = await Promise.all([
     getClaudeModelConfigWithCatalog().catch(() => null),
     getBubbleModelConfig().catch(() => null),
     devinOptions().catch(() => null),
     mimoOptions().catch(() => null),
     minimaxOptions().catch(() => null),
+    antigravityOptions().catch(() => null),
   ]);
   let codex: ReturnType<typeof getCodexModelConfig> | null = null;
   try {
@@ -115,6 +142,7 @@ async function agentOptions(): Promise<RemoteAgentOptions> {
     ...(devin ? { devin } : {}),
     ...(mimo ? { mimo } : {}),
     ...(minimax ? { minimax } : {}),
+    ...(antigravity ? { antigravity } : {}),
     ...(bubble
       ? {
           bubble: {

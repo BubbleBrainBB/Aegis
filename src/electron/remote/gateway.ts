@@ -90,7 +90,7 @@ export interface RemoteRuntime {
   history(id: string): RemoteMessage[];
   start(
     project: Project,
-    provider: "claude" | "codex" | "bubble" | "devin" | "mimo" | "minimax",
+    provider: RemoteProvider,
     prompt: string,
     extras?: RemoteTaskExtras,
   ): Promise<string | null>;
@@ -1021,7 +1021,7 @@ export class RemoteGateway {
         const session = this.allowedSession(request.sessionId, all);
         // A workflow drives its own sessions; the phone only answers their approvals, like the desktop.
         if (request.method !== "permission" && !listed.some((s) => s.id === session.id)) throw new Error("WORKFLOW_SESSION");
-        if (!["claude", "codex", "bubble", "devin", "mimo", "minimax"].includes(session.provider))
+        if (!providerSchema.safeParse(session.provider).success)
           throw new Error("DESKTOP_REQUIRED");
       }
       if (request.method === "workflow") {

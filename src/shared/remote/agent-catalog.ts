@@ -23,6 +23,8 @@ export const REMOTE_PERMISSION_MODES: Record<RemoteProvider, string[]> = {
   devin: ["accept-edits", "smart", "ask", "plan", "bypass"],
   mimo: ["ask", "plan", "build"],
   minimax: ["default", "auto", "plan", "bypassPermissions"],
+  // An open set: agy lists its own modes per session, and the host checks the one named.
+  antigravity: [],
 };
 export const REMOTE_DEFAULT_PERMISSION: Record<RemoteProvider, string> = {
   claude: "default",
@@ -31,6 +33,7 @@ export const REMOTE_DEFAULT_PERMISSION: Record<RemoteProvider, string> = {
   devin: "accept-edits",
   mimo: "ask",
   minimax: "default",
+  antigravity: "default",
 };
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
@@ -88,6 +91,18 @@ export function agentCatalog(options: RemoteAgentOptions): RemoteAgentEntry[] {
       provider: "minimax",
       defaultModel: options.minimax.defaultModel,
       models: options.minimax.availableModels.map((model) => ({
+        id: model.id,
+        label: model.label,
+        efforts: thoughtLevels[model.id]?.levels.map((level) => level.id) ?? [],
+      })),
+    });
+  }
+  if (options.antigravity) {
+    const { thoughtLevels } = options.antigravity;
+    entries.push({
+      provider: "antigravity",
+      defaultModel: options.antigravity.defaultModel,
+      models: options.antigravity.availableModels.map((model) => ({
         id: model.id,
         label: model.label,
         efforts: thoughtLevels[model.id]?.levels.map((level) => level.id) ?? [],

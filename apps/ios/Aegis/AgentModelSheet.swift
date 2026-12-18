@@ -62,7 +62,7 @@ struct AgentModelSheet: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(agentProviders, id: \.self) { p in
+                    ForEach(model.offeredProviders, id: \.self) { p in
                         let selected = p == catalog.provider
                         Button {
                             guard !selected else { return }

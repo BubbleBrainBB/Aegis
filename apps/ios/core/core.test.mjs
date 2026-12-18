@@ -484,3 +484,26 @@ test("the Aegis conversation: task and wait calls are lines of their own, quiet 
   assert.equal(trace.actions.length, 3);
   assert.ok(!plain.items.some((i) => i.kind === "notice" && /Task report/.test(i.text)));
 });
+
+test("Antigravity: models and thinking levels as the Mac lists them, agy's own modes and Full Access", () => {
+  const options = {
+    antigravity: {
+      defaultModel: "gemini-3-pro",
+      availableModels: [{ id: "gemini-3-pro", label: "Gemini 3 Pro" }, { id: "gemini-3-flash", label: "Gemini 3 Flash" }],
+      thoughtLevels: { "gemini-3-pro": { levels: [{ id: "low", label: "Low" }, { id: "high", label: "High" }], defaultLevel: "high" } },
+      modes: [{ id: "default", label: "Default" }, { id: "accept-edits", label: "Accept edits" }, { id: "plan", label: "Plan" }],
+      defaultMode: "default",
+      fullAccess: true,
+    },
+  };
+  const agy = call("catalog", { provider: "antigravity", options });
+  assert.deepEqual(agy.models.map((m) => m.label), ["Default", "Gemini 3 Pro", "Gemini 3 Flash"]);
+  assert.deepEqual(agy.perModel[""].efforts.map((e) => e.value), ["low", "high"], "the Default row uses the default model's levels");
+  assert.deepEqual(agy.perModel["gemini-3-flash"].efforts, []);
+  assert.deepEqual(agy.permissionModes.map((p) => [p.mode, p.tone ?? null]), [["default", null], ["accept-edits", null], ["plan", null], ["full-access", "full-access"]]);
+  assert.equal(agy.defaultPermission, "default");
+  assert.equal(agy.supportsPlan, false);
+  // An agy that cannot skip permissions offers no Full Access.
+  const plain = call("catalog", { provider: "antigravity", options: { antigravity: { ...options.antigravity, fullAccess: false } } });
+  assert.ok(!plain.permissionModes.some((p) => p.mode === "full-access"));
+});
