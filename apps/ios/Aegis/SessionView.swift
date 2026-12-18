@@ -34,15 +34,22 @@ struct SessionView: View {
     private var session: RemoteSession? { model.session(sessionId) }
     /// Run by a workflow: no composer, as on the desktop; approvals still come here.
     private var member: Bool { model.isWorkflowMember(sessionId) }
-    /// The workflows this chat started, for their boards.
-    private var workflows: [JSONValue] { model.owner(ofSession: sessionId)?.snapshot?.workflows(startedIn: sessionId) ?? [] }
+    /// "main" in the Aegis conversation, "bot" in a bot's own: they draw rows of their own.
+    private var role: String? { model.role(ofSession: sessionId) }
+    /// Tasks whose workflow waits to be started: the Aegis conversation shows a card for each.
+    private var cards: [String] { role == "main" ? model.owner(ofSession: sessionId)?.snapshot?.workflowCards ?? [] : [] }
+    /// The workflows this chat started, for their boards; in the Aegis conversation also the ones its cards are for.
+    private var workflows: [JSONValue] {
+        guard let snapshot = model.owner(ofSession: sessionId)?.snapshot else { return [] }
+        return snapshot.workflows(startedIn: sessionId) + cards.flatMap { snapshot.workflows(startedIn: $0) }
+    }
     /// Pending approvals per session, for "Needs approval" on a workflow's steps.
     private var approvals: [String: Int] {
         workflows.isEmpty ? [:] : Dictionary(model.permissions.map { ($0.sessionId, 1) }, uniquingKeysWith: +)
     }
     private var renderKey: RenderKey {
         RenderKey(history: historyKey, live: history?.live, running: running, status: session?.status ?? "",
-                  workflows: workflows, approvals: approvals)
+                  workflows: workflows, approvals: approvals, role: role, cards: cards)
     }
     private var history: SessionHistory? { model.client.messagesBySession[sessionId] }
     private var messages: [RemoteMessage] { history?.messages ?? [] }
@@ -59,6 +66,8 @@ struct SessionView: View {
         let status: String
         let workflows: [JSONValue]
         let approvals: [String: Int]
+        var role: String? = nil
+        var cards: [String] = []
     }
 
     /// Sends not yet in the loaded history, shown with their delivery state. A delivered
@@ -115,9 +124,21 @@ struct SessionView: View {
                 let pending = pendingSends
                 // A new task already shows its message; no loading line under it.
                 if messages.isEmpty && history?.live == nil && pending.isEmpty {
-                    Text(model.ready ? "Loading messages…" : "Messages update when your Mac is back.")
-                        .font(.app(14)).foregroundStyle(Color.text2)
-                        .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    if role == "main", history != nil {
+                        // The Aegis conversation before anything was said, as on the desktop.
+                        Text("What needs doing?")
+                            .font(.app(27)).foregroundStyle(Color.text1)
+                            .frame(maxWidth: .infinity).padding(.vertical, 80)
+                    } else {
+                        Text(model.ready ? "Loading messages…" : "Messages update when your Mac is back.")
+                            .font(.app(14)).foregroundStyle(Color.text2)
+                            .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    }
+                }
+                // Who gave a bot this task, above its first message.
+                if hiddenRows == 0, shownBefore == nil, !rendered.items.isEmpty, let session, let giver = session.giver,
+                   let bot = model.bot(of: session), bot.sessionId != session.id {
+                    TaskGiverLine(giver: giver, bot: bot)
                 }
                 ForEach(rendered.items.dropFirst(hiddenRows)) { item in
                     ItemView(item: item, sessionId: sessionId).equatable()
@@ -178,6 +199,14 @@ struct SessionView: View {
             Color.clear.frame(height: 1).id(Self.bottomID)
                 .background(ScrollViewProbe(handle: scroller))
         }
+        // A link to a task (aegis://sessions/<id>) opens it here, as the desktop's chip does.
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "aegis", url.host == "sessions", let id = url.pathComponents.dropFirst().first, model.session(id) != nil else {
+                return .systemAction
+            }
+            model.open(session: id)
+            return .handled
+        })
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
@@ -207,7 +236,7 @@ struct SessionView: View {
             let committed = messages
             let before = history?.before
             let next = await model.core.renderSession(history: key.history, messages: committed, live: key.live, running: key.running,
-                                                      status: key.status, workflows: key.workflows, approvals: key.approvals)
+                                                      status: key.status, workflows: key.workflows, approvals: key.approvals, role: key.role, cards: key.cards)
             await Task.detached(priority: .userInitiated) { MarkdownBlocks.warm(next.items) }.value
             guard !Task.isCancelled else { return }
             // An older page goes in above what's on screen.
@@ -304,9 +333,22 @@ struct SessionView: View {
             // principal slot: a leading item's (hidden) glass morphed into the next
             // page's back button as a rectangle during the push.
             ToolbarItem(placement: .principal) {
+                HStack(spacing: 9) {
+                // The Aegis conversation and a bot's own carry their face, as on the desktop.
+                if role == "main" {
+                    BotFace(shape: "circle", color: "black", size: 26)
+                } else if let bot = model.owner(ofSession: sessionId)?.snapshot?.bot(ofConversation: sessionId) {
+                    BotFace(shape: bot.avatarShape, color: bot.avatarColor, size: 26)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session?.title ?? startingTitle ?? "Task").font(.app(16, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 5) {
+                        // A task a bot does names the bot, with its face.
+                        if role == nil, let session, let bot = model.bot(of: session) {
+                            BotFace(shape: bot.avatarShape, color: bot.avatarColor, size: 12)
+                            Text(bot.name)
+                            Text("·").foregroundStyle(Color.text3)
+                        }
                         Text(session.flatMap(model.placeName) ?? "Project")
                         Text("·").foregroundStyle(Color.text3)
                         let connecting = [.connecting, .confirming].contains(model.client.connection)
@@ -321,14 +363,18 @@ struct SessionView: View {
                     .foregroundStyle(Color.text2)
                     .lineLimit(1)
                 }
+                }
                 // The whole room between the sidebar button and the trailing capsule.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 8)
             }
             // Grouped into one glass capsule, like the system toolbars.
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("New task in this project", systemImage: "square.and.pencil") {
-                    model.newTask(in: session?.projectId)
+                // The Aegis conversation and a bot's own belong to no project.
+                if role == nil {
+                    Button("New task in this project", systemImage: "square.and.pencil") {
+                        model.newTask(in: session?.projectId)
+                    }
                 }
                 Menu {
                     if let projectId = session?.projectId, model.projects.contains(where: { $0.id == projectId }) {
@@ -462,6 +508,12 @@ private struct ItemView: View, Equatable {
             LegacyActivity(steps: steps)
         case .working(_, let label):
             Text(label).font(.app(14)).shimmer()
+        case .waitOver(_, let labels):
+            WaitOverView(labels: labels, chatId: sessionId)
+        case .day(_, let label, let first):
+            DayDividerView(label: label, first: first)
+        case .workflowCard(_, _, let board):
+            WorkflowBoardView(board: board, chatId: sessionId)
         }
     }
 }

@@ -78,11 +78,15 @@ interface RenderInput {
   workflows?: RemoteWorkflow[];
   /** Pending approvals per session id. */
   approvals?: Record<string, number>;
+  /** "main" for the Aegis conversation, "bot" for a bot's own. */
+  role?: "main" | "bot" | null;
+  /** Tasks whose workflow waits to be started (the Aegis conversation's cards). */
+  cards?: string[];
 }
 
 function render(input: RenderInput) {
   const context = { workflows: input.workflows ?? [], approvals: input.approvals ?? {} };
-  if (input.key === undefined) return renderSession(input.messages ?? [], input.running, input.status, undefined, context);
+  if (input.key === undefined) return renderSession(input.messages ?? [], input.running, input.status, undefined, context, input.role ?? null, input.cards ?? []);
   if (input.messages) history = { key: input.key, messages: input.messages };
   if (!history || history.key !== input.key) return { error: STALE_HISTORY };
   if (!history.transcript || history.running !== input.running) {
@@ -93,7 +97,7 @@ function render(input: RenderInput) {
   const messages: RemoteMessage[] = live
     ? [...history.messages, { id: "live", role: "assistant", text: live, streaming: true }]
     : history.messages;
-  return renderSession(messages, input.running, input.status, { ...history.transcript, partialText: live }, context);
+  return renderSession(messages, input.running, input.status, { ...history.transcript, partialText: live }, context, input.role ?? null, input.cards ?? []);
 }
 const api = {
   renderSession: guard(render),

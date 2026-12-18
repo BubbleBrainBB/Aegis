@@ -746,7 +746,14 @@ export class RemoteGateway {
         .map(({ id, name, isRepo, chat }) => ({ id, name, isRepo, ...(chat ? { chat } : {}) })),
       sessions,
       permissions,
-      ...("bots" in owned ? { bots: owned.bots, ...(owned.mainBotSessionId ? { mainBotSessionId: owned.mainBotSessionId } : {}) } : {}),
+      ...("bots" in owned
+        ? {
+            bots: owned.bots,
+            ...(owned.mainBotSessionId ? { mainBotSessionId: owned.mainBotSessionId } : {}),
+            ...(owned.waits ? { waits: owned.waits } : {}),
+            ...(owned.workflowCards ? { workflowCards: owned.workflowCards } : {}),
+          }
+        : {}),
       workflows: workflows.map(projectWorkflow),
       members: members.map((s) => ({ ...s, runId: this.runId(s.id, all) })),
     };

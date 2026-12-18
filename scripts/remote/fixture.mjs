@@ -244,9 +244,53 @@ Object.assign(history, workflows.history);
     later(result("lv-edit", "The file /fixture/coworker/src/store/schema.ts has been updated.", 0), 16000),
     later(call("lv-test", "Bash", { command: "npm run migrate -- --check" }, 0), 20000),
   ];
+  // The Aegis conversation in the main bot's own tool calls: a task it started and one it
+  // wrote to, a wait, a lookup that draws nothing, a report and a wait coming back.
+  const day = 24 * 60 * minute;
+  const then = Date.now() - day - 3 * 60 * minute;
+  const at2 = (message, when) => ({ ...message, at: when, raw: { ...message.raw, createdAt: when } });
+  const told = (id, text, when) => ({ id, role: "user", text, at: when, raw: { type: "user_prompt", uuid: id, prompt: text, workflowPrompt: "follow-up", createdAt: when } });
+  const asked = "Fix the login redirect, ask Bob to cover it with tests, and tell me when the checks on PR 12 are through.";
+  history.aegis = [
+    { id: "ae-ask", role: "user", text: asked, at: then, raw: { type: "user_prompt", uuid: "ae-ask", prompt: asked, createdAt: then } },
+    at2(call("ae-start", "mcp__aegis-main__start_task", { title: "Fix login redirect", project: "coworker", prompt: "After signing in, people always land on the home page. Keep the page they came from." }, 0), then + 2000),
+    at2(result("ae-start", JSON.stringify({ id: "#128", sessionId: "design", title: "Fix login redirect", agent: "Codex", project: "coworker" }), 0), then + 3000),
+    at2(call("ae-msg", "mcp__aegis-main__message_task", { task: "#131", message: "Cover the redirect with a test once it lands." }, 0), then + 4000),
+    at2(result("ae-msg", JSON.stringify({ id: "#131", sessionId: "tests", title: "Add sync protocol tests", bot: "Bob" }), 0), then + 5000),
+    at2(call("ae-wait", "mcp__aegis-main__wait_for", { label: "checks on PR 12", pr: "acme/coworker#12" }, 0), then + 6000),
+    at2(result("ae-wait", JSON.stringify({ waitId: "w1", label: "checks on PR 12" }), 0), then + 7000),
+    at2(call("ae-list", "mcp__aegis-main__list_tasks", {}, 0), then + 7500),
+    at2(result("ae-list", "[]", 0), then + 7600),
+    at2(assistant([{ type: "text", text: "Started [Fix login redirect](aegis://sessions/design) on Codex and asked Bob for the tests. I'll tell you when the checks on PR 12 are through." }], 0), then + 9000),
+    told("ae-report", "Task report: Fix login redirect", then + day),
+    at2(assistant([{ type: "text", text: "The redirect fix is ready for you to review: it reads the target before the session refresh clears it." }], 0), then + day + 2000),
+    told("ae-over", "Waits over: checks on PR 12", then + day + 20 * minute),
+    at2(assistant([{ type: "text", text: "The checks on PR 12 passed." }], 0), then + day + 20 * minute + 2000),
+  ];
+  for (const [id, number] of [["design", 128], ["tests", 131], ["deps", 132], ["stream", 127]]) {
+    const listed = sessions.find((entry) => entry.id === id);
+    if (listed) listed.number = number;
+  }
 }
 // Waiting requests by toolUseId: a command approval, a question and a plan, and a workflow member's command.
 const pending = new Set(["check", "ask", "plan", "pick", "wf-approve"]);
+// One bot with a task it was given and one it started itself. Made once: a poll that
+// finds nothing changed must get the same list.
+const fixtureBots = {
+  bots: [{ id: "bot-bob", sessionId: "bob", name: "Bob", role: "Developer", avatarShape: "squircle", avatarColor: "blue" }],
+  tasks: [{ botId: "bot-bob", sessionId: "tests", givenBy: "aegis" }],
+  parents: new Map([["deps", "bob"]]),
+  mainBotSessionId: "aegis",
+  waits: [
+    {
+      id: "w1", label: "checks on PR 12", kind: "pr", target: "acme/coworker#12", url: null, waitsFor: "checks pass or fail", by: null, expiresAt: null,
+      status: "delivered", createdAt: Date.now() - 26 * 60 * minute, checkedAt: Date.now() - 3 * 60 * minute, problem: null, stands: null,
+      ended: { at: Date.now() - 3 * 60 * minute, summary: "checks passed" }, facts: ["3 of 3 checks passed", "No review requested changes"], readAt: Date.now() - 3 * 60 * minute,
+    },
+  ],
+  // The plan the "Rate-limit the public API" task prepared waits to be started.
+  workflowCards: ["wf-plan"],
+};
 const runtime = {
   // "development" lets the Aegis Dev simulator build pair with it.
   environment: process.env.AEGIS_FIXTURE_ENVIRONMENT || "fixture",
@@ -307,13 +351,7 @@ const runtime = {
     kind: /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : "file",
   }),
   sessions: () => sessions,
-  // One bot with a task it was given and one it started itself.
-  bots: () => ({
-    bots: [{ id: "bot-bob", sessionId: "bob", name: "Bob", role: "Developer", avatarShape: "squircle", avatarColor: "blue" }],
-    tasks: [{ botId: "bot-bob", sessionId: "tests" }],
-    parents: new Map([["deps", "bob"]]),
-    mainBotSessionId: "aegis",
-  }),
+  bots: () => fixtureBots,
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),
   memberSession: workflows.memberSession,

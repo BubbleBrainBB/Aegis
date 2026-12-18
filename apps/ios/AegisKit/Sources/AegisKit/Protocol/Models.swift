@@ -68,6 +68,13 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let botId: String?
     /// Where the task stands, as the desktop worked it out (newer Macs); see `TaskState`.
     public let state: String?
+    /// The task's number on its Mac (`#128`).
+    public let number: Int?
+    /// Who gave a bot this task, when Aegis or an automation did.
+    public let giver: String?
+
+    /// "#128", the handle the person and the bots name a task by.
+    public var numberLabel: String? { number.map { "#\($0)" } }
     public let settings: RemoteTaskSettings?
     /// Pinned in the desktop sidebar.
     public let pinned: Bool?
@@ -75,6 +82,29 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var isPinned: Bool { pinned == true }
     public var isRunning: Bool { runId != nil || status == "running" || status == "stopping" }
     public var isFailed: Bool { status == "error" || status == "failed" }
+}
+
+/// Something the Aegis conversation waits for (src/shared/remote/protocol.ts RemoteWait).
+public struct RemoteWait: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public struct Ended: Codable, Equatable, Hashable, Sendable {
+        public let at: Double
+        public let summary: String
+    }
+    public let id: String
+    public let label: String
+    /// time, pr, run
+    public let kind: String
+    public let target: String
+    /// waiting, fired, delivered, cancelled, expired
+    public let status: String
+    public let stands: String?
+    public let by: Double?
+    public let problem: String?
+    public let ended: Ended?
+    public let facts: [String]?
+    public let readAt: Double?
+
+    public var isWaiting: Bool { status == "waiting" }
 }
 
 /// A bot on the Mac, as the desktop sidebar lists it (src/shared/remote/protocol.ts RemoteBot).
@@ -234,6 +264,10 @@ public struct RemoteSnapshot: Codable, Equatable, Sendable {
     public var bots: [RemoteBot]?
     /// The Aegis conversation, when the Mac lists it.
     public var mainBotSessionId: String?
+    /// What the Aegis conversation waits for, and waits that ended lately.
+    public var waits: [RemoteWait]?
+    /// Tasks whose workflow waits to be started: cards in the Aegis conversation.
+    public var workflowCards: [String]?
     /// Workflows the listed chats started (newer Macs). Passed to the shared JS as they are.
     public var workflows: [JSONValue]?
     /// The workflows' member and planner sessions: off the task list, opened from a workflow.
@@ -285,6 +319,8 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let permissions: [RemotePermission]
     public let bots: [RemoteBot]?
     public let mainBotSessionId: String?
+    public let waits: [RemoteWait]?
+    public let workflowCards: [String]?
     public let workflows: [JSONValue]?
     public let members: [RemoteSession]?
 }

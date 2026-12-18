@@ -157,6 +157,8 @@ struct WorkBlockView: View {
             }
             // A folded turn keeps its workflows in view: they are part of the answer.
             ForEach(work.pinned) { board in WorkflowBoardView(board: board, chatId: chatId) }
+            // And what Aegis did with tasks and waits: chips and lines of their own.
+            ForEach(work.actions) { group in row(group) }
         }
         .animation(.snappy(duration: 0.25), value: work.defaultExpanded)
     }
@@ -169,6 +171,8 @@ struct WorkBlockView: View {
             WorkflowBoardView(board: board, chatId: chatId)
         case .thinking(_, let label, let active, let text, let interrupted):
             ThinkingRow(label: label, active: active, text: text, interrupted: interrupted)
+        case .botAction(let action):
+            BotActionView(action: action, chatId: chatId)
         case .fold(_, let summary):
             // Opening one opens the whole trace, as on the desktop.
             TraceToggle(label: summary, open: $liveOpen)

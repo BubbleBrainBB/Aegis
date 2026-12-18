@@ -131,6 +131,26 @@ assert.deepEqual(state.sessions.map((s) => s.id), ["aegis", "bob", "task", "free
 assert.equal(state.sessions.find((s) => s.id === "free").state, "review", "where a task stands goes with it");
 assert.equal("state" in task, false);
 
+// What the Aegis conversation draws: who gave a bot its task, its waits and the tasks whose workflow waits to start.
+sources = {
+  ...sources,
+  tasks: [{ botId: "bob-bot", sessionId: "task", givenBy: "aegis" }],
+  waits: [
+    { id: "w1", label: "checks on PR 12", kind: "pr", target: "o/r#12", url: "https://example.test", waitsFor: "checks", by: null, expiresAt: null, status: "waiting", createdAt: 1, checkedAt: 2, problem: null, stands: "2 of 3 passed", ended: null, facts: [], readAt: null },
+  ],
+  workflowCards: ["task", "not-listed"],
+};
+state = await snapshot();
+assert.equal(state.sessions.find((s) => s.id === "task").giver, "Aegis");
+assert.deepEqual(state.waits, [{ id: "w1", label: "checks on PR 12", kind: "pr", target: "o/r#12", status: "waiting", stands: "2 of 3 passed", by: null, problem: null, ended: null, facts: [], readAt: null }]);
+assert.deepEqual(state.workflowCards, ["task"], "only tasks the phone lists");
+// Without the Aegis conversation in the list, its waits and cards stay on the Mac.
+sources = { ...sources, mainBotSessionId: null };
+state = await snapshot();
+assert.equal("waits" in state, false);
+assert.equal("workflowCards" in state, false);
+sources = { ...sources, mainBotSessionId: "aegis", tasks: [], waits: [], workflowCards: [] };
+
 // Taken out from under the bot: it is nobody's again.
 const owned = state.revision;
 sources = { ...sources, parents: new Map() };

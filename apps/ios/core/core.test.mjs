@@ -422,7 +422,10 @@ test("prompts the workflow sent are not user bubbles; result blocks fold", () =>
       answer("a1", "Fixed the redirect.\n\n" + result, 2000),
       sent("e1", "Workflow: Codex finished implement", "event", 3000),
       sent("e2", "Workflow finished · result sent to this chat", "event", 4000),
+      // A result delivered back draws nothing, as on the desktop: the answer says what came of it.
       sent("f1", "Follow-up result: Update the docs", "follow-up", 5000),
+      sent("f2", "Task report: Fix login", "follow-up", 5500),
+      sent("f3", "Follow-up task: Update the docs", "follow-up", 6000),
     ],
     running: false,
     status: "idle",
@@ -434,4 +437,50 @@ test("prompts the workflow sent are not user bubbles; result blocks fold", () =>
   assert.deepEqual([model.items[2].text, model.items[2].style], ["Workflow: Codex finished implement", "center"]);
   assert.deepEqual([model.items[3].text, model.items[3].style], ["Update the docs", "chip"]);
   assert.equal(model.lastAnswerText, "Fixed the redirect.");
+});
+
+test("the Aegis conversation: task and wait calls are lines of their own, quiet turns draw no trace", () => {
+  const use = (uuid, id, name, input, createdAt) => ({ id: uuid, role: "assistant", text: "", raw: { type: "assistant", uuid, createdAt, message: { content: [{ type: "tool_use", id, name, input }] } } });
+  const day = 86_400_000;
+  const t = Date.now() - 2 * day;
+  const sent = (uuid, text, createdAt) => ({ id: uuid, role: "user", text, raw: { type: "user_prompt", uuid, prompt: text, workflowPrompt: "follow-up", createdAt } });
+  const messages = [
+    prompt("p1", "Fix the login redirect and tell Bob to review it.", t),
+    use("u1", "s1", "mcp__aegis-main__start_task", { title: "Fix login redirect", prompt: "A long brief that must not be shown as the row." }, t + 1000),
+    toolResult("r1", "s1", JSON.stringify({ id: "#128", sessionId: "11111111-1111-4111-8111-111111111111", title: "Fix login redirect", agent: "Codex", bot: "Bob" }), t + 2000),
+    use("u2", "m1", "mcp__aegis-main__message_task", { task: "#128", message: "Please also add a test." }, t + 3000),
+    toolResult("r2", "m1", JSON.stringify({ sessionId: "11111111-1111-4111-8111-111111111111", title: "Fix login redirect" }), t + 4000),
+    use("u3", "w1", "mcp__aegis-main__wait_for", { label: "checks on PR 12", pr: "owner/repo#12" }, t + 5000),
+    toolResult("r3", "w1", JSON.stringify({ waitId: "w3", label: "checks on PR 12" }), t + 6000),
+    use("u4", "l1", "mcp__aegis-main__list_tasks", {}, t + 6500),
+    toolResult("r4", "l1", "[]", t + 6600),
+    answer("a1", "Started it and asked Bob for a test.", t + 7000),
+    sent("f1", "Task report: Fix login redirect", t + day),
+    answer("a2", "The redirect is fixed.", t + day + 1000),
+    sent("f2", "Waits over: checks on PR 12", t + day + 5000),
+    answer("a3", "The checks passed.", t + day + 6000),
+  ];
+  const main = call("renderSession", { messages, running: false, status: "idle", role: "main" });
+  assert.deepEqual(main.items.map((i) => i.kind), ["day", "user", "work", "answer", "day", "answer", "waitOver", "answer"]);
+  assert.equal(main.items[0].first, true);
+  assert.equal(main.items[4].first, false);
+  assert.deepEqual(main.items[6].labels, ["checks on PR 12"]);
+  const work = main.items[2].work;
+  // No "Worked for" and no lookup row: only what it did with tasks and waits.
+  assert.equal(work.label, null);
+  assert.deepEqual(work.groups.map((g) => [g.kind, g.action, g.phase, g.verb, g.name]), [
+    ["botAction", "start", "done", "", "Fix login redirect"],
+    ["botAction", "message", "done", "sent to", "Fix login redirect"],
+    ["botAction", "wait", "done", "Waiting for", "checks on PR 12"],
+  ]);
+  assert.deepEqual([work.groups[0].sessionId, work.groups[0].number, work.groups[0].agent, work.groups[0].bot], ["11111111-1111-4111-8111-111111111111", "#128", "Codex", "Bob"]);
+  assert.deepEqual([work.groups[1].number, work.groups[2].waitId, work.groups[2].waitKind], ["#128", "w3", "pr"]);
+
+  // An ordinary chat keeps its trace and names no days; the delivered report still draws nothing.
+  const plain = call("renderSession", { messages, running: false, status: "idle" });
+  assert.ok(!plain.items.some((i) => i.kind === "day"));
+  const trace = plain.items.find((i) => i.kind === "work").work;
+  assert.match(trace.label, /^Worked for|previous message/);
+  assert.equal(trace.actions.length, 3);
+  assert.ok(!plain.items.some((i) => i.kind === "notice" && /Task report/.test(i.text)));
 });

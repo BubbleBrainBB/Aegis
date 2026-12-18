@@ -21,6 +21,21 @@ import {
 } from "../../../src/ui/utils/workstream-stages";
 import type { ChangeRecord } from "../../../src/ui/utils/change-records";
 import { getLiveTraceRows, getTurnActivity } from "../../../src/ui/utils/live-trace";
+import { isMainBotQuietWork } from "../../../src/ui/utils/follow-up-entries";
+import { conversationTimeLabel, timeStarts } from "../../../src/ui/utils/conversation-days";
+import { isDeliveredResultLabel } from "../../../src/shared/follow-up";
+import { BOT_CREATED_LABEL } from "../../../src/shared/bots";
+import { parseSessionReference } from "../../../src/shared/session-links";
+import {
+  MAIN_BOT_TASK_STATUS_LABELS,
+  isMainBotTaskActionToolName,
+  mainBotStatusOf,
+  mainBotToolKind,
+  mainBotWaitTitles,
+  mainBotWorkflowCalledOff,
+  parseMainBotTaskResult,
+  parseMainBotWaitResult,
+} from "../../../src/shared/main-bot";
 import { buildTurnChangeContext, type TurnChangeSummary } from "../../../src/ui/utils/turn-change-records";
 import { buildTranscript, type Transcript } from "./transcript";
 import { isStartWorkflowToolName, WORKFLOW_REPORT_SUFFIX } from "../../../src/shared/workflow";
@@ -66,6 +81,8 @@ export type WorkGroup =
   | { kind: "thinking"; id: string; label: string; active: boolean; text: string; interrupted: boolean }
   /** Steps a running turn has folded away; its line says what they came to. */
   | { kind: "fold"; id: string; summary: string }
+  /** Something the Aegis conversation did with a task or a wait: a chip or a line of its own, not a subagent lane. */
+  | ({ kind: "botAction"; id: string } & BotAction)
   | { kind: "compaction"; id: string; inProgress: boolean; label: string }
   | {
       kind: "stages";
@@ -79,6 +96,35 @@ export type WorkGroup =
       thinking: boolean;
       stages: Stage[];
     };
+/**
+ * A task the main bot started, wrote to, stopped, marked or let a workflow of
+ * start, or a wait it set or called off, as the desktop words it
+ * (MainBotTaskLine, MainBotWaitLine). The phone reads the task's live title
+ * and state from its own list by `sessionId`, and a wait's by `waitId`.
+ */
+export interface BotAction {
+  action: "start" | "message" | "stop" | "status" | "workflow" | "wait" | "unwait";
+  phase: "pending" | "failed" | "done";
+  /** The words before the name: "Stopped", "Marked", "Waiting for", "sent to". */
+  verb: string;
+  /** The task's title or the wait's label, as the call or its result names it. */
+  name: string;
+  sessionId: string | null;
+  /** The task's short reference (#128), when the call or its result gives one. */
+  number: string | null;
+  agent: string | null;
+  /** The bot that does the task, by name. */
+  bot: string | null;
+  device: string | null;
+  /** A fact after the name: "Ready for review", "already merged". */
+  meta: string;
+  /** Why it failed, for the person. */
+  reason: string | null;
+  waitId: string | null;
+  waitKind: "time" | "pr" | "run" | null;
+  /** stop, play, review, done, cancel, warning, check: the line's icon when it is not a wait's. */
+  icon: string;
+}
 export interface WorkBlock {
   /** "Worked for 1m 12s" / "3 previous messages"; null when the block can't collapse. */
   label: string | null;
@@ -96,12 +142,20 @@ export interface WorkBlock {
   folded: WorkGroup[] | null;
   /** The one thing a running turn is doing now ("Thinking…", a step's label); null when settled. */
   status: { label: string; waiting: boolean } | null;
+  /** What the Aegis conversation did with tasks and waits in a turn that folds: kept in view under it. */
+  actions: WorkGroup[];
 }
 export type SessionItem =
   | { kind: "user"; id: string; prompt: string; attachments: { id: string; name: string; image: boolean }[] }
   | { kind: "answer"; id: string; markdown: string; streaming: boolean; result: string | null }
   /** A step a workflow or follow-up drove in this chat: a notice, not the user's words. */
   | { kind: "notice"; id: string; text: string; style: "center" | "chip" }
+  /** Waits of the Aegis conversation that ended and brought it back: one line each. */
+  | { kind: "waitOver"; id: string; labels: string[] }
+  /** The day and time the rows below were written, in the Aegis and bot conversations. */
+  | { kind: "day"; id: string; label: string; first: boolean }
+  /** A workflow one of the Aegis conversation's tasks prepared, waiting for the person to start it. */
+  | { kind: "workflowCard"; id: string; taskId: string; board: WorkflowBoard }
   /** The task a workflow or parent chat handed this session, folded to one line. */
   | { kind: "brief"; id: string; title: string; markdown: string }
   | { kind: "plan"; id: string; markdown: string }
@@ -273,6 +327,66 @@ function stageModel(stage: WorkstreamStage): Stage {
   };
 }
 
+const inputField = (input: unknown, name: string): string => {
+  const value = input && typeof input === "object" ? (input as Record<string, unknown>)[name] : null;
+  return typeof value === "string" ? value.trim() : "";
+};
+const isBotActionEntry = (entry: WorkstreamEntry): entry is TaskEntry => entry.type === "task" && isMainBotTaskActionToolName(entry.toolName);
+
+/** The desktop's wording of one main-bot task or wait call (MainBotTaskLine.tsx, MainBotWaits.tsx). */
+function botAction(entry: TaskEntry): WorkGroup {
+  const action = mainBotToolKind(entry.toolName) ?? "start";
+  const resultText = entry.result ? getToolResultOutputContent(entry.result) : null;
+  const failed = entry.status === "error" || entry.result?.is_error === true;
+  const pending = !entry.result && entry.status !== "error";
+  const phase = pending ? "pending" : failed ? "failed" : "done";
+  const input = entry.block.input;
+  const base = { kind: "botAction" as const, id: entry.id, action, phase, sessionId: null, number: null, agent: null, bot: null, device: null, meta: "", reason: failed ? resultText : null, waitId: null, waitKind: null } satisfies Partial<WorkGroup>;
+  if (action === "wait" || action === "unwait") {
+    const result = failed ? {} : parseMainBotWaitResult(resultText);
+    const name = result.label || inputField(input, "label") || inputField(input, "wait") || "something";
+    const waitKind = inputField(input, "pr") ? "pr" : inputField(input, "run") ? "run" : "time";
+    if (action === "unwait")
+      return { ...base, name, waitKind, verb: pending ? "Calling off the wait for" : failed ? "Could not call off the wait for" : "Called off the wait for", icon: "cancel" };
+    if (pending) return { ...base, name, waitKind, verb: "Setting a wait for", icon: "clock" };
+    if (failed) return { ...base, name, waitKind, verb: "Could not wait for", icon: "warning" };
+    // What was asked for had already happened: nothing waits.
+    if (!result.waitId) return { ...base, name, waitKind, verb: "No wait needed for", meta: result.already ? `already ${result.already}` : "", icon: "check" };
+    return { ...base, name, waitKind, waitId: result.waitId, verb: "Waiting for", icon: "clock" };
+  }
+  const result = failed ? {} : parseMainBotTaskResult(resultText);
+  const raw = inputField(input, "task");
+  const linked = raw ? parseSessionReference(raw) : null;
+  const numbered = /^#?(\d{1,9})$/.exec(raw);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw) ? raw.toLowerCase() : null;
+  const task = {
+    ...base,
+    sessionId: result.sessionId || linked?.sessionId || uuid || null,
+    number: result.id && /^#\d+$/.test(result.id) ? result.id : numbered ? `#${numbered[1]}` : null,
+    name: result.title || inputField(input, "title") || linked?.label || (numbered ? `#${numbered[1]}` : uuid || linked ? "" : raw) || "a task",
+    agent: result.agent ?? null,
+    bot: result.bot ?? null,
+    device: result.device ?? null,
+  };
+  if (action === "start") return { ...task, verb: pending ? "Starting" : failed ? "Task not started" : "", icon: failed ? "warning" : "play" };
+  if (action === "message") return { ...task, verb: pending ? "sending to" : failed ? "could not send to" : "sent to", icon: "message" };
+  if (action === "status") {
+    const status = mainBotStatusOf(input);
+    return { ...task, verb: pending ? "Marking" : failed ? "Could not mark" : "Marked", meta: failed || !status ? "" : MAIN_BOT_TASK_STATUS_LABELS[status], icon: status === "review" ? "review" : "done" };
+  }
+  if (action === "workflow") {
+    const calledOff = mainBotWorkflowCalledOff(input);
+    return {
+      ...task,
+      verb: calledOff
+        ? pending ? "Calling off the workflow of" : failed ? "Could not call off the workflow of" : "Called off the workflow of"
+        : pending ? "Starting the workflow of" : failed ? "Could not start the workflow of" : "Started the workflow of",
+      icon: calledOff ? "stop" : "play",
+    };
+  }
+  return { ...task, verb: pending ? "Stopping" : failed ? "Could not stop" : "Stopped", icon: "stop" };
+}
+
 type Records = Map<string, ChangeRecord[]>;
 
 function stagesGroup(entries: WorkstreamEntry[], isLatestRunning: boolean, records: Records): WorkGroup {
@@ -306,7 +420,7 @@ function boardFor(entry: TaskEntryLike, context: WorkflowContext): WorkflowBoard
   return workflowBoard(entry.block.id, resultText, entry.status === "error" || entry.result?.is_error === true, context);
 }
 
-function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, transcript: Transcript, defaultExpanded: boolean, allowCollapse: boolean, records: Records, context: WorkflowContext): WorkBlock | null {
+function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, transcript: Transcript, defaultExpanded: boolean, allowCollapse: boolean, records: Records, context: WorkflowContext, mainBot = false): WorkBlock | null {
   const live = running && active;
   const model = createBatchWorkstreamModel({
     messages: group.messages,
@@ -340,7 +454,7 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
   };
   for (const entry of entries) {
     // A workflow board is its own block in the trace, like the desktop's.
-    if (entry.type === "compaction" || entry.type === "note" || entry.type === "thinking" || isWorkflowCall(entry)) {
+    if (entry.type === "compaction" || entry.type === "note" || entry.type === "thinking" || isWorkflowCall(entry) || isBotActionEntry(entry)) {
       flush();
       raw.push({ single: entry });
     } else buffer.push(entry);
@@ -354,7 +468,11 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
       return;
     }
     const entry = g.single;
-    if (isWorkflowCall(entry)) {
+    const acts: boolean = isBotActionEntry(entry);
+    if (acts) {
+      // A turn that folds keeps them in view under it instead.
+      if (!canCollapse) groups.push(botAction(entry as TaskEntry));
+    } else if (isWorkflowCall(entry)) {
       // A collapsed turn draws it outside the trace instead.
       if (!canCollapse) groups.push({ kind: "workflow", id: entry.id, board: boardFor(entry, context) });
     } else if (entry.type === "compaction") {
@@ -383,6 +501,13 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
   const last = raw[raw.length - 1];
   return { groups, endsInRun: !!last && "run" in last };
   };
+  const actions = model.entries.filter(isBotActionEntry).map(botAction);
+  // The Aegis conversation draws no trace for a finished turn that only looked things up
+  // and handed tasks out (isMainBotQuietWork): its chips and lines say what it did.
+  if (mainBot && !live && !stopped && isMainBotQuietWork(group.messages, transcript.toolResultsMap)) {
+    if (!actions.length) return null;
+    return { label: null, stoppedLabel: null, defaultExpanded: true, groups: actions, pinned: [], working: false, folded: null, status: null, actions: [] };
+  }
   const whole = build(model.entries, true);
   // A running turn folds as on the desktop (utils/live-trace.ts): what is not shown collapses into fold lines.
   let folded: WorkGroup[] | null = null;
@@ -412,6 +537,7 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
     working: runningModel && !whole.endsInRun && !model.entries.some(isPendingEntry),
     folded,
     status: activity ? { label: activity.label, waiting: activity.kind === "waiting" } : null,
+    actions: canCollapse ? actions : [],
   };
 }
 
@@ -443,9 +569,14 @@ function turnCardsByTimelineIndex(transcript: Transcript, turns: TurnChangeSumma
  * draws it. The run's closing report has no row: its board says how it ended.
  */
 function promptRow(id: string, text: string, kind: string): SessionItem | null {
-  if (kind === "event") return text.endsWith(WORKFLOW_REPORT_SUFFIX) ? null : { kind: "notice", id, text, style: "center" };
+  if (kind === "event") return text.endsWith(WORKFLOW_REPORT_SUFFIX) || text === BOT_CREATED_LABEL ? null : { kind: "notice", id, text, style: "center" };
   if (kind === "task") return { kind: "brief", id, title: "Task from workflow", markdown: text };
   if (kind === "sub-session") return { kind: "brief", id, title: "Task from the parent chat", markdown: text };
+  // A result Aegis delivered to the conversation that handed the work out: the card
+  // that sent it shows how it stands, and the answer says what came back.
+  if (kind === "follow-up" && isDeliveredResultLabel(text)) return null;
+  const waits = kind === "follow-up" ? mainBotWaitTitles(text) : null;
+  if (waits) return { kind: "waitOver", id, labels: waits };
   // Follow-up results and tasks: a chip naming what the reply answers.
   const match = /^(?:Follow-up|Sub-session) (?:results?|task): ([\s\S]*)$/.exec(text);
   return { kind: "notice", id, text: match ? match[1] : text, style: "chip" };
@@ -458,6 +589,10 @@ export function renderSession(
   status: string,
   transcript: Transcript = buildTranscript(messages, running),
   context: WorkflowContext = NO_WORKFLOWS,
+  /** The Aegis conversation ("main") or a bot's own ("bot"): they run on for days and draw their own rows. */
+  role: "main" | "bot" | null = null,
+  /** Tasks whose workflow waits to be started; the Aegis conversation shows a card for each under its last answer. */
+  cards: string[] = [],
 ): SessionModel {
   const items: SessionItem[] = [];
   const used = new Set<string>();
@@ -483,11 +618,17 @@ export function renderSession(
         files: turn.records.map((r) => ({ path: r.filePath, additions: r.addedLines, deletions: r.removedLines, diff: r.diffContent })),
       });
     };
+    // Where each timeline item's rows start in `items`, and when it was written: the
+    // day dividers go above the first thing drawn on each day and after a quiet hour.
+    const drawn: { at: number | undefined; index: number }[] = [];
     transcript.items.forEach((item, timelineIndex) => {
       // The desktop's per-turn changes card follows the turn's last item.
       if (timelineIndex > 0) pushCard(timelineIndex - 1);
+      const before = items.length;
+      const written = item.type === "work" ? (item.group.messages[0] as { createdAt?: number } | undefined)?.createdAt : (item.message as { createdAt?: number }).createdAt;
+      drawn.push({ at: written, index: before });
       if (item.type === "work") {
-        const work = workBlock(item.group, item.active, running, transcript, item.defaultExpanded, item.canCollapse !== false, records, context);
+        const work = workBlock(item.group, item.active, running, transcript, item.defaultExpanded, item.canCollapse !== false, records, context, role === "main");
         // Ids from the first message survive "load earlier", unlike the index-based group id.
         const first = item.group.messages[0] as { uuid?: string } | undefined;
         if (work) items.push({ kind: "work", id: unique("work:" + (first?.uuid ?? item.group.id)), work });
@@ -513,6 +654,16 @@ export function renderSession(
       }
     });
     pushCard(transcript.items.length - 1);
+    if (role) {
+      // Only what drew a row names a day (a hidden report or a quiet turn does not).
+      const starts = timeStarts(drawn.map((entry, i) => ((drawn[i + 1]?.index ?? items.length) > entry.index ? entry.at : undefined)));
+      const now = Date.now();
+      [...starts.entries()]
+        .sort((a, b) => b[0] - a[0])
+        .forEach(([i, at], order, all) => {
+          items.splice(drawn[i].index, 0, { kind: "day", id: unique(`day:${at}`), label: conversationTimeLabel(at, now), first: order === all.length - 1 });
+        });
+    }
     const lastItem = transcript.items[transcript.items.length - 1];
     const liveWork = lastItem?.type === "work" && lastItem.active;
     if (running && transcript.partialText && !liveWork)
@@ -535,6 +686,20 @@ export function renderSession(
       else if (m.role === "assistant") items.push({ kind: "answer", id: unique(m.id), markdown: m.text, streaming: m.streaming === true, result: null });
     }
     if (running) items.push(working);
+  }
+
+  if (role === "main" && !running) {
+    for (const taskId of cards) {
+      for (const run of context.workflows) {
+        if (run.parent?.sessionId !== taskId || run.status !== "awaiting_confirmation") continue;
+        items.push({
+          kind: "workflowCard",
+          id: unique("card:" + run.id),
+          taskId,
+          board: workflowBoard(run.parent.toolUseId ?? run.id, JSON.stringify({ workflowId: run.id }), false, context),
+        });
+      }
+    }
   }
 
   const lastAnswer = [...transcript.messages].reverse().find((m) => m.type === "assistant" && textOf(m).trim());

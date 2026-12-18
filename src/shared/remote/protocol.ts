@@ -334,6 +334,10 @@ export interface RemoteSession {
    * this can be a moment behind them.
    */
   state?: RemoteTaskState;
+  /** Newer Macs: the task's number on that Mac (`#128`), the handle the person and the bots name it by. */
+  number?: number;
+  /** Newer Macs: who gave a bot this task, when Aegis or an automation did ("Aegis", the automation's name). */
+  giver?: string;
   /** The session's current agent settings, used as follow-up defaults. */
   settings?: RemoteTaskSettings;
   /**
@@ -397,6 +401,8 @@ export interface RemoteSnapshot {
   permissions: RemotePermission[];
   bots?: RemoteBot[];
   mainBotSessionId?: string;
+  waits?: RemoteWait[];
+  workflowCards?: string[];
   workflows?: RemoteWorkflow[];
   members?: RemoteSession[];
   sessionId?: string;
@@ -434,6 +440,30 @@ export interface RemoteBot {
   avatarShape: string;
   avatarColor: string;
 }
+/**
+ * Something the Aegis conversation waits for (a time, a pull request, an
+ * Actions run), as its lines in that conversation show it.
+ */
+export interface RemoteWait {
+  /** `w12`, as the wait_for call's result names it. */
+  id: string;
+  label: string;
+  kind: "time" | "pr" | "run";
+  /** `owner/repo#12`; empty for a time alone. */
+  target: string;
+  status: "waiting" | "fired" | "delivered" | "cancelled" | "expired";
+  /** How what it waits for stood at the last look, in a few words. */
+  stands: string | null;
+  /** Its deadline, when it has one. */
+  by: number | null;
+  /** Why it cannot be looked at now. */
+  problem: string | null;
+  /** How it ended, once it has. */
+  ended: { at: number; summary: string } | null;
+  /** What Aegis read from GitHub when it ended, line by line, and when. */
+  facts: string[];
+  readAt: number | null;
+}
 /** The session list part of a snapshot, as an event carries it. */
 export interface RemoteState {
   projects: RemoteProject[];
@@ -446,6 +476,10 @@ export interface RemoteState {
   bots?: RemoteBot[];
   /** Newer Macs: the Aegis conversation (the main bot), when it is listed. */
   mainBotSessionId?: string;
+  /** Newer Macs, with the Aegis conversation listed: what it waits for, and waits that ended lately. */
+  waits?: RemoteWait[];
+  /** Newer Macs: the listed tasks whose workflow waits for the person to start it, which the Aegis conversation shows as cards. */
+  workflowCards?: string[];
   /** Newer Macs: workflows the listed chats started, newest first. */
   workflows?: RemoteWorkflow[];
   /**

@@ -5993,6 +5993,8 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
         tasks: service.tasks(),
         parents: followUps?.parents() ?? new Map(),
         mainBotSessionId: mainBotSession()?.id ?? null,
+        waits: mainBotWaits(),
+        workflowCards: mainBotWorkflowCards().tasks,
       };
     },
     start: async (project, provider, prompt, extras) => {

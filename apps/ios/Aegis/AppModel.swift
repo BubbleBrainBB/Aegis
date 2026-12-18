@@ -147,6 +147,26 @@ final class AppModel {
         guard let snapshot = owner(ofSession: session.id)?.snapshot else { return nil }
         return snapshot.bot(ofConversation: session.id) ?? snapshot.bots?.first { $0.id == session.botId }
     }
+    /// "main" for the Aegis conversation, "bot" for a bot's own; nil for a task.
+    func role(ofSession id: String) -> String? {
+        guard let snapshot = owner(ofSession: id)?.snapshot else { return nil }
+        if snapshot.mainBotSessionId == id { return "main" }
+        return snapshot.bot(ofConversation: id) == nil ? nil : "bot"
+    }
+    /// A bot of the Mac a conversation is on, by its name (a tool result names it so).
+    func bot(named name: String, in chatId: String) -> RemoteBot? {
+        owner(ofSession: chatId)?.snapshot?.bots?.first { $0.name == name }
+    }
+    /// One of the Aegis conversation's waits, as its Mac says it stands.
+    func wait(_ id: String, in chatId: String) -> RemoteWait? {
+        owner(ofSession: chatId)?.snapshot?.waits?.first { $0.id == id }
+    }
+    /// The latest wait with this label that has ended.
+    func endedWait(labelled label: String, in chatId: String) -> RemoteWait? {
+        owner(ofSession: chatId)?.snapshot?.waits?
+            .filter { $0.label == label && !$0.isWaiting }
+            .max { ($0.ended?.at ?? 0) < ($1.ended?.at ?? 0) }
+    }
     /// What stands under a conversation's title: a bot's role, "Manager" for the Aegis
     /// conversation, and the project for any other task.
     func placeName(of session: RemoteSession) -> String? {

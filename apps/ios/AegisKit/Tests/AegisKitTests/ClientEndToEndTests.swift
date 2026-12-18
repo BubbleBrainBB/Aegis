@@ -94,6 +94,12 @@ import Testing
         #expect(Set(snapshot.tasks(of: bob).map(\.id)) == ["tests", "deps"])
         #expect(!snapshot.unownedSessions.contains { ["aegis", "bob", "tests", "deps"].contains($0.id) })
         #expect(snapshot.unownedSessions.contains { $0.id == "stream" })
+        // What the Aegis conversation draws: its waits, the tasks whose workflow waits to start,
+        // who gave a bot its task, and task numbers.
+        #expect(snapshot.waits?.map(\.id) == ["w1"] && snapshot.waits?.first?.ended?.summary == "checks passed")
+        #expect(snapshot.workflowCards == ["wf-plan"])
+        let given = try #require(snapshot.session("tests"))
+        #expect(given.giver == "Aegis" && given.numberLabel == "#131")
         #expect(snapshot.sessions.contains { $0.id == "stream" && $0.handoffSourceProvider == "claude" })
         #expect(client.pairing?.invite == nil) // claimed invites are dropped after auth
         #expect(try secrets.get("identity") != nil)

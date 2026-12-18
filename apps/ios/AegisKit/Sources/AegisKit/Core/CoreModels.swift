@@ -40,6 +40,12 @@ public enum SessionItem: Decodable, Equatable, Sendable, Identifiable {
     case work(id: String, work: WorkBlock)
     case activity(id: String, steps: [Step])
     case working(id: String, label: String)
+    /// Waits of the Aegis conversation that ended and brought it back.
+    case waitOver(id: String, labels: [String])
+    /// The day and time the rows below were written (the Aegis and bot conversations).
+    case day(id: String, label: String, first: Bool)
+    /// A workflow one of the Aegis conversation's tasks prepared, waiting to be started.
+    case workflowCard(id: String, taskId: String, board: WorkflowBoard)
 
     public struct Step: Decodable, Equatable, Sendable, Identifiable {
         public let id: String
@@ -49,12 +55,12 @@ public enum SessionItem: Decodable, Equatable, Sendable, Identifiable {
     public var id: String {
         switch self {
         case .user(let id, _, _), .answer(let id, _, _, _), .notice(let id, _, _), .brief(let id, _, _), .plan(let id, _),
-             .changes(let id, _), .work(let id, _), .activity(let id, _), .working(let id, _):
+             .changes(let id, _), .work(let id, _), .activity(let id, _), .working(let id, _), .waitOver(let id, _), .day(let id, _, _), .workflowCard(let id, _, _):
             return id
         }
     }
 
-    private enum Keys: String, CodingKey { case kind, id, prompt, attachments, markdown, streaming, files, work, steps, label, result, text, style, title }
+    private enum Keys: String, CodingKey { case kind, id, prompt, attachments, markdown, streaming, files, work, steps, label, result, text, style, title, labels, first, taskId, board }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -70,6 +76,9 @@ public enum SessionItem: Decodable, Equatable, Sendable, Identifiable {
         case "changes": self = .changes(id: id, files: try c.decode([ChangedFile].self, forKey: .files))
         case "work": self = .work(id: id, work: try c.decode(WorkBlock.self, forKey: .work))
         case "activity": self = .activity(id: id, steps: try c.decode([Step].self, forKey: .steps))
+        case "waitOver": self = .waitOver(id: id, labels: try c.decode([String].self, forKey: .labels))
+        case "workflowCard": self = .workflowCard(id: id, taskId: try c.decode(String.self, forKey: .taskId), board: try c.decode(WorkflowBoard.self, forKey: .board))
+        case "day": self = .day(id: id, label: try c.decode(String.self, forKey: .label), first: (try? c.decode(Bool.self, forKey: .first)) ?? false)
         default: self = .working(id: id, label: (try? c.decode(String.self, forKey: .label)) ?? "Working")
         }
     }
@@ -89,13 +98,15 @@ public struct WorkBlock: Decodable, Equatable, Sendable {
     public let folded: [WorkGroup]?
     /// The one thing a running turn is doing now ("Thinking…", a step's label).
     public let status: Status?
+    /// What the Aegis conversation did with tasks and waits in a turn that folds: kept in view under it.
+    public let actions: [WorkGroup]
 
     public struct Status: Decodable, Equatable, Sendable {
         public let label: String
         public let waiting: Bool
     }
 
-    private enum Keys: String, CodingKey { case label, stoppedLabel, defaultExpanded, groups, pinned, working, folded, status }
+    private enum Keys: String, CodingKey { case label, stoppedLabel, defaultExpanded, groups, pinned, working, folded, status, actions }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         label = try c.decodeIfPresent(String.self, forKey: .label)
@@ -106,6 +117,7 @@ public struct WorkBlock: Decodable, Equatable, Sendable {
         working = try c.decode(Bool.self, forKey: .working)
         folded = try c.decodeIfPresent([WorkGroup].self, forKey: .folded)
         status = try c.decodeIfPresent(Status.self, forKey: .status)
+        actions = try c.decodeIfPresent([WorkGroup].self, forKey: .actions) ?? []
     }
 }
 
@@ -209,6 +221,8 @@ public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
     case thinking(id: String, label: String, active: Bool, text: String, interrupted: Bool)
     /// Steps a running turn has folded away; its line says what they came to.
     case fold(id: String, summary: String)
+    /// Something the Aegis conversation did with a task or a wait: a chip or a line of its own.
+    case botAction(BotAction)
     case compaction(id: String, inProgress: Bool, label: String)
     case stages(StageGroup)
 
@@ -216,6 +230,7 @@ public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
         switch self {
         case .note(let id, _, _), .thinking(let id, _, _, _, _), .fold(let id, _), .compaction(let id, _, _), .workflow(let id, _): return id
         case .stages(let group): return group.id
+        case .botAction(let action): return action.id
         }
     }
 
@@ -231,6 +246,8 @@ public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
                              interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false)
         case "fold":
             self = .fold(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary))
+        case "botAction":
+            self = .botAction(try BotAction(from: decoder))
         case "workflow":
             self = .workflow(id: try c.decode(String.self, forKey: .id), board: try c.decode(WorkflowBoard.self, forKey: .board))
         case "compaction":
@@ -239,6 +256,33 @@ public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
             self = .stages(try StageGroup(from: decoder))
         }
     }
+}
+
+/// A task the main bot started, wrote to, stopped, marked or let a workflow of start, or a
+/// wait it set or called off, in the desktop's words (apps/ios/core/session.ts BotAction).
+/// The task's live title and state are read from the list by `sessionId`, a wait's by `waitId`.
+public struct BotAction: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    /// start, message, stop, status, workflow, wait, unwait
+    public let action: String
+    /// pending, failed, done
+    public let phase: String
+    /// The words before the name: "Stopped", "Marked", "Waiting for", "sent to".
+    public let verb: String
+    public let name: String
+    public let sessionId: String?
+    /// The task's short reference (#128).
+    public let number: String?
+    public let agent: String?
+    /// The bot that does the task, by name.
+    public let bot: String?
+    public let device: String?
+    public let meta: String
+    public let reason: String?
+    public let waitId: String?
+    /// time, pr, run
+    public let waitKind: String?
+    public let icon: String
 }
 
 public struct StageGroup: Decodable, Equatable, Sendable {
