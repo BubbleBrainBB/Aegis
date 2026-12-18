@@ -133,7 +133,7 @@ export function AllPages({ pages }: { pages: PageInfo[] }) {
           data-drop-over={drag.over === TOP || undefined}
           {...drag.dropHere(TOP)}
         >
-          <h2 className="min-w-0 flex-1 truncate text-[20px] font-semibold leading-8 tracking-[-0.01em] text-[var(--text-primary)]">All Pages</h2>
+          <h1 className="min-w-0 flex-1 truncate text-[20px] font-semibold leading-8 tracking-[-0.01em] text-[var(--text-primary)]">All Pages</h1>
           <ViewSwitch view={view} onChange={setView} />
           {newPage}
         </div>

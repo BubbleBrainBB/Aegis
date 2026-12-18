@@ -49,14 +49,13 @@ export function PagesView({ codexModelConfig }: { codexModelConfig: CodexModelCo
           data-titlebar-seamless={page ? '' : undefined}
           data-scrolled={listScrolled || undefined}
         >
+          {/* The list of all pages names itself above its rows; its title row stays empty. */}
           {page ? (
             <>
               <div ref={setTitleHost} className="flex min-w-0 flex-1 items-center" />
               <div ref={setToolbarHost} className="flex flex-shrink-0 items-center" />
             </>
-          ) : (
-            <h1 className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">All Pages</h1>
-          )}
+          ) : null}
         </div>
       }
     >
