@@ -440,6 +440,7 @@ struct SessionView: View {
 struct UserBubble: View {
     let prompt: String
     var attachments: [Attachment] = []
+    @Environment(\.accent) private var accent
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
@@ -453,12 +454,15 @@ struct UserBubble: View {
                     }
                 }
             }
+            // In the Mac's theme accent, so what the person said stands apart from the replies.
             Text(prompt)
                 .font(.app(16))
                 .lineSpacing(5)
+                .foregroundStyle(accent.onColor)
+                .tint(accent.onColor)
                 .textSelection(.enabled)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(Color.fill2, in: .rect(cornerRadius: 22))
+                .background(accent.color, in: .rect(cornerRadius: 22))
         }
         .frame(maxWidth: 320, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -523,6 +527,7 @@ private struct ItemView: View, Equatable {
 
 /// One line that opens onto text the agents exchanged: a workflow task or result.
 private struct Folded: View {
+    @Environment(\.accent) private var accent
     let title: String
     let text: String
     let mono: Bool
@@ -536,7 +541,7 @@ private struct Folded: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.app(10, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0))
-                    if let icon { Image(systemName: icon).font(.app(12)).foregroundStyle(Color.accent) }
+                    if let icon { Image(systemName: icon).font(.app(12)).foregroundStyle(accent.color) }
                     Text(title)
                 }
                 .font(.app(13)).foregroundStyle(Color.text3)

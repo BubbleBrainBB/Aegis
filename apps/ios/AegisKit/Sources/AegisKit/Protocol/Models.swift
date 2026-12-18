@@ -268,6 +268,8 @@ public struct RemoteSnapshot: Codable, Equatable, Sendable {
     public var waits: [RemoteWait]?
     /// Tasks whose workflow waits to be started: cards in the Aegis conversation.
     public var workflowCards: [String]?
+    /// The Mac's theme accent (newer Macs, once its window has said).
+    public var accent: RemoteAccent?
     /// Workflows the listed chats started (newer Macs). Passed to the shared JS as they are.
     public var workflows: [JSONValue]?
     /// The workflows' member and planner sessions: off the task list, opened from a workflow.
@@ -321,8 +323,26 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let mainBotSessionId: String?
     public let waits: [RemoteWait]?
     public let workflowCards: [String]?
+    public let accent: RemoteAccent?
     public let workflows: [JSONValue]?
     public let members: [RemoteSession]?
+}
+
+/// The Mac's theme accent for each appearance, as `#rrggbb`.
+public struct RemoteAccent: Codable, Equatable, Sendable {
+    public let light: String
+    public let dark: String
+
+    public init(light: String, dark: String) {
+        self.light = light
+        self.dark = dark
+    }
+
+    /// The color as 0xRRGGBB, or nil when it is not `#rrggbb`.
+    public static func rgb(_ hex: String) -> UInt32? {
+        guard hex.count == 7, hex.first == "#" else { return nil }
+        return UInt32(hex.dropFirst(), radix: 16)
+    }
 }
 
 extension RemoteSnapshot {

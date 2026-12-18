@@ -47,6 +47,8 @@ struct RootView: View {
         // broken or replaced pairing never strands the phone.
         .sheet(isPresented: $model.pairOpen) { PairSheet() }
         .tint(Color.text1)
+        // The open Mac's theme accent: the person's own messages, links and highlights.
+        .environment(\.accent, ThemeAccent(model.client.snapshot?.accent))
         .preferredColorScheme(model.theme == "dark" ? .dark : model.theme == "light" ? .light : nil)
         .task {
             AppDelegate.model = model

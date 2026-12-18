@@ -478,6 +478,11 @@ export interface RemoteWait {
   readAt: number | null;
 }
 /** The session list part of a snapshot, as an event carries it. */
+/** The Mac's theme accent for each appearance, as `#rrggbb`; the phone uses the one for its own. */
+export interface RemoteAccent {
+  light: string;
+  dark: string;
+}
 export interface RemoteState {
   projects: RemoteProject[];
   sessions: RemoteSession[];
@@ -493,6 +498,8 @@ export interface RemoteState {
   waits?: RemoteWait[];
   /** Newer Macs: the listed tasks whose workflow waits for the person to start it, which the Aegis conversation shows as cards. */
   workflowCards?: string[];
+  /** Newer Macs, once the window has said: the theme's accent. */
+  accent?: RemoteAccent;
   /** Newer Macs: workflows the listed chats started, newest first. */
   workflows?: RemoteWorkflow[];
   /**

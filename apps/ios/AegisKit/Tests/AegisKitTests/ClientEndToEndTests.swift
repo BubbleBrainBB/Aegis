@@ -87,6 +87,9 @@ import Testing
         #expect(snapshot.projects.filter(\.isProject).map(\.id) == ["project", "site"])
         #expect(snapshot.sidebar.active.contains { $0.id == "stream" && $0.state == .review })
         #expect(!snapshot.sidebar.active.contains { $0.id == "long" })
+        // The Mac's theme accent arrives with the list.
+        #expect(snapshot.accent == RemoteAccent(light: "#cc7d5e", dark: "#cc7d5e"))
+        #expect(RemoteAccent.rgb("#cc7d5e") == 0xcc7d5e && RemoteAccent.rgb("cc7d5e") == nil)
         // Bots: the Mac's bots and whose each task is arrive with the list.
         let bob = try #require(snapshot.bots?.first)
         #expect(bob.name == "Bob" && bob.sessionId == "bob" && snapshot.bots?.count == 1)

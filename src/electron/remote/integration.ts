@@ -12,8 +12,9 @@ import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
-import { taskSettingsSchema, type RemoteAgentOptions, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
+import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
+import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -181,6 +182,7 @@ export function remoteListChanged() {
 }
 /** Where each task stands, as the window last worked it out. */
 let taskStates: ReadonlyMap<string, RemoteTaskState> = new Map();
+let accent: RemoteAccent | null = null;
 export function closeRemoteGateway() {
   gateway?.close();
   hostBridge?.close();
@@ -288,6 +290,13 @@ export function setupRemoteIPC(
     taskStates = next;
     gateway?.listChanged();
   });
+  // And the theme's accent, whenever the theme changes (RemoteAccent.tsx).
+  ipcMainHandle("remote-accent", async (_event, value: unknown) => {
+    const next = parseAccent(value);
+    if (!next || sameAccent(accent, next)) return;
+    accent = next;
+    gateway?.listChanged();
+  });
   const get = () => {
     if (gateway) return gateway;
     if (!safeStorage.isEncryptionAvailable())
@@ -303,6 +312,7 @@ export function setupRemoteIPC(
       // Phones on this Mac's network connect directly; AEGIS_REMOTE_LAN=0 keeps them on the relay.
       ...(process.env.AEGIS_REMOTE_LAN === "0" ? { lan: false as const } : {}),
       projects: listProjects,
+      accent: () => accent,
       options: agentOptions,
       capabilities: (provider, projectPath, sessionId) => {
         // A worktree session's own folder holds its project skills.

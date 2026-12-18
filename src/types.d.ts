@@ -279,6 +279,7 @@ declare global {
     remoteHosts: (action: string, payload?: unknown) => Promise<any>;
     /** Where each task stands, for paired phones; sent when it changes. */
     remoteTaskStates: (states: Record<string, string>) => Promise<void>;
+    remoteAccent: (accent: { light: string; dark: string }) => Promise<void>;
     getAppVersion: () => Promise<string>;
     getWindowShellState: () => Promise<{ rounded: boolean; fullScreen: boolean; focused?: boolean }>;
     setTheme: (theme: 'light' | 'dark' | 'system', look?: { variant: 'light' | 'dark'; background: string; material?: 'glass' | 'solid' }) => Promise<{ ok: boolean }>;

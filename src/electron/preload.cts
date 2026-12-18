@@ -135,6 +135,7 @@ contextBridge.exposeInMainWorld('electron', {
   remoteCompanion: (action: string, payload?: unknown) => ipcRenderer.invoke('remote-companion', action, payload),
   remoteHosts: (action: string, payload?: unknown) => ipcRenderer.invoke('remote-hosts', action, payload),
   remoteTaskStates: (states: Record<string, string>) => ipcRenderer.invoke('remote-task-states', states),
+  remoteAccent: (accent: { light: string; dark: string }) => ipcRenderer.invoke('remote-accent', accent),
   // 订阅服务器事件
   onServerEvent: (callback: (event: unknown) => void) => {
     const handler = (_: unknown, eventJson: string) => {

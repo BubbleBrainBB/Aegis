@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// plan-first, model and reasoning, send/stop.
 struct Composer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accent) private var accent
     let catalog: AgentCatalog
     let settings: RemoteTaskSettings
     let onSettings: (RemoteTaskSettings) -> Void
@@ -268,7 +269,7 @@ struct Composer: View {
             HStack(spacing: 4) {
                 ProviderGlyph(provider: catalog.provider, size: 14).foregroundStyle(Color.ink).padding(.trailing, 1)
                 if r.fast {
-                    Image(systemName: "bolt.fill").font(.app(11)).foregroundStyle(Color.accent)
+                    Image(systemName: "bolt.fill").font(.app(11)).foregroundStyle(accent.color)
                 }
                 Text(r.modelLabel).foregroundStyle(Color.ink).lineLimit(1)
                 if let effort = r.effortChip {
@@ -383,6 +384,7 @@ private struct AttachmentStrip: View {
 /// The reasoning slider from the design: a 32 pt capsule filled up to a white knob,
 /// with a dot at each stop. Drag or tap snaps to the nearest stop.
 struct StepSlider: View {
+    @Environment(\.accent) private var accent
     @Binding var index: Double
     let count: Int
     let valueLabel: String
@@ -398,7 +400,7 @@ struct StepSlider: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.text1.opacity(0.1))
                     .overlay(Capsule().strokeBorder(Color.hair, lineWidth: 0.5))
-                Capsule().fill(Color.accent).frame(width: x + knob / 2)
+                Capsule().fill(accent.color).frame(width: x + knob / 2)
                 ForEach(0..<count, id: \.self) { stop in
                     Circle()
                         .fill(Double(stop) <= current ? Color.white.opacity(0.45) : Color.text1.opacity(0.25))

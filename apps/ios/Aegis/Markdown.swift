@@ -211,6 +211,7 @@ private struct BlockView: View {
     let metrics: BlockMetrics
     private var font: Font { metrics.font }
     var trailingDot = false
+    @Environment(\.accent) private var accent
     @Environment(\.openURL) private var openURL
     @Environment(AppModel.self) private var model
     @Environment(\.taskLinkChat) private var taskLinkChat
@@ -314,7 +315,7 @@ private struct BlockView: View {
         let live = session.title.trimmingCharacters(in: .whitespaces)
         var title = AttributedString(live.isEmpty ? words : live)
         title.link = link
-        title.foregroundColor = Color.accent
+        title.foregroundColor = accent.color
         title.font = .app(metrics.size, weight: .medium)
         let mark = Text(Image(systemName: symbol)).foregroundStyle(tint)
         guard let number = session.numberLabel else { return Text("\(mark) \(title)") }

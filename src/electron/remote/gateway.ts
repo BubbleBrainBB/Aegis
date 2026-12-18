@@ -25,6 +25,7 @@ import {
   type RemoteSession,
   type RemoteProject,
   type RemoteState,
+  type RemoteAccent,
   type CommandResult,
   type Pairing,
   type RemoteEnvironment,
@@ -119,6 +120,8 @@ export interface RemoteRuntime {
   memberSession?(id: string): RemoteSession | null;
   /** The Mac's bots and what says whose each task is; null while bots aren't set up yet. */
   bots?(): RemoteBotSources | null;
+  /** The theme's accent; null until the window has said. */
+  accent?(): RemoteAccent | null;
   workflowAction?(action: WorkflowAction): Promise<WorkflowActionResult>;
 }
 type Channel = Awaited<ReturnType<typeof import("../../shared/remote/secure-channel").secureChannel>>;
@@ -712,6 +715,7 @@ export class RemoteGateway {
   private state(): RemoteState {
     const { listed, workflows, members, all } = this.reachable();
     const sources = this.runtime.bots?.();
+    const accent = this.runtime.accent?.();
     // A Mac that knows its bots says so even when it has none: the phone then lists every task as nobody's.
     const owned = sources ? remoteBotState(listed, sources) : { sessions: listed };
     const sessions = owned.sessions.map((s) => ({ ...s, runId: this.runId(s.id, all) }));
@@ -754,6 +758,7 @@ export class RemoteGateway {
             ...(owned.workflowCards ? { workflowCards: owned.workflowCards } : {}),
           }
         : {}),
+      ...(accent ? { accent } : {}),
       workflows: workflows.map(projectWorkflow),
       members: members.map((s) => ({ ...s, runId: this.runId(s.id, all) })),
     };

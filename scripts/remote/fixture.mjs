@@ -364,6 +364,8 @@ const runtime = {
   }),
   sessions: () => sessions,
   bots: () => fixtureBots,
+  // A theme other than the phone's own indigo, so the phone shows it follows the Mac.
+  accent: () => ({ light: "#cc7d5e", dark: "#cc7d5e" }),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),
   memberSession: workflows.memberSession,

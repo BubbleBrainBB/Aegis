@@ -1,3 +1,4 @@
+import AegisKit
 import SwiftUI
 
 extension Font {
@@ -21,7 +22,6 @@ extension Color {
         return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? ui(dark, darkAlpha) : ui(light, lightAlpha) })
     }
 
-    static let accent = dynamic(0x4f46e5, 0x818cf8)
     static let page = dynamic(0xffffff, 0x0e0e0f)
     static let fill2 = dynamic(0xf2f2f3, 0x1f1f21)
     static let fill3 = dynamic(0xe5e5e8, 0x2e2e31)
@@ -168,6 +168,65 @@ struct StatusDot: View {
 /// How far the window's safe area stops short of its trailing edge: the strip of status items
 /// and toolbar buttons on an iPhone Duo's outer display. Read once by the shell, outside every
 /// scroll view, so nothing that uses it feeds back into it.
+/// The accent: the Mac's theme accent once it has said, the phone's own indigo before.
+/// Read it from the environment (`\.accent`), which the root sets from the open Mac.
+struct ThemeAccent: Equatable {
+    let light: UInt32
+    let dark: UInt32
+
+    static let own = ThemeAccent(light: 0x4f46e5, dark: 0x818cf8)
+
+    init(light: UInt32, dark: UInt32) {
+        self.light = light
+        self.dark = dark
+    }
+
+    init(_ remote: RemoteAccent?) {
+        if let remote, let light = RemoteAccent.rgb(remote.light), let dark = RemoteAccent.rgb(remote.dark) {
+            self.init(light: light, dark: dark)
+        } else {
+            self = .own
+        }
+    }
+
+    var color: Color { Self.color(light, dark) }
+    /// Text on the accent: white or near-black, whichever reads better (the desktop's `legibleOn`).
+    var onColor: Color { Self.color(Self.legibleOn(light), Self.legibleOn(dark)) }
+
+    private static func color(_ light: UInt32, _ dark: UInt32) -> Color {
+        func ui(_ hex: UInt32) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                    blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? ui(dark) : ui(light) })
+    }
+
+    static func luminance(_ hex: UInt32) -> Double {
+        func linear(_ c: UInt32) -> Double {
+            let v = Double(c) / 255
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear((hex >> 16) & 0xff) + 0.7152 * linear((hex >> 8) & 0xff) + 0.0722 * linear(hex & 0xff)
+    }
+
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    static func legibleOn(_ background: UInt32) -> UInt32 {
+        contrast(background, 0xffffff) >= contrast(background, 0x111111) ? 0xffffff : 0x111111
+    }
+}
+
+struct ThemeAccentKey: EnvironmentKey { static let defaultValue = ThemeAccent.own }
+extension EnvironmentValues {
+    var accent: ThemeAccent {
+        get { self[ThemeAccentKey.self] }
+        set { self[ThemeAccentKey.self] = newValue }
+    }
+}
+
 struct TrailingStripKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 extension EnvironmentValues {
     var trailingStrip: CGFloat {

@@ -78,6 +78,7 @@ import { iosSimulatorTabId, iosSimulatorTabUdid } from '../shared/ios-simulator'
 import { SubagentAvatar } from './components/SubagentAvatar';
 import { DesignAnnotateBridge } from './components/browser/DesignAnnotateBridge';
 import { RemoteTaskStates } from './components/RemoteTaskStates';
+import { RemoteAccent } from './components/RemoteAccent';
 import { getSubagentPersona } from './utils/subagent-persona';
 import { WorkspaceHost } from './components/WorkspaceHost';
 import { ChatPane } from './components/ChatPane';
@@ -1589,8 +1590,9 @@ export function App() {
           before the browser panel closes still reaches the composer. */}
       <DesignAnnotateBridge />
 
-      {/* Paired phones show each task's state as the sidebar works it out here. */}
+      {/* Paired phones show each task's state as the sidebar works it out here, and the theme's accent. */}
       <RemoteTaskStates />
+      <RemoteAccent />
 
       {/* Side chat destructive-close confirmation (Codex parity). */}
       {sideChatCloseRequest ? (

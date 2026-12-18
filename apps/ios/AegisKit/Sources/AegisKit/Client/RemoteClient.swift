@@ -858,7 +858,7 @@ public final class RemoteClient {
         if let current = snapshot, link.events, current.projects == list.projects, current.sessions == list.sessions,
            current.permissions == list.permissions, current.workflows == list.workflows, current.members == list.members,
            current.bots == list.bots, current.mainBotSessionId == list.mainBotSessionId,
-           current.waits == list.waits, current.workflowCards == list.workflowCards,
+           current.waits == list.waits, current.workflowCards == list.workflowCards, current.accent == list.accent,
            current.hostBootId == list.hostBootId,
            current.machineName == list.machineName, current.sessionId == list.sessionId {
         } else {
@@ -944,6 +944,7 @@ public final class RemoteClient {
             list.mainBotSessionId = state.mainBotSessionId
             list.waits = state.waits
             list.workflowCards = state.workflowCards
+            list.accent = state.accent
             list.workflows = state.workflows
             list.members = state.members
             snapshot = list

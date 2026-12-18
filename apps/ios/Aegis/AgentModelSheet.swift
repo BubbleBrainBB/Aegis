@@ -5,6 +5,7 @@ import SwiftUI
 /// every choice is one tap and applies as it's made; a swipe or a tap outside closes it.
 struct AgentModelSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accent) private var accent
     let catalog: AgentCatalog
     let settings: RemoteTaskSettings
     let onSettings: (RemoteTaskSettings) -> Void
@@ -209,7 +210,7 @@ struct AgentModelSheet: View {
                     Button(effort.label) { set { $0.effort = effort.value } }
                         .buttonStyle(.plain)
                         .font(.app(11.5, weight: effort.value == r.shownEffort ? .semibold : .regular))
-                        .foregroundStyle(effort.value == r.shownEffort ? Color.accent : Color.text3)
+                        .foregroundStyle(effort.value == r.shownEffort ? accent.color : Color.text3)
                 }
             }
         }
@@ -225,7 +226,7 @@ struct AgentModelSheet: View {
         Toggle(isOn: Binding(get: { r.fast }, set: { on in set { $0.fast = on } })) {
             HStack(spacing: 10) {
                 Image(systemName: r.fast ? "bolt.fill" : "bolt")
-                    .foregroundStyle(r.fast ? Color.accent : Color.text3)
+                    .foregroundStyle(r.fast ? accent.color : Color.text3)
                     .frame(width: 18)
                 Text("Fast").font(.app(15.5))
             }
