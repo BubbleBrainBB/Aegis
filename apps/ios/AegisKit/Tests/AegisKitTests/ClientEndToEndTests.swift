@@ -115,6 +115,19 @@ import Testing
         try await waitUntil { client.transport == .direct }
         #expect(client.connection == .connected)
 
+        // A file attached to a message: its picture, and the file itself in chunks.
+        let preview = try await client.attachmentPreview(sessionId: "media", attachmentId: "att-signin.png")
+        #expect((preview?.count ?? 0) > 0)
+        let pdf = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-checklist.pdf")
+        var reported: [Double] = []
+        try await client.downloadAttachment(sessionId: "media", attachmentId: "att-checklist.pdf", to: pdf) { reported.append($0) }
+        let bytes = try Data(contentsOf: pdf)
+        #expect(String(decoding: bytes.prefix(8), as: UTF8.self) == "%PDF-1.4")
+        #expect(reported.last == 1)
+        await #expect(throws: (any Error).self) {
+            try await client.downloadAttachment(sessionId: "media", attachmentId: "att-nope", to: pdf) { _ in }
+        }
+
         // A reply streams in as pushed events: live text first, then the committed message.
         client.select("stream")
         try await waitUntil { client.messagesBySession["stream"]?.messages.isEmpty == false }

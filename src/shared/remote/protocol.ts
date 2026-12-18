@@ -42,6 +42,20 @@ export const EVENTS_FEATURE = "events";
 export const DESKTOP_FEATURE = "desktop";
 /** Upload chunks stay well under the relay's 256 KB message cap. */
 export const ATTACHMENT_CHUNK_BYTES = 96 * 1024;
+/** An attachment's picture for the phone: a JPEG at most this wide or tall. */
+export const ATTACHMENT_PREVIEW_PIXELS = 640;
+/** What `attachment.preview` answers: a JPEG, or nothing when the Mac cannot draw the file. */
+export interface RemoteAttachmentPreview {
+  mimeType: string | null;
+  data: string | null;
+}
+/** What `attachment.read` answers: one chunk of the file from `offset`, base64. */
+export interface RemoteAttachmentChunk {
+  data: string;
+  size: number;
+  mimeType: string;
+  done: boolean;
+}
 /**
  * A phone's answers to a question request, keyed by question text: option
  * labels exactly as listed, plus the "Other" text, as the desktop card sends them.
@@ -106,6 +120,13 @@ export const requestSchema = z.discriminatedUnion("method", [
     .strict(),
   z
     .object({ id, method: z.literal("files.read"), projectId: id, path: z.string().min(1).max(1024) })
+    .strict(),
+  // A file attached to a message in a session the phone may read: a small picture of it, or its bytes.
+  z
+    .object({ id, method: z.literal("attachment.preview"), sessionId: id, attachmentId: id })
+    .strict(),
+  z
+    .object({ id, method: z.literal("attachment.read"), sessionId: id, attachmentId: id, offset: z.number().int().nonnegative() })
     .strict(),
   z
     .object({

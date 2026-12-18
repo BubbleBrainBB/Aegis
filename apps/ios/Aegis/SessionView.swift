@@ -440,29 +440,27 @@ struct SessionView: View {
 struct UserBubble: View {
     let prompt: String
     var attachments: [Attachment] = []
+    /// The session the message is in, which the Mac checks before it hands over an attachment.
+    var sessionId: String?
     @Environment(\.accent) private var accent
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if !attachments.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(attachments) { a in
-                        Label(a.name, systemImage: a.image ? "photo" : "doc")
-                            .font(.app(12.5)).foregroundStyle(Color.text2).lineLimit(1)
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .overlay(Capsule().strokeBorder(Color.hair, lineWidth: 0.5))
-                    }
-                }
+            if !attachments.isEmpty, let sessionId {
+                MessageAttachments(attachments: attachments, sessionId: sessionId)
             }
             // In the Mac's theme accent, so what the person said stands apart from the replies.
-            Text(prompt)
-                .font(.app(16))
-                .lineSpacing(5)
-                .foregroundStyle(accent.onColor)
-                .tint(accent.onColor)
-                .textSelection(.enabled)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(accent.color, in: .rect(cornerRadius: 22))
+            // Files sent without words have no bubble.
+            if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(prompt)
+                    .font(.app(16))
+                    .lineSpacing(5)
+                    .foregroundStyle(accent.onColor)
+                    .tint(accent.onColor)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(accent.color, in: .rect(cornerRadius: 22))
+            }
         }
         .frame(maxWidth: 320, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -481,7 +479,7 @@ private struct ItemView: View, Equatable {
     var body: some View {
         switch item {
         case .user(_, let prompt, let attachments):
-            UserBubble(prompt: prompt, attachments: attachments)
+            UserBubble(prompt: prompt, attachments: attachments, sessionId: sessionId)
         case .answer(_, let markdown, let streaming, let result):
             VStack(alignment: .leading, spacing: 6) {
                 if !markdown.isEmpty { MarkdownView(text: markdown, streaming: streaming) }

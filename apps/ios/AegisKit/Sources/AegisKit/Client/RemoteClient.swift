@@ -1089,6 +1089,45 @@ public final class RemoteClient {
         try await request(["method": "files.read", "projectId": .string(projectId), "path": .string(path)], as: RemoteFileContent.self, timeout: 30)
     }
 
+    /// A small JPEG of a file attached to a message in `sessionId`; nil when the Mac draws none.
+    public func attachmentPreview(sessionId: String, attachmentId: String) async throws -> Data? {
+        let reply = try await request(["method": "attachment.preview", "sessionId": .string(sessionId), "attachmentId": .string(attachmentId)],
+                                      as: RemoteAttachmentPreview.self, timeout: 30)
+        return reply.data.flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// Fetches a file attached to a message in `sessionId` into `destination`, chunk by chunk,
+    /// reporting how much has arrived (0–1). Cancelling the task stops it and leaves nothing behind.
+    public func downloadAttachment(sessionId: String, attachmentId: String, to destination: URL,
+                                   progress: (Double) -> Void) async throws {
+        let partial = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).part")
+        try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: partial.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: partial) }
+        let handle = try FileHandle(forWritingTo: partial)
+        var offset = 0
+        do {
+            while true {
+                try Task.checkCancellation()
+                let chunk = try await request(["method": "attachment.read", "sessionId": .string(sessionId),
+                                               "attachmentId": .string(attachmentId), "offset": .number(Double(offset))],
+                                              as: RemoteAttachmentChunk.self, timeout: 30)
+                guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+                try handle.write(contentsOf: data)
+                offset += data.count
+                progress(chunk.size > 0 ? min(1, Double(offset) / Double(chunk.size)) : 1)
+                if chunk.done { break }
+                if data.isEmpty { throw URLError(.cannotDecodeContentData) }
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: partial, to: destination)
+    }
+
     public func select(_ sessionId: String?) {
         guard selectedSession != sessionId else { return }
         selectedSession = sessionId

@@ -328,6 +328,20 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let members: [RemoteSession]?
 }
 
+/// `attachment.preview`: a JPEG of an attached file, base64; nil when the Mac draws none.
+public struct RemoteAttachmentPreview: Decodable, Sendable {
+    public let mimeType: String?
+    public let data: String?
+}
+
+/// `attachment.read`: one chunk of an attached file from the offset asked for, base64.
+public struct RemoteAttachmentChunk: Decodable, Sendable {
+    public let data: String
+    public let size: Int
+    public let mimeType: String
+    public let done: Bool
+}
+
 /// The Mac's theme accent for each appearance, as `#rrggbb`.
 public struct RemoteAccent: Codable, Equatable, Sendable {
     public let light: String

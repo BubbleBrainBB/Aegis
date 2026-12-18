@@ -1,4 +1,5 @@
 import AegisKit
+import QuickLook
 import SwiftUI
 
 @main
@@ -46,6 +47,8 @@ struct RootView: View {
         // Reachable while paired too (Settings › Pair again, or a pairing link), so a
         // broken or replaced pairing never strands the phone.
         .sheet(isPresented: $model.pairOpen) { PairSheet() }
+        // An attachment fetched from the Mac to look at.
+        .quickLookPreview($model.quickLookURL)
         .tint(Color.text1)
         // The open Mac's theme accent: the person's own messages, links and highlights.
         .environment(\.accent, ThemeAccent(model.client.snapshot?.accent))

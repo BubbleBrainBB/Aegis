@@ -146,7 +146,7 @@ export interface WorkBlock {
   actions: WorkGroup[];
 }
 export type SessionItem =
-  | { kind: "user"; id: string; prompt: string; attachments: { id: string; name: string; image: boolean }[] }
+  | { kind: "user"; id: string; prompt: string; attachments: { id: string; name: string; image: boolean; size?: number; mimeType?: string }[] }
   | { kind: "answer"; id: string; markdown: string; streaming: boolean; result: string | null }
   /** A step a workflow or follow-up drove in this chat: a notice, not the user's words. */
   | { kind: "notice"; id: string; text: string; style: "center" | "chip" }
@@ -644,7 +644,13 @@ export function renderSession(
           kind: "user",
           id,
           prompt: m.prompt,
-          attachments: (m.attachments ?? []).map((a) => ({ id: a.id, name: a.name, image: a.kind === "image" })),
+          attachments: (m.attachments ?? []).map((a) => ({
+            id: a.id,
+            name: a.name,
+            image: a.kind === "image",
+            ...(typeof a.size === "number" ? { size: a.size } : {}),
+            ...(typeof a.mimeType === "string" ? { mimeType: a.mimeType } : {}),
+          })),
         });
       } else if (m.type === "proposed_plan") {
         items.push({ kind: "plan", id, markdown: m.planMarkdown });

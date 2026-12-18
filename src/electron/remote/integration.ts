@@ -1,6 +1,6 @@
-import { app, dialog, safeStorage, type BrowserWindow } from "electron";
-import { existsSync, readFileSync, writeFileSync } from "fs";
-import { basename, join } from "path";
+import { app, dialog, nativeImage, safeStorage, type BrowserWindow } from "electron";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { basename, join, sep } from "path";
 import { createHash } from "crypto";
 import * as sessions from "../libs/session-store";
 import { canonicalProjectPath } from "../libs/project-paths";
@@ -15,6 +15,7 @@ import { parseTurnReport } from "../../shared/turn-report";
 import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import { parseAccent, sameAccent } from "../../shared/remote/accent";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -183,6 +184,39 @@ export function remoteListChanged() {
 /** Where each task stands, as the window last worked it out. */
 let taskStates: ReadonlyMap<string, RemoteTaskState> = new Map();
 let accent: RemoteAccent | null = null;
+
+/** Whether `path` is a file in the app's own attachment copies (file-attachments.ts), following links. */
+function attachmentCopy(path: string): boolean {
+  try {
+    const root = realpathSync(join(app.getPath("userData"), "attachments")) + sep;
+    return realpathSync(path).startsWith(root);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A JPEG of an attachment small enough for one message: macOS draws pictures, a video's
+ * frame and a document's first page. Elsewhere only pictures have one.
+ */
+async function attachmentPreview(path: string): Promise<Buffer | null> {
+  const size = { width: ATTACHMENT_PREVIEW_PIXELS, height: ATTACHMENT_PREVIEW_PIXELS };
+  // Quick Look can stall on a file it struggles with; the phone then shows the file's name.
+  const stalled = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000).unref());
+  let image = await Promise.race([nativeImage.createThumbnailFromPath(path, size).catch(() => null), stalled]);
+  if (!image || image.isEmpty()) {
+    const full = nativeImage.createFromPath(path);
+    if (full.isEmpty()) return null;
+    const { width, height } = full.getSize();
+    const scale = Math.min(1, ATTACHMENT_PREVIEW_PIXELS / Math.max(width, height));
+    image = full.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
+  }
+  for (const quality of [80, 65, 50]) {
+    const jpeg = image.toJPEG(quality);
+    if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) return jpeg;
+  }
+  return null;
+}
 export function closeRemoteGateway() {
   gateway?.close();
   hostBridge?.close();
@@ -313,6 +347,8 @@ export function setupRemoteIPC(
       ...(process.env.AEGIS_REMOTE_LAN === "0" ? { lan: false as const } : {}),
       projects: listProjects,
       accent: () => accent,
+      attachmentReadable: attachmentCopy,
+      attachmentPreview,
       options: agentOptions,
       capabilities: (provider, projectPath, sessionId) => {
         // A worktree session's own folder holds its project skills.

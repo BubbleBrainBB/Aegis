@@ -339,6 +339,77 @@ final class AppModel {
         }
     }
 
+    // MARK: Attachments
+
+    /// Pictures of attachments the Mac drew, by attachment id; an attachment never changes.
+    @ObservationIgnored private var attachmentPictures: [String: UIImage] = [:]
+    @ObservationIgnored private var pictureRequests: [String: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private var attachmentDownloads: [String: Task<Void, Never>] = [:]
+    /// Attachments on their way from the Mac to be opened, by id: how much has arrived (0–1).
+    var attachmentProgress: [String: Double] = [:]
+    /// The attachment fetched to look at, which Quick Look shows.
+    var quickLookURL: URL?
+
+    /// Where opened attachments are kept, so a second look needs no download.
+    private static let attachmentCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Attachments", isDirectory: true)
+
+    func cachedPicture(of attachment: Attachment) -> UIImage? { attachmentPictures[attachment.id] }
+
+    /// The Mac's picture of an attachment, fetched once and shared by every row that shows it.
+    func picture(of attachment: Attachment, in sessionId: String) async -> UIImage? {
+        if let image = attachmentPictures[attachment.id] { return image }
+        if let running = pictureRequests[attachment.id] { return await running.value }
+        let mac = owner(ofSession: sessionId) ?? client
+        let task = Task<UIImage?, Never> {
+            guard let data = try? await mac.attachmentPreview(sessionId: sessionId, attachmentId: attachment.id) else { return nil }
+            return UIImage(data: data)
+        }
+        pictureRequests[attachment.id] = task
+        let image = await task.value
+        pictureRequests[attachment.id] = nil
+        if let image { attachmentPictures[attachment.id] = image }
+        return image
+    }
+
+    /// Fetches an attachment from the Mac and shows it; tapping it again while it comes stops it.
+    func open(_ attachment: Attachment, in sessionId: String) {
+        if let running = attachmentDownloads[attachment.id] {
+            running.cancel()
+            return
+        }
+        let folder = Self.attachmentCache.appendingPathComponent(Self.safeName(attachment.id), isDirectory: true)
+        let destination = folder.appendingPathComponent(Self.safeName(attachment.name))
+        if let size = try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int,
+           attachment.size == nil || attachment.size == size {
+            quickLookURL = destination
+            return
+        }
+        let mac = owner(ofSession: sessionId) ?? client
+        attachmentProgress[attachment.id] = 0
+        attachmentDownloads[attachment.id] = Task { [weak self] in
+            do {
+                try await mac.downloadAttachment(sessionId: sessionId, attachmentId: attachment.id, to: destination) { fraction in
+                    self?.attachmentProgress[attachment.id] = fraction
+                }
+                self?.quickLookURL = destination
+            } catch is CancellationError {
+            } catch AegisError.rejected("INVALID_REQUEST") {
+                self?.notice = "Update Aegis on your Mac to open attachments on your phone."
+            } catch {
+                self?.notice = "Couldn’t open \(attachment.name) from your Mac."
+            }
+            self?.attachmentProgress[attachment.id] = nil
+            self?.attachmentDownloads[attachment.id] = nil
+        }
+    }
+
+    /// One path component, whatever the Mac named it.
+    private static func safeName(_ name: String) -> String {
+        let cleaned = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        return cleaned.isEmpty || cleaned.hasPrefix(".") ? "_" + cleaned : cleaned
+    }
+
     // MARK: Navigation
 
     func openHome() {

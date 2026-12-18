@@ -1,7 +1,9 @@
 // Deterministic transport/UI fixture. No provider calls or user project data.
 import { createRequire } from "node:module";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { crc32, deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createRelay } from "../../services/relay/server.mjs";
@@ -294,6 +296,89 @@ const fixtureBots = {
   // The plan the "Rate-limit the public API" task prepared waits to be started.
   workflowCards: ["wf-plan"],
 };
+// Files attached to messages, as the desktop keeps its copies: a picture, a PDF and,
+// where ffmpeg is installed, a short video. The phone shows their pictures and opens them.
+const attachmentDir = join(root, "attachments");
+mkdirSync(attachmentDir);
+function png(width, height, pixel) {
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = pixel(x, y);
+      rows.set([r, g, b], y * (width * 3 + 1) + 1 + x * 3);
+    }
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, tail]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+function attachmentFile(name, data, mimeType) {
+  const dir = join(attachmentDir, name);
+  mkdirSync(dir);
+  const path = join(dir, name);
+  writeFileSync(path, data);
+  return { id: `att-${name}`, path, name, size: data.length, mimeType, kind: mimeType.startsWith("image/") ? "image" : "file" };
+}
+const mediaAttachments = [
+  // A sign-in screen: a card on a soft gradient.
+  attachmentFile("signin.png", png(780, 520, (x, y) => {
+    const card = x > 190 && x < 590 && y > 90 && y < 430;
+    const button = card && x > 230 && x < 550 && y > 340 && y < 390;
+    if (button) return [79, 70, 229];
+    if (card) return y < 140 ? [245, 245, 250] : [255, 255, 255];
+    return [230 - (y >> 4), 232 - (x >> 5), 245];
+  }), "image/png"),
+  attachmentFile("checklist.pdf", Buffer.from(`%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 300]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length 92>>stream
+BT /F1 22 Tf 40 230 Td (Release checklist) Tj /F1 14 Tf 0 -40 Td (1. Sign in returns you) Tj ET
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+%%EOF
+`), "application/pdf"),
+];
+try {
+  const clip = join(root, "clip.mp4");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=640x360:rate=30", "-pix_fmt", "yuv420p", clip]);
+  mediaAttachments.splice(1, 0, attachmentFile("walkthrough.mp4", readFileSync(clip), "video/mp4"));
+} catch {
+  // No ffmpeg: the picture and the PDF are enough.
+}
+{
+  const at = Date.now() - 30 * minute;
+  const ask = "Here is the sign-in screen and a walkthrough. Does the button read well, and is anything off?";
+  const reply = "The button reads well: it is the one strong color on the card. The heading sits close to the card's top edge; give it 8 more points. The walkthrough shows the field losing focus after the first tap.";
+  sessions.push({ id: "media", projectId: "project", title: "Review the sign-in screenshots", provider: "claude", status: "idle", updatedAt: at + 60000, runId: null, state: "review" });
+  history.media = [
+    { id: "media-ask", role: "user", text: ask, at, raw: { type: "user_prompt", uuid: "media-ask", prompt: ask, attachments: mediaAttachments, createdAt: at } },
+    { id: "media-reply", role: "assistant", text: reply, at: at + 60000, raw: { type: "assistant", uuid: "media-reply", createdAt: at + 60000, message: { content: [{ type: "text", text: reply }] } } },
+  ];
+}
+// A picture of an attachment, as the Mac's Quick Look would draw one: a video's frame,
+// a PDF's page, a picture made smaller. (qlmanage itself can hang without a window server.)
+function fixturePreview(path) {
+  const out = join(mkdtempSync(join(root, "preview-")), "t.jpg");
+  try {
+    if (path.endsWith(".mp4"))
+      execFileSync("ffmpeg", ["-loglevel", "error", "-ss", "1", "-i", path, "-frames:v", "1", "-vf", "scale=640:-2", out], { timeout: 5000 });
+    else execFileSync("sips", ["-Z", "640", "-s", "format", "jpeg", path, "--out", out], { stdio: "ignore", timeout: 5000 });
+    return readFileSync(out);
+  } catch {
+    return null;
+  }
+}
 const runtime = {
   // "development" lets the Aegis Dev simulator build pair with it.
   environment: process.env.AEGIS_FIXTURE_ENVIRONMENT || "fixture",
@@ -366,6 +451,8 @@ const runtime = {
   bots: () => fixtureBots,
   // A theme other than the phone's own indigo, so the phone shows it follows the Mac.
   accent: () => ({ light: "#cc7d5e", dark: "#cc7d5e" }),
+  attachmentReadable: (path) => path.startsWith(attachmentDir + "/"),
+  attachmentPreview: async (path) => fixturePreview(path),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),
   memberSession: workflows.memberSession,

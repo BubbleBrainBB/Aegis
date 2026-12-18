@@ -14,6 +14,13 @@ public struct Attachment: Decodable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let image: Bool
+    /// Bytes, from Macs that say.
+    public let size: Int?
+    public let mimeType: String?
+
+    /// A picture or a video: drawn as its picture rather than its name.
+    public var visual: Bool { image || (mimeType?.hasPrefix("video/") ?? false) }
+    public var video: Bool { mimeType?.hasPrefix("video/") ?? false }
 }
 
 public struct ChangedFile: Decodable, Equatable, Sendable {

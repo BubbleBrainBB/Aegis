@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from "crypto";
 import { listProjectDir, readProjectFile, searchProjectFiles } from "./project-files";
 import { networkInterfaces } from "os";
 import { join } from "path";
+import { open } from "fs/promises";
 import type { AddressInfo } from "net";
 // The server class is a named export: under esbuild's "import" condition (the
 // packaged main bundle) ws's default export is the client class alone, with no `.Server`.
@@ -11,6 +12,7 @@ import { remoteBotState, type RemoteBotSources } from "../../shared/remote/bots"
 import { PLAN_LIMIT, planOf, promptFields, remotePrompt, resolvePrompt, type RemoteResolution } from "./prompts";
 import { defaultRelay, hostProof, identityKeys, lanToken, machineName, pushRequest, relayHttpOrigin, roomFor } from "./relay-auth";
 import {
+  ATTACHMENT_CHUNK_BYTES,
   DESKTOP_FEATURE,
   EMPTY_HISTORY,
   EVENTS_FEATURE,
@@ -26,6 +28,8 @@ import {
   type RemoteProject,
   type RemoteState,
   type RemoteAccent,
+  type RemoteAttachmentChunk,
+  type RemoteAttachmentPreview,
   type CommandResult,
   type Pairing,
   type RemoteEnvironment,
@@ -65,6 +69,8 @@ const PAGE_BYTES = 512 * 1024;
 const MAX_LAN_SOCKETS = 8;
 /** Workflows sent with the session list: the newest the listed chats started. */
 const MAX_WORKFLOWS = 20;
+/** Attachment pictures kept for phones that scroll back and forth. */
+const MAX_PREVIEWS = 64;
 
 interface Project extends RemoteProject {
   path: string;
@@ -122,6 +128,10 @@ export interface RemoteRuntime {
   bots?(): RemoteBotSources | null;
   /** The theme's accent; null until the window has said. */
   accent?(): RemoteAccent | null;
+  /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
+  attachmentReadable?(path: string): boolean;
+  /** A JPEG of the file (a picture, a video's frame, a document's page); null when there is none. */
+  attachmentPreview?(path: string): Promise<Buffer | null>;
   workflowAction?(action: WorkflowAction): Promise<WorkflowActionResult>;
 }
 type Channel = Awaited<ReturnType<typeof import("../../shared/remote/secure-channel").secureChannel>>;
@@ -190,6 +200,8 @@ export class RemoteGateway {
   private live = new Map<string, { id: number; text: string; total: number }>();
   private liveIds = 0;
   private histories = new Map<string, History>();
+  /** Attachment pictures by attachment id; an attachment's file never changes. */
+  private previews = new Map<string, RemoteAttachmentPreview>();
   private historyReadAt = new Map<string, number>();
   private links = new Set<Link>();
   /** Per phone, its newest connection: the one that gets events. */
@@ -659,6 +671,29 @@ export class RemoteGateway {
     this.schedule();
   }
   /** Paired phones see every project and session the desktop sidebar lists. */
+  /**
+   * A file attached to a message of a session this phone may see, as that message names it.
+   * The phone only names the session and the attachment; the path comes from the Mac's own
+   * history, and must be one of the Mac's attachment copies.
+   */
+  private attachmentOf(sessionId: string, attachmentId: string) {
+    const base = this.state();
+    this.allowedSession(sessionId, [...base.sessions, ...(base.members ?? [])]);
+    for (const message of this.historyOf(sessionId).messages) {
+      const raw = message.raw as { type?: unknown; attachments?: unknown } | undefined;
+      if (raw?.type !== "user_prompt" || !Array.isArray(raw.attachments)) continue;
+      for (const item of raw.attachments as Array<Record<string, unknown>>) {
+        if (item?.id !== attachmentId || typeof item.path !== "string") continue;
+        if (!this.runtime.attachmentReadable?.(item.path)) throw new Error("FILE_UNAVAILABLE");
+        return {
+          id: attachmentId,
+          path: item.path,
+          mimeType: typeof item.mimeType === "string" ? item.mimeType : "application/octet-stream",
+        };
+      }
+    }
+    throw new Error("FILE_UNAVAILABLE");
+  }
   private allowedSession(sessionId: string, sessions = this.runtime.sessions()) {
     const session = sessions.find((s) => s.id === sessionId);
     if (!session) throw new Error("SCOPE_DENIED");
@@ -980,6 +1015,44 @@ export class RemoteGateway {
           throw new Error(/^[A-Z_]+$/.test(code) ? code : "FILE_UNAVAILABLE");
         }
         return { type: "response", id: request.id, result };
+      }
+      if (request.method === "attachment.preview" || request.method === "attachment.read") {
+        const attachment = this.attachmentOf(request.sessionId, request.attachmentId);
+        if (request.method === "attachment.preview") {
+          let preview = this.previews.get(attachment.id);
+          if (!preview) {
+            const jpeg = await this.runtime.attachmentPreview?.(attachment.path).catch(() => null);
+            // One response must stay under the relay's message cap, as an upload chunk does.
+            preview = jpeg && jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES
+              ? { mimeType: "image/jpeg", data: jpeg.toString("base64") }
+              : { mimeType: null, data: null };
+            this.previews.set(attachment.id, preview);
+            if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
+          }
+          return { type: "response", id: request.id, result: preview satisfies RemoteAttachmentPreview };
+        }
+        let chunk: RemoteAttachmentChunk;
+        try {
+          const file = await open(attachment.path, "r");
+          try {
+            const { size } = await file.stat();
+            if (request.offset > size) throw new Error("FILE_UNAVAILABLE");
+            const buffer = Buffer.alloc(Math.min(ATTACHMENT_CHUNK_BYTES, size - request.offset));
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, request.offset);
+            chunk = {
+              data: buffer.subarray(0, bytesRead).toString("base64"),
+              size,
+              mimeType: attachment.mimeType,
+              done: request.offset + bytesRead >= size,
+            };
+          } finally {
+            await file.close();
+          }
+        } catch {
+          // Only our own codes go back; fs messages would leak absolute paths.
+          throw new Error("FILE_UNAVAILABLE");
+        }
+        return { type: "response", id: request.id, result: chunk };
       }
       if (request.method === "attachment.chunk")
         return {
