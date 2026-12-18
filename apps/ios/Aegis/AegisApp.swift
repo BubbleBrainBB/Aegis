@@ -140,11 +140,14 @@ private struct MainShell: View {
             // Narrow, the list is a page as wide as the screen.
             let side = wide ? (book?.minX ?? Layout.sidebarWidth) : geo.size.width
             let pageLeading = docked ? (book?.maxX ?? side) : 0
-            // The drawer: how far the page has slid aside.
-            let slide = wide ? 0 : min(side, max(0, (model.drawerOpen ? side : 0) + drag))
-            let shown = wide ? (docked ? 1 : 0) : slide / side
+            // How far the page has slid aside for the list. All the way off the screen: on an
+            // iPhone Duo's outer display the page also draws under the trailing strip, past `side`.
+            let away = side + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
+            let slide = wide ? 0 : min(away, max(0, (model.drawerOpen ? away : 0) + drag))
+            let shown = wide ? (docked ? 1 : 0) : slide / away
             ZStack(alignment: .leading) {
                 DrawerView(fullScreen: !wide)
+                    .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
                     .frame(width: side)
                     .overlay(alignment: .trailing) {
                         // The fold itself divides the two when the device is half open.
@@ -159,6 +162,7 @@ private struct MainShell: View {
 
                 PageStack()
                     .environment(\.pageWidth, geo.size.width - pageLeading)
+                    .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
                     .accessibilityHidden(!wide && model.drawerOpen)
                     // The mask must cover the safe areas too: clipping to the view's own
                     // frame cut off content under the status bar and home indicator, which

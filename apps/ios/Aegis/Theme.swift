@@ -165,6 +165,41 @@ struct StatusDot: View {
     }
 }
 
+/// How far the window's safe area stops short of its trailing edge: the strip of status items
+/// and toolbar buttons on an iPhone Duo's outer display. Read once by the shell, outside every
+/// scroll view, so nothing that uses it feeds back into it.
+struct TrailingStripKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+extension EnvironmentValues {
+    var trailingStrip: CGFloat {
+        get { self[TrailingStripKey.self] }
+        set { self[TrailingStripKey.self] = newValue }
+    }
+}
+
+/// A scroll view whose bar runs at the screen's edge, as the system's own apps draw it: on an
+/// iPhone Duo's outer display that is past the trailing strip, whose buttons float over it.
+/// Its content keeps clear of the strip.
+struct EdgeScrollBar: ViewModifier {
+    @Environment(\.trailingStrip) private var strip
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.trailing, strip, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .trailing)
+    }
+}
+
+extension View {
+    func edgeScrollBar() -> some View { modifier(EdgeScrollBar()) }
+}
+
+struct OptionalEdgeScrollBar: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.edgeScrollBar() } else { content }
+    }
+}
+
 enum Haptics {
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     static func select() { UISelectionFeedbackGenerator().selectionChanged() }

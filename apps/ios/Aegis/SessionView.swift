@@ -207,6 +207,7 @@ struct SessionView: View {
             model.open(session: id)
             return .handled
         })
+        .edgeScrollBar()
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)

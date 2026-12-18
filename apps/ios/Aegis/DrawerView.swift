@@ -104,6 +104,8 @@ struct DrawerView: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
+            // Full screen its bar runs at the screen's edge; docked, the sidebar's own edge is it.
+            .modifier(OptionalEdgeScrollBar(on: fullScreen))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if fullScreen && !searching { newTaskBar }
             }
