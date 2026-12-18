@@ -6,13 +6,16 @@ import SwiftUI
 struct MarkdownView: View {
     let text: String
     var streaming = false
-    var font: Font = .app(15)
+    /// The text's point size. Lines and blocks get room in proportion: about 1.6 times the
+    /// size from one line to the next (at 15 pt with 3.5 pt between lines, answers read dense).
+    var size: CGFloat = 16
 
     var body: some View {
         let blocks = MarkdownBlocks.parse(text)
-        VStack(alignment: .leading, spacing: 10) {
+        let metrics = BlockMetrics(size: size)
+        VStack(alignment: .leading, spacing: metrics.blockGap) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                BlockView(block: block, font: font, trailingDot: streaming && index == blocks.count - 1)
+                BlockView(block: block, metrics: metrics, trailingDot: streaming && index == blocks.count - 1)
             }
             if blocks.isEmpty && streaming { StreamDot() }
         }
@@ -195,9 +198,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct BlockMetrics {
+    let size: CGFloat
+    var font: Font { .app(size) }
+    var lineGap: CGFloat { (size * 0.4).rounded() }
+    var blockGap: CGFloat { (size * 0.9).rounded() }
+    var itemGap: CGFloat { (size * 0.5).rounded() }
+}
+
 private struct BlockView: View {
     let block: MarkdownBlock
-    let font: Font
+    let metrics: BlockMetrics
+    private var font: Font { metrics.font }
     var trailingDot = false
     @Environment(\.openURL) private var openURL
     @Environment(AppModel.self) private var model
@@ -207,12 +219,13 @@ private struct BlockView: View {
         switch block {
         case .paragraph(let text):
             HStack(alignment: .lastTextBaseline, spacing: 6) {
-                rich(text).font(font).lineSpacing(3.5).textSelection(.enabled)
+                rich(text).font(font).lineSpacing(metrics.lineGap).textSelection(.enabled)
                 if trailingDot { StreamDot() }
             }
         case .heading(let level, let text):
             rich(text)
-                .font(.app([20, 18, 17, 15, 15, 15][min(max(level - 1, 0), 5)], weight: .semibold))
+                .font(.app(metrics.size + [5, 3, 2, 0, 0, 0][min(max(level - 1, 0), 5)], weight: .semibold))
+                .lineSpacing(metrics.lineGap / 2)
                 .padding(.top, 6)
         case .code(let code, _):
             ScrollView(.horizontal, showsIndicators: false) {
@@ -222,12 +235,12 @@ private struct BlockView: View {
             .background(Color.code, in: .rect(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hair, lineWidth: 0.5))
         case .list(_, let items):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: metrics.itemGap) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.marker).font(font).foregroundStyle(Color.text2).frame(minWidth: 14, alignment: .trailing)
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, inner in BlockView(block: inner, font: font) }
+                        VStack(alignment: .leading, spacing: metrics.itemGap) {
+                            ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, inner in BlockView(block: inner, metrics: metrics) }
                         }
                     }
                 }
@@ -235,8 +248,8 @@ private struct BlockView: View {
         case .quote(let blocks):
             HStack(spacing: 10) {
                 Rectangle().fill(Color.hair).frame(width: 2)
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, inner in BlockView(block: inner, font: font) }
+                VStack(alignment: .leading, spacing: metrics.itemGap) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, inner in BlockView(block: inner, metrics: metrics) }
                 }
                 .foregroundStyle(Color.text2)
             }
@@ -302,7 +315,7 @@ private struct BlockView: View {
         var title = AttributedString(live.isEmpty ? words : live)
         title.link = link
         title.foregroundColor = Color.accent
-        title.font = .app(15, weight: .medium)
+        title.font = .app(metrics.size, weight: .medium)
         let mark = Text(Image(systemName: symbol)).foregroundStyle(tint)
         guard let number = session.numberLabel else { return Text("\(mark) \(title)") }
         return Text("\(mark) \(title) \(Text(number).foregroundStyle(Color.text3))")
@@ -313,7 +326,7 @@ private struct BlockView: View {
         var text = text
         for run in text.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-                text[run.range].font = .app(14, design: .monospaced)
+                text[run.range].font = .app(metrics.size - 1, design: .monospaced)
                 text[run.range].backgroundColor = Color.fill2
             }
             if run.link != nil {

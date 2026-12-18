@@ -454,8 +454,8 @@ struct UserBubble: View {
                 }
             }
             Text(prompt)
-                .font(.app(15))
-                .lineSpacing(3)
+                .font(.app(16))
+                .lineSpacing(5)
                 .textSelection(.enabled)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(Color.fill2, in: .rect(cornerRadius: 22))

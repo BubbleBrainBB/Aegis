@@ -162,9 +162,12 @@ const history = {
       text: "### Login now returns you to where you were\n\nThe target was read after the session refresh cleared the cookie. It’s now read first and checked by `sanitizeReturnTo`, which only accepts same-site paths.\n\n- Refresh no longer drops the target\n- External and protocol-relative URLs fall back to `/`\n\nI’d like to run the auth tests to confirm.",
     },
   ],
+  // Ends on a long answer in Chinese with English terms, to judge how dense answers read.
   stream: [
     { id: "u2", role: "user", text: "Batch stream deltas per animation frame instead of per token." },
     { id: "a2", role: "assistant", text: "Done. Deltas are coalesced per frame and flushed on turn end, so the last token is never held back." },
+    { id: "u2b", role: "user", text: "把这周的发布说明写一下，重点写手机端的变化。" },
+    { id: "a2b", role: "assistant", text: "发布说明已经写进 `RELEASE_NOTES.md`，这周一共合了 14 个 PR，手机端的变化最多。\n\n### 手机端\n\n任务列表改成了整页，像 Codex 那样点进任务、按返回回到列表，不再从左边滑出侧栏。iPhone Duo 外屏上，返回和「•••」按钮放进了右侧竖栏，滚动条也贴到了屏幕最右边。\n\n- Aegis 对话里提到的任务会带上状态和编号，点一下就能打开\n- 机器人的任务挂在各自名下，和桌面侧栏的规则一样\n- 新建任务可以选 Antigravity 了\n\n### 桌面端\n\n修了两个和远程连接有关的问题：断线后重连不再丢掉正在跑的任务；配对码过期时会直接提示，而不是一直转圈。\n\n要不要我再按 PR 列一份更细的清单，方便你对一下？" },
   ],
   tests: [
     { id: "u3", role: "user", text: "Check that a repeated command never starts two tasks." },

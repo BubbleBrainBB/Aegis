@@ -166,7 +166,8 @@ struct WorkBlockView: View {
     @ViewBuilder private func row(_ group: AegisKit.WorkGroup) -> some View {
         switch group {
         case .note(_, let markdown, let streaming):
-            MarkdownView(text: markdown, streaming: streaming)
+            // What the agent says between its steps, a size under its answer.
+            MarkdownView(text: markdown, streaming: streaming, size: 15)
         case .workflow(_, let board):
             WorkflowBoardView(board: board, chatId: chatId)
         case .thinking(_, let label, let active, let text, let interrupted):
