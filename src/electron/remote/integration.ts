@@ -12,7 +12,8 @@ import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
-import { taskSettingsSchema, type RemoteAgentOptions, type RemoteSession } from "../../shared/remote/protocol";
+import { taskSettingsSchema, type RemoteAgentOptions, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
+import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -146,10 +147,12 @@ export function setRemoteWorkflows(service: NonNullable<typeof workflowRemote>) 
 export function captureRemoteEvent(event: ServerEvent) {
   gateway?.capture(event);
 }
-/** The session list changed outside session events (archive, unarchive). */
+/** The session list changed outside session events (archive, unarchive, a bot or whose a task is). */
 export function remoteListChanged() {
   gateway?.listChanged();
 }
+/** Where each task stands, as the window last worked it out. */
+let taskStates: ReadonlyMap<string, RemoteTaskState> = new Map();
 export function closeRemoteGateway() {
   gateway?.close();
   hostBridge?.close();
@@ -212,7 +215,7 @@ export function setupRemoteIPC(
   window: BrowserWindow,
   actions: Pick<
     RemoteRuntime,
-    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart"
+    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart" | "bots"
   > & { hasBackgroundWork(id: string): boolean },
 ) {
   const file = join(app.getPath("userData"), "remote-companion.enc");
@@ -221,21 +224,19 @@ export function setupRemoteIPC(
       .update(canonicalProjectPath(path))
       .digest("hex")
       .slice(0, 32);
-  const listProjects = () =>
-    [
-      ...new Set(
-        sessions
-          .listSessions()
-          .filter((s) => s.hidden_from_threads !== 1)
-          .map((s) => s.project_cwd || s.cwd)
-          .filter((p): p is string => !!p),
-      ),
-    ].map((path) => ({
+  const listProjects = () => {
+    const listed = sessions.listSessions().filter((s) => s.hidden_from_threads !== 1 && (s.project_cwd || s.cwd));
+    // A folder only conversations with no project live in (the Aegis conversation's,
+    // a bot's own, a chat's) is no project, as on the desktop (session-store listProjects).
+    const projects = new Set(listed.filter((s) => s.is_chat !== 1).map((s) => (s.project_cwd || s.cwd)!));
+    return [...new Set(listed.map((s) => (s.project_cwd || s.cwd)!))].map((path) => ({
       id: projectId(path),
       name: basename(path),
       path,
       isRepo: existsSync(join(path, ".git")),
+      ...(projects.has(path) ? {} : { chat: true }),
     }));
+  };
   const toRemoteSession = (s: SessionRow): RemoteSession => ({
     id: s.id,
     projectId: projectId(s.project_cwd || s.cwd!),
@@ -249,6 +250,14 @@ export function setupRemoteIPC(
     pinned: s.pinned === 1,
     settings: sessionTaskSettings(s),
     keepsSettings: keptSettings(s.provider),
+    ...(taskStates.has(s.id) ? { state: taskStates.get(s.id) } : {}),
+  });
+  // The window says where each task stands whenever that changes (RemoteTaskStates.tsx).
+  ipcMainHandle("remote-task-states", async (_event, value: unknown) => {
+    const next = parseTaskStates(value);
+    if (sameTaskStates(taskStates, next)) return;
+    taskStates = next;
+    gateway?.listChanged();
   });
   const get = () => {
     if (gateway) return gateway;

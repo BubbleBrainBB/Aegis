@@ -47,6 +47,28 @@ extension Color {
     static let delBg = dynamic(0xdc3232, 0xf85149, lightAlpha: 0.1, darkAlpha: 0.18)
     static let add = dynamic(0x0f6b3a, 0x7ce7a8)
     static let del = dynamic(0xae2129, 0xff9088)
+
+    /// A bot's face color by the desktop's name for it (src/shared/bots.ts and the
+    /// --bot-* variables in src/ui/index.css). A name this build does not know is orange.
+    static func bot(_ name: String) -> Color {
+        switch name {
+        case "amber": dynamic(0xc28f00, 0xc28f00)
+        case "green": dynamic(0x36a558, 0x36a558)
+        case "blue": dynamic(0x3986e4, 0x3986e4)
+        case "purple": dynamic(0x9e66d7, 0x9e66d7)
+        // Black on the dark page would be a hole: the face takes the ink there.
+        case "black": dynamic(0x0d0d0d, 0xf4f4f5)
+        case "berry": dynamic(0xc33769, 0xdb5584)
+        case "indigo": dynamic(0x5058c7, 0x727bee)
+        case "teal": dynamic(0x007e78, 0x159d93)
+        case "clay": dynamic(0xa15336, 0xcc714f)
+        case "lake": dynamic(0x08749d, 0x2297c2)
+        case "moss": dynamic(0x637a23, 0x879e37)
+        default: dynamic(0xe76444, 0xe76444)
+        }
+    }
+    /// The eyes on a bot's face: white, and the page's dark where the face is the ink.
+    static func botEyes(_ name: String) -> Color { name == "black" ? dynamic(0xffffff, 0x0d0d0d) : .white }
 }
 
 extension Font {

@@ -172,6 +172,9 @@ struct SessionView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 16)
+            // A wide page (an unfolded iPhone Duo with the sidebar put away) keeps lines a readable length.
+            .frame(maxWidth: Layout.readingWidth + 40)
+            .frame(maxWidth: .infinity)
             Color.clear.frame(height: 1).id(Self.bottomID)
                 .background(ScrollViewProbe(handle: scroller))
         }
@@ -291,6 +294,8 @@ struct SessionView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            .frame(maxWidth: Layout.readingWidth + 24)
+            .frame(maxWidth: .infinity)
             .animation(.smooth(duration: 0.3), value: permissions.first { $0.kind == .question }?.requestId)
         }
         .toolbar {
@@ -302,7 +307,7 @@ struct SessionView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session?.title ?? startingTitle ?? "Task").font(.app(16, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 5) {
-                        Text(model.projects.first { $0.id == session?.projectId }?.name ?? "Project")
+                        Text(session.flatMap(model.placeName) ?? "Project")
                         Text("·").foregroundStyle(Color.text3)
                         let connecting = [.connecting, .confirming].contains(model.client.connection)
                         if connecting || (model.client.connection == .connected && model.client.freshness != .current) {
@@ -326,7 +331,7 @@ struct SessionView: View {
                     model.newTask(in: session?.projectId)
                 }
                 Menu {
-                    if let projectId = session?.projectId {
+                    if let projectId = session?.projectId, model.projects.contains(where: { $0.id == projectId }) {
                         Button("Open project", systemImage: "folder") { model.push(.project(projectId)) }
                     }
                     if let answer = rendered.lastAnswerText, !answer.isEmpty {

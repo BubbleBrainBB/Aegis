@@ -29,6 +29,8 @@ final class AppModel {
     enum Screen: Hashable { case home, session(String), starting(String) }
     enum Route: Hashable {
         case projects, project(String), settings, devices
+        /// My Tasks: every task, by state.
+        case tasks
         /// A workflow's member or planner session, opened from one of its steps.
         case member(String)
     }
@@ -48,6 +50,8 @@ final class AppModel {
     var wideLayout = false
     /// The docked sidebar, hidden with the sidebar button.
     var sidebarHidden = false
+    /// Half open like a book: the sidebar and the page each keep to a side of the fold.
+    var foldSplit = false
     var approval: RemotePermission?
     var pairOpen = false
     var pairText = ""
@@ -111,7 +115,8 @@ final class AppModel {
     var permissions: [RemotePermission] { pairedClients.flatMap { $0.snapshot?.permissions ?? [] } }
     /// The open Mac's own lists; two Macs can have a project at the same path.
     var activeSessions: [RemoteSession] { snapshot?.sessions ?? [] }
-    var projects: [RemoteProject] { snapshot?.projects ?? [] }
+    /// The open Mac's projects. A conversation's own folder (the Aegis conversation's, a bot's) is not one.
+    var projects: [RemoteProject] { (snapshot?.projects ?? []).filter(\.isProject) }
     var pairedClients: [RemoteClient] { clients.filter { $0.pairing != nil } }
     var severalMacs: Bool { pairedClients.count > 1 }
     var ready: Bool { client.connection == .connected }
@@ -133,12 +138,37 @@ final class AppModel {
     func session(_ id: String) -> RemoteSession? {
         sessions.first { $0.id == id } ?? pairedClients.lazy.compactMap { $0.snapshot?.session(id) }.first
     }
+    /// Where a task stands: waiting on you, running, a result to look at, or done.
+    func taskState(of session: RemoteSession) -> TaskState? {
+        owner(ofSession: session.id)?.snapshot?.taskState(of: session)
+    }
+    /// The bot that looks after a task, or whose conversation it is.
+    func bot(of session: RemoteSession) -> RemoteBot? {
+        guard let snapshot = owner(ofSession: session.id)?.snapshot else { return nil }
+        return snapshot.bot(ofConversation: session.id) ?? snapshot.bots?.first { $0.id == session.botId }
+    }
+    /// What stands under a conversation's title: a bot's role, "Manager" for the Aegis
+    /// conversation, and the project for any other task.
+    func placeName(of session: RemoteSession) -> String? {
+        let snapshot = owner(ofSession: session.id)?.snapshot
+        if snapshot?.mainBotSessionId == session.id { return "Manager" }
+        if let bot = snapshot?.bot(ofConversation: session.id) { return bot.role.isEmpty ? "Bot" : bot.role }
+        return snapshot?.projects.first { $0.id == session.projectId && $0.isProject }?.name
+    }
+    /// Every task but the Aegis conversation and the bots themselves, which have rows of their own.
+    var tasks: [SidebarTask] {
+        pairedClients.flatMap { client -> [SidebarTask] in
+            guard let snapshot = client.snapshot else { return [] }
+            let own = Set((snapshot.bots ?? []).map(\.sessionId) + [snapshot.mainBotSessionId].compactMap { $0 })
+            return snapshot.sessions.filter { !own.contains($0.id) }.map(snapshot.sidebarTask)
+        }
+    }
     /// Run by a workflow: it has no composer, as on the desktop.
     func isWorkflowMember(_ id: String) -> Bool { owner(ofSession: id)?.snapshot?.isMember(id) == true }
     /// "Mac mini · coworker" where sessions from several Macs mix; the project alone with one Mac.
     func placeLabel(of session: RemoteSession) -> String? {
         let owner = owner(ofSession: session.id)
-        let project = owner?.snapshot?.projects.first { $0.id == session.projectId }?.name
+        let project = owner?.snapshot?.projects.first { $0.id == session.projectId && $0.isProject }?.name
         guard severalMacs, let owner else { return project }
         return [macName(of: owner), project].compactMap { $0 }.joined(separator: " · ")
     }
@@ -295,6 +325,20 @@ final class AppModel {
         path.append(route)
     }
 
+    /// My Tasks, in place of whatever was pushed over the page.
+    func openTasks() {
+        drawerOpen = false
+        if path != [.tasks] { path = [.tasks] }
+    }
+
+    /// The sidebar is in view: docked beside the page, or open over it.
+    var sidebarShown: Bool { wideLayout ? !sidebarHidden || foldSplit : drawerOpen }
+
+    /// Brings the sidebar into view: docked beside the page when there is room, else over it.
+    func showSidebar() {
+        if wideLayout { sidebarHidden = false } else { drawerOpen = true }
+    }
+
     /// Opens a workflow member's session over the chat, so Back returns to the board.
     func openMember(_ sessionId: String) {
         Haptics.tap()
@@ -346,7 +390,8 @@ final class AppModel {
     }
 
     func newTask(in project: String? = nil) {
-        if let project { projectId = project }
+        // A conversation's own folder (a bot's, the Aegis conversation's) is no project: keep the last one.
+        if let project, projects.contains(where: { $0.id == project }) { projectId = project }
         openHome()
     }
 

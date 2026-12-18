@@ -89,7 +89,29 @@ const sessions = [
     updatedAt: Date.now() - 4 * 24 * 60 * minute,
     runId: null,
   },
+  // The Aegis conversation and a bot's own, as the desktop sidebar lists them.
+  {
+    id: "aegis",
+    projectId: "aegis",
+    title: "Aegis",
+    provider: "bubble",
+    status: "idle",
+    updatedAt: Date.now() - 2 * minute,
+    runId: null,
+  },
+  {
+    id: "bob",
+    projectId: "project",
+    title: "Bob",
+    provider: "claude",
+    status: "idle",
+    updatedAt: Date.now() - 20 * minute,
+    runId: null,
+  },
 ];
+// Where the desktop says each idle task stands (a running one is read from its status).
+const fixtureStates = { stream: "review", long: "completed", video: "needs-input", aegis: "completed", bob: "completed" };
+for (const session of sessions) if (fixtureStates[session.id]) session.state = fixtureStates[session.id];
 const patch = [
   "diff --git a/src/auth/redirect.ts b/src/auth/redirect.ts",
   "--- a/src/auth/redirect.ts",
@@ -178,6 +200,8 @@ const runtime = {
   projects: () => [
     { id: "project", name: "coworker", path: "/fixture/coworker", isRepo: true },
     { id: "site", name: "aegis-site", path: "/fixture/aegis-site", isRepo: false },
+    // The Aegis conversation's own folder, which the Mac lists like a project.
+    { id: "aegis", name: "main-bot", path: "/fixture/main-bot", isRepo: false, chat: true },
   ],
   // Catalog shaped like the host's: no endpoints or keys.
   options: async () => ({
@@ -228,6 +252,13 @@ const runtime = {
     kind: /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : "file",
   }),
   sessions: () => sessions,
+  // One bot with a task it was given and one it started itself.
+  bots: () => ({
+    bots: [{ id: "bot-bob", sessionId: "bob", name: "Bob", role: "Developer", avatarShape: "squircle", avatarColor: "blue" }],
+    tasks: [{ botId: "bot-bob", sessionId: "tests" }],
+    parents: new Map([["deps", "bob"]]),
+    mainBotSessionId: "aegis",
+  }),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),
   memberSession: workflows.memberSession,

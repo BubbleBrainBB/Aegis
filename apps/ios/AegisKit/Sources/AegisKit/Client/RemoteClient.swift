@@ -857,6 +857,7 @@ public final class RemoteClient {
         // Macs compare `revision` on the next poll, so theirs is always kept current.
         if let current = snapshot, link.events, current.projects == list.projects, current.sessions == list.sessions,
            current.permissions == list.permissions, current.workflows == list.workflows, current.members == list.members,
+           current.bots == list.bots, current.mainBotSessionId == list.mainBotSessionId,
            current.hostBootId == list.hostBootId,
            current.machineName == list.machineName, current.sessionId == list.sessionId {
         } else {
@@ -938,6 +939,8 @@ public final class RemoteClient {
             list.projects = state.projects
             list.sessions = state.sessions
             list.permissions = state.permissions
+            list.bots = state.bots
+            list.mainBotSessionId = state.mainBotSessionId
             list.workflows = state.workflows
             list.members = state.members
             snapshot = list

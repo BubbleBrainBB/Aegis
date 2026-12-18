@@ -57,6 +57,77 @@ struct ProjectsPage: View {
     }
 }
 
+/// My Tasks: every task on the paired Macs, by where it stands. The sidebar lists
+/// only work still going; what is finished is found here.
+struct TasksPage: View {
+    @Environment(AppModel.self) private var model
+    /// Nil shows every state.
+    @State private var filter: TaskState?
+    @State private var query = ""
+
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let all = model.tasks.sorted { $0.session.updatedAt > $1.session.updatedAt }
+        let shown = all.filter { (filter == nil || $0.state == filter) && (q.isEmpty || $0.session.title.lowercased().contains(q)) }
+        List {
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        chip("All", nil)
+                        ForEach(TaskState.allCases, id: \.self) { chip($0.label, $0) }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
+            Section {
+                ForEach(shown) { task in
+                    Button { model.open(session: task.id) } label: { row(task) }
+                }
+                if shown.isEmpty {
+                    Text(all.isEmpty ? "No tasks yet." : "No matching tasks.").foregroundStyle(Color.text2)
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Search tasks")
+        .navigationTitle("My Tasks")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func chip(_ label: String, _ state: TaskState?) -> some View {
+        let on = filter == state
+        return Button { filter = state } label: {
+            Text(label).font(.app(14, weight: on ? .semibold : .regular))
+                .foregroundStyle(on ? Color.onInk : Color.text1)
+                .padding(.horizontal, 14).frame(height: 34)
+                .background(on ? Color.ink : Color.fill3, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func row(_ task: SidebarTask) -> some View {
+        let session = task.session
+        // "Bob · coworker": the bot that looks after it, and where it runs.
+        let place = [model.bot(of: session)?.name, model.placeLabel(of: session)].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            TaskStateIcon(state: task.state)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title.isEmpty ? "Untitled task" : session.title).font(.app(16, weight: .medium)).lineLimit(1)
+                if !place.isEmpty {
+                    Text(place).font(.app(13)).foregroundStyle(Color.text2).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(shortAge(session.updatedAt)).font(.app(13)).foregroundStyle(Color.text3).monospacedDigit()
+        }
+        .foregroundStyle(Color.text1)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(task.state?.label ?? "")
+    }
+}
+
 struct ProjectPage: View {
     @Environment(AppModel.self) private var model
     let projectId: String

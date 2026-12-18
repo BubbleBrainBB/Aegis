@@ -211,6 +211,12 @@ export interface RemoteProject {
   name: string;
   /** Git repository: the desktop heading says "build" instead of "work on". */
   isRepo?: boolean;
+  /**
+   * Newer Macs: a conversation's own folder, not a project (the Aegis
+   * conversation's, a bot's, a chat with no project). Its sessions are listed
+   * like any other; no list offers the folder and nothing new starts there.
+   */
+  chat?: boolean;
 }
 /** Secret-free agent catalog from the host; the phone builds pickers from it. */
 export interface RemoteAgentOptions {
@@ -298,6 +304,12 @@ export interface RemoteAttachment {
   kind: "file" | "image";
   mimeType: string;
 }
+/**
+ * Where a task stands, as the desktop sidebar and My Tasks say it: it waits on
+ * the person, runs, has a result to look at, or is done.
+ */
+export const REMOTE_TASK_STATES = ["needs-input", "running", "review", "completed"] as const;
+export type RemoteTaskState = (typeof REMOTE_TASK_STATES)[number];
 export interface RemoteSession {
   id: string;
   projectId: string;
@@ -310,6 +322,18 @@ export interface RemoteSession {
   runId: string | null;
   /** Provider the session was handed off from, when it changed agents. */
   handoffSourceProvider?: string | null;
+  /**
+   * Newer Macs: the bot (`RemoteState.bots`) that looks after this task, one it
+   * was given or one it started itself. Not on a bot's own conversation.
+   */
+  botId?: string;
+  /**
+   * Newer Macs: where the task stands, once the desktop has worked it out (it
+   * reads pull requests, worktrees and what was read, which only its window
+   * knows). A device shows a pending approval and a run from `status` first:
+   * this can be a moment behind them.
+   */
+  state?: RemoteTaskState;
   /** The session's current agent settings, used as follow-up defaults. */
   settings?: RemoteTaskSettings;
   /**
@@ -371,6 +395,8 @@ export interface RemoteSnapshot {
   projects: RemoteProject[];
   sessions: RemoteSession[];
   permissions: RemotePermission[];
+  bots?: RemoteBot[];
+  mainBotSessionId?: string;
   workflows?: RemoteWorkflow[];
   members?: RemoteSession[];
   sessionId?: string;
@@ -393,11 +419,33 @@ export type RemoteWorkflow = Omit<WorkflowRunView, "spec" | "cwd" | "isolated" |
   name: string | null;
   parent: Pick<WorkflowParent, "sessionId" | "toolUseId" | "provider"> | null;
 };
+/**
+ * A bot on the Mac, as the desktop sidebar lists it. Its conversation is one
+ * of `sessions`; its tasks are the sessions that name it in `botId`.
+ */
+export interface RemoteBot {
+  id: string;
+  /** The conversation that is the bot. */
+  sessionId: string;
+  name: string;
+  /** Its role in a word or two; empty when it has none. */
+  role: string;
+  /** Its face, by the desktop's names (src/shared/bots.ts). A device draws its own for a name it does not know. */
+  avatarShape: string;
+  avatarColor: string;
+}
 /** The session list part of a snapshot, as an event carries it. */
 export interface RemoteState {
   projects: RemoteProject[];
   sessions: RemoteSession[];
   permissions: RemotePermission[];
+  /**
+   * Newer Macs: the bots whose conversation is listed, in the desktop's order;
+   * empty when there are none. A Mac that leaves it out does not say who owns a task.
+   */
+  bots?: RemoteBot[];
+  /** Newer Macs: the Aegis conversation (the main bot), when it is listed. */
+  mainBotSessionId?: string;
   /** Newer Macs: workflows the listed chats started, newest first. */
   workflows?: RemoteWorkflow[];
   /**

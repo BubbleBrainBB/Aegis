@@ -134,6 +134,7 @@ ipcRenderer.on(
 contextBridge.exposeInMainWorld('electron', {
   remoteCompanion: (action: string, payload?: unknown) => ipcRenderer.invoke('remote-companion', action, payload),
   remoteHosts: (action: string, payload?: unknown) => ipcRenderer.invoke('remote-hosts', action, payload),
+  remoteTaskStates: (states: Record<string, string>) => ipcRenderer.invoke('remote-task-states', states),
   // 订阅服务器事件
   onServerEvent: (callback: (event: unknown) => void) => {
     const handler = (_: unknown, eventJson: string) => {

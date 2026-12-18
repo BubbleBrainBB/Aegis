@@ -1,45 +1,6 @@
 import AegisKit
 import SwiftUI
 
-/// One sidebar section: "Needs you", "Pinned", or a project with its sessions.
-struct SidebarSection: Identifiable {
-    enum Kind: Equatable { case waiting, pinned, project(RemoteProject?) }
-    let id: String
-    let kind: Kind
-    let items: [RemoteSession]
-    /// Waiting and pinned work list together however many Macs it's on.
-    var isAcrossMacs: Bool { kind == .waiting || kind == .pinned }
-}
-
-/// Sidebar order, like the desktop grouped by project: sessions waiting on you,
-/// pinned ones, then each project (most recently active first). A session shows
-/// once, in the first section it belongs to.
-func sidebarSections(_ sessions: [RemoteSession], projects: [RemoteProject], permissions: [RemotePermission]) -> [SidebarSection] {
-    let waiting = Set(permissions.map(\.sessionId))
-    let recent = sessions.sorted { $0.updatedAt > $1.updatedAt }
-    let needsYou = recent.filter { waiting.contains($0.id) }
-    let pinned = recent.filter { $0.isPinned && !waiting.contains($0.id) }
-    let rest = recent.filter { !$0.isPinned && !waiting.contains($0.id) }
-    var sections: [SidebarSection] = []
-    if !needsYou.isEmpty { sections.append(SidebarSection(id: "waiting", kind: .waiting, items: needsYou)) }
-    if !pinned.isEmpty { sections.append(SidebarSection(id: "pinned", kind: .pinned, items: pinned)) }
-    var order: [String] = []
-    var byProject: [String: [RemoteSession]] = [:]
-    for session in rest {
-        if byProject[session.projectId] == nil { order.append(session.projectId) }
-        byProject[session.projectId, default: []].append(session)
-    }
-    // Projects without sessions left to show still appear, so a new task can start there.
-    for project in projects where byProject[project.id] == nil && !order.contains(project.id) {
-        order.append(project.id)
-        byProject[project.id] = []
-    }
-    for id in order {
-        sections.append(SidebarSection(id: "project-" + id, kind: .project(projects.first { $0.id == id }), items: byProject[id] ?? []))
-    }
-    return sections
-}
-
 func relativeTime(_ ms: Double, now: Date = Date()) -> String {
     let date = Date(timeIntervalSince1970: ms / 1000)
     let diff = max(0, now.timeIntervalSince(date))
@@ -79,105 +40,294 @@ struct SessionTrailing: View {
     }
 }
 
+/// The mark for where a task stands, as on the desktop's rows.
+struct TaskStateIcon: View {
+    let state: TaskState?
+    var size: CGFloat = 17
+
+    var body: some View {
+        Group {
+            switch state {
+            case .needsInput?: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.warn)
+            case .running?: ProgressView().controlSize(.small)
+            case .review?: Image(systemName: "circle.lefthalf.filled").foregroundStyle(Color.success)
+            case .completed?: Image(systemName: "checkmark.circle").foregroundStyle(Color.text3)
+            case nil: Image(systemName: "circle").foregroundStyle(Color.text3)
+            }
+        }
+        .font(.app(size))
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The desktop's sidebar on the phone: New Task, Search and My Tasks stay put;
+/// under them the Aegis conversation, each bot with the tasks it has going, and
+/// Active for the tasks no bot looks after scroll together. Finished work is in
+/// My Tasks. With several Macs each has its own heading and lists.
 struct DrawerView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
-    /// Projects the user folded; remembered across launches.
-    @AppStorage("aegis-sidebar-collapsed") private var collapsedRaw = ""
-    @State private var expanded: Set<String> = []
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
+    /// What the person folded (a bot's tasks, Bots, Active); remembered across launches.
+    @AppStorage("aegis-sidebar-folded") private var foldedRaw = ""
+    /// Lists whose Show more was tapped.
+    @State private var allShown: Set<String> = []
 
-    private static let previewCount = 5
-    private var collapsed: Set<String> { Set(collapsedRaw.split(separator: "\n").map(String.init)) }
+    /// Tasks a list shows until its Show more is tapped, as on the desktop.
+    private static let shownCount = 5
+    private var folded: Set<String> { Set(foldedRaw.split(separator: "\n").map(String.init)) }
 
     var body: some View {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let lists = model.pairedClients.compactMap { client in client.snapshot.map { (client: client, list: $0.sidebar) } }
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Color.text3)
-                    TextField("Search tasks", text: $query).submitLabel(.search)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 42)
-                .background(Color.fill2, in: .capsule)
-                Button { model.openHome() } label: {
-                    Image(systemName: "square.and.pencil").font(.app(17, weight: .medium)).foregroundStyle(Color.ink).frame(width: 42, height: 42)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("New task")
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-
+            head(waiting: lists.reduce(0) { $0 + $1.list.waitingCount })
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if q.isEmpty {
-                        if model.severalMacs {
-                            // Waiting and pinned work from every Mac first, then each Mac with its projects.
-                            ForEach(sidebarSections(model.sessions, projects: [], permissions: model.permissions).filter(\.isAcrossMacs)) { section in
-                                sectionView(section, on: nil)
-                            }
-                            ForEach(model.pairedClients, id: \.slot) { client in
-                                macHeading(client)
-                                ForEach(sectionsOfMac(client)) { section in sectionView(section, on: client) }
-                            }
+                // Ages are words ("5m"): said again each minute.
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if searching {
+                            results
                         } else {
-                            ForEach(sidebarSections(model.sessions, projects: model.projects, permissions: model.permissions)) { section in
-                                sectionView(section, on: nil)
+                            ForEach(lists, id: \.client.slot) { entry in
+                                if model.severalMacs { macHeading(entry.client) }
+                                macLists(entry.list, slot: entry.client.slot)
                             }
-                        }
-                    } else {
-                        let found = model.sessions.filter { $0.title.lowercased().contains(q) }.sorted { $0.updatedAt > $1.updatedAt }
-                        ForEach(found) { s in sessionRow(s, project: model.placeLabel(of: s)) }
-                        if found.isEmpty {
-                            Text("No matching tasks.").font(.app(14)).foregroundStyle(Color.text2).padding(10)
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 12)
             }
             .scrollDismissesKeyboard(.immediately)
-
-            Button { model.push(model.severalMacs ? .devices : .settings) } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "laptopcomputer").font(.app(17)).frame(width: 38, height: 38).background(Color.fill2, in: .circle)
-                    if model.severalMacs {
-                        Text("Devices").font(.app(15, weight: .semibold))
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.app(14, weight: .semibold)).foregroundStyle(Color.text3)
-                    } else {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(model.macName).font(.app(15, weight: .semibold))
-                            HStack(spacing: 5) {
-                                StatusDot(online: model.ready)
-                                Text("\(model.environmentLabel) · \(model.connectionText)")
-                            }
-                            .font(.app(12)).foregroundStyle(Color.text2)
-                        }
-                        Spacer()
-                        Image(systemName: "gearshape").foregroundStyle(Color.text3)
-                    }
-                }
-                .padding(10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 0.5) }
-            .padding(.horizontal, 8)
+            macRow
         }
         .foregroundStyle(Color.text1)
         .background(Color.page)
+        // Put away (the drawer closed, or the device folded while it was docked): its
+        // search field must not keep the keyboard. What was typed stays.
+        .onChange(of: model.sidebarShown) { _, shown in
+            if !shown { searchFocused = false }
+        }
     }
 
-    /// A Mac's projects, without what the top of the list already shows.
-    private func sectionsOfMac(_ client: RemoteClient) -> [SidebarSection] {
-        sidebarSections(client.snapshot?.sessions ?? [], projects: client.snapshot?.projects ?? [], permissions: model.permissions)
-            .filter { !$0.isAcrossMacs }
-            .map { SidebarSection(id: client.slot + "-" + $0.id, kind: $0.kind, items: $0.items) }
+    // MARK: Head
+
+    private func head(waiting: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Aegis").font(.app(22, weight: .bold))
+                .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+            if searching {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(Color.text3)
+                        TextField("Search tasks", text: $query).submitLabel(.search).focused($searchFocused)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 42)
+                    .background(Color.fill2, in: .capsule)
+                    Button("Cancel") {
+                        searching = false
+                        query = ""
+                    }
+                    .font(.app(15)).foregroundStyle(Color.text2)
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
+            } else {
+                navRow("square.and.pencil", "New Task", on: model.screen == .home && model.path.isEmpty) { model.openHome() }
+                navRow("magnifyingglass", "Search", on: false) {
+                    searching = true
+                    searchFocused = true
+                }
+                navRow("checklist", "My Tasks", on: model.path.last == .tasks, badge: waiting) { model.openTasks() }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
     }
+
+    private func navRow(_ icon: String, _ label: String, on: Bool, badge: Int = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.app(17)).frame(width: 24)
+                Text(label).font(.app(16, weight: on ? .medium : .regular))
+                Spacer(minLength: 4)
+                if badge > 0 {
+                    Text("\(badge)").font(.app(13, weight: .semibold)).foregroundStyle(Color.warn).monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 42)
+            .background(on ? Color.fill2 : .clear, in: .rect(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(badge > 0 ? "\(label), \(badge) waiting on you" : label)
+    }
+
+    // MARK: Lists
+
+    @ViewBuilder private func macLists(_ list: SidebarList, slot: String) -> some View {
+        if let aegis = list.mainBot {
+            botRow(name: aegis.session.title.isEmpty ? "Aegis" : aegis.session.title, role: "Manager", shape: "circle", color: "black",
+                   sessionId: aegis.id, working: aegis.state == .running, waiting: aegis.state == .needsInput, foldKey: nil)
+                .padding(.top, 4)
+        }
+        if let bots = list.bots, !bots.isEmpty {
+            let key = "bots:" + slot
+            heading("Bots", key: key)
+            if !folded.contains(key) {
+                ForEach(bots) { bot in botSection(bot) }
+            }
+        }
+        if !list.active.isEmpty {
+            let key = "active:" + slot
+            heading("Active", key: key)
+            if !folded.contains(key) { taskRows(list.active, key: key) }
+        }
+    }
+
+    /// A section's name; tapping it folds the section.
+    private func heading(_ title: String, key: String) -> some View {
+        let shut = folded.contains(key)
+        return Button { toggle(key) } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.app(13, weight: .medium))
+                Image(systemName: "chevron.down").font(.app(9, weight: .bold)).rotationEffect(.degrees(shut ? -90 : 0))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.text3)
+            .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityValue(shut ? "Collapsed" : "Expanded")
+    }
+
+    @ViewBuilder private func botSection(_ bot: SidebarBot) -> some View {
+        let key = "bot:" + bot.id
+        botRow(name: bot.bot.name, role: bot.bot.role, shape: bot.bot.avatarShape, color: bot.bot.avatarColor,
+               sessionId: bot.bot.sessionId, working: bot.isWorking, waiting: bot.isWaiting, foldKey: bot.tasks.isEmpty ? nil : key)
+        if !bot.tasks.isEmpty, !folded.contains(key) {
+            VStack(alignment: .leading, spacing: 2) { taskRows(bot.tasks, key: key) }
+                // Its tasks hang under the face on a tree line.
+                .padding(.leading, 30)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Color.text1.opacity(0.16)).frame(width: 1).padding(.leading, 23.5).padding(.vertical, 4)
+                }
+        }
+    }
+
+    /// A bot or the Aegis conversation: its face, its name, and its role or "Needs you".
+    /// `foldKey`: set when it has tasks to fold away.
+    private func botRow(name: String, role: String, shape: String, color: String, sessionId: String,
+                        working: Bool, waiting: Bool, foldKey: String?) -> some View {
+        let on = model.currentSessionId == sessionId && model.path.isEmpty
+        let line = waiting ? "Needs you" : role
+        return HStack(spacing: 0) {
+            Button { model.open(session: sessionId) } label: {
+                HStack(spacing: 12) {
+                    BotFace(shape: shape, color: color, size: 28, working: working, waiting: waiting)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.app(16, weight: .medium)).lineLimit(1)
+                        if !line.isEmpty {
+                            Text(line).font(.app(13)).foregroundStyle(waiting ? Color.warn : Color.text2).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .padding(.leading, 10)
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel([name, role, working ? "working" : "", waiting ? "needs you" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+            if let foldKey {
+                let shut = folded.contains(foldKey)
+                Button { toggle(foldKey) } label: {
+                    Image(systemName: "chevron.down").font(.app(12, weight: .semibold)).foregroundStyle(Color.text3)
+                        .rotationEffect(.degrees(shut ? -90 : 0))
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shut ? "Show \(name)’s tasks" : "Hide \(name)’s tasks")
+            }
+        }
+        .background(on ? Color.fill2 : .clear, in: .rect(cornerRadius: 12))
+    }
+
+    /// A list's rows, the first few until its Show more is tapped.
+    @ViewBuilder private func taskRows(_ tasks: [SidebarTask], key: String) -> some View {
+        let all = allShown.contains(key) || tasks.count <= Self.shownCount
+        ForEach(all ? tasks : Array(tasks.prefix(Self.shownCount))) { task in taskRow(task, place: nil) }
+        if tasks.count > Self.shownCount {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if allShown.contains(key) { allShown.remove(key) } else { allShown.insert(key) }
+                }
+            } label: {
+                Text(allShown.contains(key) ? "Show less" : "Show \(tasks.count - Self.shownCount) more")
+                    .font(.app(13)).foregroundStyle(Color.text2)
+                    .padding(.horizontal, 10).frame(minHeight: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// `place`: shown under the title where tasks from everywhere mix (search).
+    private func taskRow(_ task: SidebarTask, place: String?) -> some View {
+        let on = model.currentSessionId == task.id && model.path.isEmpty
+        let title = task.session.title.isEmpty ? "Untitled task" : task.session.title
+        return Button { model.open(session: task.id) } label: {
+            HStack(spacing: 10) {
+                TaskStateIcon(state: task.state)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1)
+                    if let place {
+                        Text(place).font(.app(12)).foregroundStyle(Color.text3).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(shortAge(task.session.updatedAt)).font(.app(13)).foregroundStyle(Color.text3).monospacedDigit()
+            }
+            .font(.app(15, weight: on ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 40)
+            .background(on ? Color.fill2 : .clear, in: .rect(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([title, task.state?.label ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    // MARK: Search
+
+    /// Every conversation on the paired Macs whose title has the words: tasks, bots and the Aegis conversation.
+    @ViewBuilder private var results: some View {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let found = q.isEmpty ? [] : model.sessions.filter { $0.title.lowercased().contains(q) }.sorted { $0.updatedAt > $1.updatedAt }
+        ForEach(found) { session in
+            taskRow(SidebarTask(session: session, state: model.taskState(of: session)), place: placeLine(of: session))
+        }
+        if !q.isEmpty, found.isEmpty {
+            Text("No matching tasks.").font(.app(14)).foregroundStyle(Color.text2).padding(10)
+        }
+    }
+
+    /// "Bob · coworker": the bot that looks after it, and where it runs.
+    private func placeLine(of session: RemoteSession) -> String? {
+        let owner = model.bot(of: session).flatMap { $0.sessionId == session.id ? nil : $0.name }
+        let line = [owner, model.placeLabel(of: session)].compactMap { $0 }.joined(separator: " · ")
+        return line.isEmpty ? nil : line
+    }
+
+    // MARK: Macs
 
     private func macHeading(_ client: RemoteClient) -> some View {
         HStack(spacing: 7) {
@@ -193,101 +343,38 @@ struct DrawerView: View {
         .padding(.bottom, 2)
     }
 
-    /// `owner`: the Mac this section lists, when the list has several.
-    @ViewBuilder private func sectionView(_ section: SidebarSection, on owner: RemoteClient?) -> some View {
-        switch section.kind {
-        case .waiting:
-            sectionTitle("Needs you")
-            ForEach(section.items) { s in sessionRow(s, project: model.placeLabel(of: s)) }
-        case .pinned:
-            sectionTitle("Pinned")
-            ForEach(section.items) { s in sessionRow(s, project: model.placeLabel(of: s)) }
-        case .project(let project):
-            let id = section.id
-            let folded = collapsed.contains(id)
-            let showAll = expanded.contains(id)
-            HStack(spacing: 8) {
-                Button { toggleCollapsed(id) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: folded ? "folder" : "folder.fill").font(.app(14)).foregroundStyle(Color.text2).frame(width: 18)
-                        Text(project?.name ?? "Other").font(.app(14, weight: .semibold)).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.app(10, weight: .bold)).foregroundStyle(Color.text3)
-                            .rotationEffect(.degrees(folded ? 0 : 90))
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(project?.name ?? "Other"), \(section.items.count) tasks")
-                .accessibilityValue(folded ? "Collapsed" : "Expanded")
-                if let project {
-                    Button {
-                        if let owner { model.activate(owner) }
-                        model.projectId = project.id
-                        model.openHome()
-                    } label: {
-                        Image(systemName: "plus").font(.app(13, weight: .semibold)).foregroundStyle(Color.text2).frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("New task in \(project.name)")
-                }
-            }
-            .padding(.leading, 10)
-            .padding(.top, 14)
-            .padding(.bottom, 2)
-            if !folded {
-                let shown = showAll ? section.items : Array(section.items.prefix(Self.previewCount))
-                ForEach(shown) { s in sessionRow(s, project: nil) }
-                if section.items.isEmpty {
-                    Text("No tasks yet").font(.app(13)).foregroundStyle(Color.text3).padding(.horizontal, 10).padding(.vertical, 6)
-                } else if section.items.count > Self.previewCount {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            if showAll { expanded.remove(id) } else { expanded.insert(id) }
+    private var macRow: some View {
+        Button { model.push(model.severalMacs ? .devices : .settings) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "laptopcomputer").font(.app(17)).frame(width: 38, height: 38).background(Color.fill2, in: .circle)
+                if model.severalMacs {
+                    Text("Devices").font(.app(15, weight: .semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.app(14, weight: .semibold)).foregroundStyle(Color.text3)
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(model.macName).font(.app(15, weight: .semibold))
+                        HStack(spacing: 5) {
+                            StatusDot(online: model.ready)
+                            Text("\(model.environmentLabel) · \(model.connectionText)")
                         }
-                    } label: {
-                        Text(showAll ? "Show less" : "Show \(section.items.count - Self.previewCount) more")
-                            .font(.app(13)).foregroundStyle(Color.text2)
-                            .padding(.horizontal, 10).frame(minHeight: 32)
-                            .contentShape(Rectangle())
+                        .font(.app(12)).foregroundStyle(Color.text2)
                     }
-                    .buttonStyle(.plain)
+                    Spacer()
+                    Image(systemName: "gearshape").foregroundStyle(Color.text3)
                 }
             }
-        }
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.app(13, weight: .medium)).foregroundStyle(Color.text3)
-            .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 6)
-    }
-
-    /// `project`: shown under the title where sessions from several projects mix.
-    private func sessionRow(_ s: RemoteSession, project: String?) -> some View {
-        Button { model.open(session: s.id) } label: {
-            HStack(spacing: 10) {
-                SessionGlyph(provider: s.provider, from: s.handoffSourceProvider)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(s.title.isEmpty ? "Untitled task" : s.title).lineLimit(1)
-                    if let project {
-                        Text(project).font(.app(12)).foregroundStyle(Color.text3).lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                SessionTrailing(session: s, waiting: model.permissions.first { $0.sessionId == s.id })
-            }
-            .font(.app(15, weight: model.currentSessionId == s.id ? .medium : .regular))
-            .padding(.horizontal, 10)
-            .frame(minHeight: 40)
-            .background(model.currentSessionId == s.id ? Color.fill2 : .clear, in: .rect(cornerRadius: 12))
+            .padding(10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) { Rectangle().fill(Color.hair).frame(height: 0.5) }
+        .padding(.horizontal, 8)
     }
 
-    private func toggleCollapsed(_ id: String) {
-        var set = collapsed
-        if set.contains(id) { set.remove(id) } else { set.insert(id) }
-        withAnimation(.snappy(duration: 0.2)) { collapsedRaw = set.sorted().joined(separator: "\n") }
+    private func toggle(_ key: String) {
+        var set = folded
+        if set.contains(key) { set.remove(key) } else { set.insert(key) }
+        withAnimation(.snappy(duration: 0.2)) { foldedRaw = set.sorted().joined(separator: "\n") }
     }
 }

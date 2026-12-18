@@ -7,6 +7,7 @@ import type { AddressInfo } from "net";
 // packaged main bundle) ws's default export is the client class alone, with no `.Server`.
 import WebSocket, { WebSocketServer } from "ws";
 import { RemoteJournal } from "./journal";
+import { remoteBotState, type RemoteBotSources } from "../../shared/remote/bots";
 import { PLAN_LIMIT, planOf, promptFields, remotePrompt, resolvePrompt, type RemoteResolution } from "./prompts";
 import { defaultRelay, hostProof, identityKeys, lanToken, machineName, pushRequest, relayHttpOrigin, roomFor } from "./relay-auth";
 import {
@@ -116,6 +117,8 @@ export interface RemoteRuntime {
   workflows?(): WorkflowRunView[] | null;
   /** A workflow's member or planner session, which the task list leaves out; null for any other. */
   memberSession?(id: string): RemoteSession | null;
+  /** The Mac's bots and what says whose each task is; null while bots aren't set up yet. */
+  bots?(): RemoteBotSources | null;
   workflowAction?(action: WorkflowAction): Promise<WorkflowActionResult>;
 }
 type Channel = Awaited<ReturnType<typeof import("../../shared/remote/secure-channel").secureChannel>>;
@@ -708,7 +711,10 @@ export class RemoteGateway {
   /** Projects, sessions and pending approvals: everything but a session's messages. */
   private state(): RemoteState {
     const { listed, workflows, members, all } = this.reachable();
-    const sessions = listed.map((s) => ({ ...s, runId: this.runId(s.id, all) }));
+    const sources = this.runtime.bots?.();
+    // A Mac that knows its bots says so even when it has none: the phone then lists every task as nobody's.
+    const owned = sources ? remoteBotState(listed, sources) : { sessions: listed };
+    const sessions = owned.sessions.map((s) => ({ ...s, runId: this.runId(s.id, all) }));
     const visible = new Set(all.map((s) => s.id));
     const permissions: RemotePermission[] = [];
     for (const [requestId, p] of this.permissions) {
@@ -737,9 +743,10 @@ export class RemoteGateway {
     return {
       projects: this.runtime
         .projects()
-        .map(({ id, name, isRepo }) => ({ id, name, isRepo })),
+        .map(({ id, name, isRepo, chat }) => ({ id, name, isRepo, ...(chat ? { chat } : {}) })),
       sessions,
       permissions,
+      ...("bots" in owned ? { bots: owned.bots, ...(owned.mainBotSessionId ? { mainBotSessionId: owned.mainBotSessionId } : {}) } : {}),
       workflows: workflows.map(projectWorkflow),
       members: members.map((s) => ({ ...s, runId: this.runId(s.id, all) })),
     };

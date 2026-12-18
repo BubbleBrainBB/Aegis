@@ -32,6 +32,20 @@ export function taskStateOf(session: SessionView, sources: TaskStateSources): Si
   });
 }
 
+/**
+ * Where every task stands, by id: what a paired phone is told, so its lists
+ * say what the sidebar says here. Drafts have no state and are left out.
+ */
+export function taskStatesOf(sessions: Record<string, SessionView>, sources: TaskStateSources): Record<string, SidebarSessionState> {
+  const states: Record<string, SidebarSessionState> = {};
+  for (const session of Object.values(sessions)) {
+    if (session.hiddenFromThreads) continue;
+    const state = taskStateOf(session, sources);
+    if (state) states[session.id] = state;
+  }
+  return states;
+}
+
 /** Where it would stand without a status set by hand: picking that one clears the hand-set status. */
 export function naturalTaskStateOf(session: SessionView, sources: TaskStateSources): SidebarSessionState | null {
   return deriveSidebarSessionState(session, {

@@ -44,7 +44,7 @@ This command:
   - Noise interop in both directions against the desktop's real `secure-channel` (`Tests/interop/noise-peer.mjs`);
   - concurrent large-message ordering;
   - JavaScriptCore rendering;
-  - an end-to-end run of `RemoteClient` against `scripts/remote/fixture.mjs` (pair, snapshot, history, moving from the relay to the Mac's direct listener, a reply streamed as pushed events, approval, answering a question, approving a plan, chunked upload, create with settings and attachments, reconnecting directly, forget).
+  - an end-to-end run of `RemoteClient` against `scripts/remote/fixture.mjs` (pair, snapshot with the Mac's bots and whose each task is, history, moving from the relay to the Mac's direct listener, a reply streamed as pushed events, approval, answering a question, approving a plan, chunked upload, create with settings and attachments, reconnecting directly, forget).
 
 ## Run against Aegis Dev
 
@@ -60,6 +60,7 @@ By default the desktop uses the public Aegis relay (`DEFAULT_RELAY` in `src/elec
 1. Put your Apple team in `apps/ios/Config/Local.xcconfig` (ignored by git): `DEVELOPMENT_TEAM = ABCDE12345`.
 2. Connect the iPhone, trust this Mac, and turn on Developer Mode.
 3. Run `npm run ios:device`. It builds Release and installs it; `AEGIS_CONFIG=Debug` builds Aegis Dev instead.
+   Keeping to the fold of a half-open iPhone Duo needs the iOS 27.1 SDK: build with Xcode 27.1 or later (`DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer npm run ios:device` when it is not the selected Xcode). An older SDK builds the same app without it.
 
 A Release app pairs only with a packaged desktop (`npm run dist`), and a Debug app only with Aegis Dev. Push needs a paid team: the `aps-environment` entitlement is `development` for Debug and `production` for Release.
 

@@ -82,7 +82,18 @@ import Testing
 
         let snapshot = try #require(client.snapshot)
         #expect(snapshot.environment == .fixture)
-        #expect(snapshot.projects.map(\.id) == ["project", "site"])
+        #expect(snapshot.projects.map(\.id) == ["project", "site", "aegis"])
+        // The Aegis conversation's folder is listed, so its session has a place, but it is no project.
+        #expect(snapshot.projects.filter(\.isProject).map(\.id) == ["project", "site"])
+        #expect(snapshot.sidebar.active.contains { $0.id == "stream" && $0.state == .review })
+        #expect(!snapshot.sidebar.active.contains { $0.id == "long" })
+        // Bots: the Mac's bots and whose each task is arrive with the list.
+        let bob = try #require(snapshot.bots?.first)
+        #expect(bob.name == "Bob" && bob.sessionId == "bob" && snapshot.bots?.count == 1)
+        #expect(snapshot.mainBotSessionId == "aegis")
+        #expect(Set(snapshot.tasks(of: bob).map(\.id)) == ["tests", "deps"])
+        #expect(!snapshot.unownedSessions.contains { ["aegis", "bob", "tests", "deps"].contains($0.id) })
+        #expect(snapshot.unownedSessions.contains { $0.id == "stream" })
         #expect(snapshot.sessions.contains { $0.id == "stream" && $0.handoffSourceProvider == "claude" })
         #expect(client.pairing?.invite == nil) // claimed invites are dropped after auth
         #expect(try secrets.get("identity") != nil)

@@ -384,6 +384,11 @@ export class FollowUpService {
     return this.store.list().map((row) => this.view(row));
   }
 
+  /** Each nested session's direct parent, as the sidebar nests them. */
+  parents(): Map<string, string> {
+    return this.store.parents();
+  }
+
   async act(action: FollowUpAction): Promise<FollowUpActionResult> {
     const row = this.store.get(action.proposalId);
     if (!row) return { ok: false, error: 'This follow-up task no longer exists.' };

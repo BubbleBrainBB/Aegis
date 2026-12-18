@@ -49,6 +49,10 @@ public struct RemoteProject: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let name: String
     /// Git repository: the hero says "build" instead of "work on".
     public let isRepo: Bool?
+    /// A conversation's own folder (the Aegis conversation's, a bot's), not a project: no list offers it.
+    public let chat: Bool?
+
+    public var isProject: Bool { chat != true }
 }
 
 public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -60,6 +64,10 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let updatedAt: Double
     public let runId: String?
     public let handoffSourceProvider: String?
+    /// The bot that looks after this task (newer Macs): one it was given or one it started.
+    public let botId: String?
+    /// Where the task stands, as the desktop worked it out (newer Macs); see `TaskState`.
+    public let state: String?
     public let settings: RemoteTaskSettings?
     /// Pinned in the desktop sidebar.
     public let pinned: Bool?
@@ -67,6 +75,19 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var isPinned: Bool { pinned == true }
     public var isRunning: Bool { runId != nil || status == "running" || status == "stopping" }
     public var isFailed: Bool { status == "error" || status == "failed" }
+}
+
+/// A bot on the Mac, as the desktop sidebar lists it (src/shared/remote/protocol.ts RemoteBot).
+public struct RemoteBot: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    /// The conversation that is the bot: one of the listed sessions.
+    public let sessionId: String
+    public let name: String
+    /// A word or two ("Developer"); empty when it has none.
+    public let role: String
+    /// Its face, by the desktop's names. A name this build does not know gets the default.
+    public let avatarShape: String
+    public let avatarColor: String
 }
 
 public struct RemoteMessage: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -209,6 +230,10 @@ public struct RemoteSnapshot: Codable, Equatable, Sendable {
     public var projects: [RemoteProject]
     public var sessions: [RemoteSession]
     public var permissions: [RemotePermission]
+    /// The Mac's bots, in the desktop's order (newer Macs). Nil when the Mac does not say whose a task is.
+    public var bots: [RemoteBot]?
+    /// The Aegis conversation, when the Mac lists it.
+    public var mainBotSessionId: String?
     /// Workflows the listed chats started (newer Macs). Passed to the shared JS as they are.
     public var workflows: [JSONValue]?
     /// The workflows' member and planner sessions: off the task list, opened from a workflow.
@@ -258,6 +283,8 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let projects: [RemoteProject]
     public let sessions: [RemoteSession]
     public let permissions: [RemotePermission]
+    public let bots: [RemoteBot]?
+    public let mainBotSessionId: String?
     public let workflows: [JSONValue]?
     public let members: [RemoteSession]?
 }
@@ -275,6 +302,28 @@ extension RemoteSnapshot {
 
     public func isMember(_ id: String) -> Bool {
         members?.contains { $0.id == id } == true && !sessions.contains { $0.id == id }
+    }
+
+    /// The bot whose conversation this is.
+    public func bot(ofConversation sessionId: String) -> RemoteBot? {
+        bots?.first { $0.sessionId == sessionId }
+    }
+
+    /// The tasks a bot looks after: the ones it was given and the ones it started. Not its own conversation.
+    public func tasks(of bot: RemoteBot) -> [RemoteSession] {
+        sessions.filter { $0.botId == bot.id }
+    }
+
+    /// The tasks no bot looks after: not a bot, not the Aegis conversation, not a bot's task.
+    /// Every session when the Mac does not send its bots.
+    public var unownedSessions: [RemoteSession] {
+        guard let bots else { return sessions }
+        let known = Set(bots.map(\.id))
+        let conversations = Set(bots.map(\.sessionId))
+        return sessions.filter { session in
+            session.id != mainBotSessionId && !conversations.contains(session.id)
+                && !(session.botId.map(known.contains) ?? false)
+        }
     }
 }
 

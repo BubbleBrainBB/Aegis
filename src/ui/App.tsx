@@ -77,6 +77,7 @@ import { useIosSimulatorStore } from './store/useIosSimulatorStore';
 import { iosSimulatorTabId, iosSimulatorTabUdid } from '../shared/ios-simulator';
 import { SubagentAvatar } from './components/SubagentAvatar';
 import { DesignAnnotateBridge } from './components/browser/DesignAnnotateBridge';
+import { RemoteTaskStates } from './components/RemoteTaskStates';
 import { getSubagentPersona } from './utils/subagent-persona';
 import { WorkspaceHost } from './components/WorkspaceHost';
 import { ChatPane } from './components/ChatPane';
@@ -1587,6 +1588,9 @@ export function App() {
       {/* Design-mode annotate delivery: app-level so a note submitted right
           before the browser panel closes still reaches the composer. */}
       <DesignAnnotateBridge />
+
+      {/* Paired phones show each task's state as the sidebar works it out here. */}
+      <RemoteTaskStates />
 
       {/* Side chat destructive-close confirmation (Codex parity). */}
       {sideChatCloseRequest ? (
