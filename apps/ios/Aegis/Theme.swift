@@ -79,7 +79,7 @@ extension Font {
 let providerLabels: [String: String] = [
     "claude": "Claude", "codex": "Codex", "bubble": "Bubble", "kimi": "Kimi", "grok": "Grok",
     "opencode": "OpenCode", "pi": "Pi", "qoder": "Qoder", "deepseek": "DeepSeek", "devin": "Devin",
-    "mimo": "MiMo", "minimax": "MiniMax",
+    "mimo": "MiMo", "minimax": "MiniMax", "antigravity": "Antigravity",
 ]
 func providerLabel(_ id: String) -> String { providerLabels[id] ?? id }
 let agentProviders = ["claude", "codex", "bubble", "devin", "mimo", "minimax"]
@@ -92,8 +92,8 @@ struct ProviderGlyph: View {
         if UIImage(named: "provider-\(provider)") != nil {
             Image("provider-\(provider)")
                 .resizable()
-                // Devin's and MiniMax's marks keep their brand colors, like on the desktop.
-                .renderingMode(provider == "devin" || provider == "minimax" ? .original : .template)
+                // These marks keep their brand colors, like on the desktop; the others take the text color.
+                .renderingMode(["devin", "minimax", "antigravity", "deepseek", "qoder"].contains(provider) ? .original : .template)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: size, height: size)
         } else {
