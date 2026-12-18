@@ -153,9 +153,11 @@ private struct MainShell: View {
                         // The fold itself divides the two when the device is half open.
                         Rectangle().fill(Color.hair).frame(width: 0.5).ignoresSafeArea().opacity(wide && book == nil ? 1 : 0)
                     }
-                    // Narrow, it moves a third of the way under the page and dims, as a page under a push does.
+                    // Narrow, it stays where it is and dims under the page. It does not slide as a page
+                    // under a push would: its toolbar buttons sit in an iPhone Duo's strip, and sliding
+                    // the list carried them across the strip, so "•••" came in after everything else.
                     .overlay { Color.black.opacity(wide ? 0 : 0.08 * Double(1 - shown)).ignoresSafeArea().allowsHitTesting(false) }
-                    .offset(x: wide ? (docked ? 0 : -side) : -side * 0.3 * (1 - shown))
+                    .offset(x: wide ? (docked ? 0 : -side) : 0)
                     .opacity(wide ? Double(shown) : 1)
                     .allowsHitTesting(shown > 0)
                     .accessibilityHidden(shown == 0)
