@@ -84,8 +84,18 @@ public struct WorkBlock: Decodable, Equatable, Sendable {
     /// Workflow boards a collapsed turn keeps outside its trace.
     public let pinned: [WorkflowBoard]
     public let working: Bool
+    /// A running turn as the desktop folds it: the latest note, what waits on the person
+    /// and workflows, with the steps between them as fold lines. Nil once it has settled.
+    public let folded: [WorkGroup]?
+    /// The one thing a running turn is doing now ("Thinking…", a step's label).
+    public let status: Status?
 
-    private enum Keys: String, CodingKey { case label, stoppedLabel, defaultExpanded, groups, pinned, working }
+    public struct Status: Decodable, Equatable, Sendable {
+        public let label: String
+        public let waiting: Bool
+    }
+
+    private enum Keys: String, CodingKey { case label, stoppedLabel, defaultExpanded, groups, pinned, working, folded, status }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         label = try c.decodeIfPresent(String.self, forKey: .label)
@@ -94,6 +104,8 @@ public struct WorkBlock: Decodable, Equatable, Sendable {
         groups = try c.decode([WorkGroup].self, forKey: .groups)
         pinned = try c.decodeIfPresent([WorkflowBoard].self, forKey: .pinned) ?? []
         working = try c.decode(Bool.self, forKey: .working)
+        folded = try c.decodeIfPresent([WorkGroup].self, forKey: .folded)
+        status = try c.decodeIfPresent(Status.self, forKey: .status)
     }
 }
 
@@ -194,18 +206,20 @@ public struct WorkflowBoard: Decodable, Equatable, Sendable, Identifiable {
 public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
     case note(id: String, markdown: String, streaming: Bool)
     case workflow(id: String, board: WorkflowBoard)
-    case thinking(id: String, label: String, active: Bool, text: String)
+    case thinking(id: String, label: String, active: Bool, text: String, interrupted: Bool)
+    /// Steps a running turn has folded away; its line says what they came to.
+    case fold(id: String, summary: String)
     case compaction(id: String, inProgress: Bool, label: String)
     case stages(StageGroup)
 
     public var id: String {
         switch self {
-        case .note(let id, _, _), .thinking(let id, _, _, _), .compaction(let id, _, _), .workflow(let id, _): return id
+        case .note(let id, _, _), .thinking(let id, _, _, _, _), .fold(let id, _), .compaction(let id, _, _), .workflow(let id, _): return id
         case .stages(let group): return group.id
         }
     }
 
-    private enum Keys: String, CodingKey { case kind, id, markdown, streaming, label, active, text, inProgress, board }
+    private enum Keys: String, CodingKey { case kind, id, markdown, streaming, label, active, text, inProgress, board, interrupted, summary }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -213,7 +227,10 @@ public enum WorkGroup: Decodable, Equatable, Sendable, Identifiable {
         case "note":
             self = .note(id: try c.decode(String.self, forKey: .id), markdown: try c.decode(String.self, forKey: .markdown), streaming: try c.decode(Bool.self, forKey: .streaming))
         case "thinking":
-            self = .thinking(id: try c.decode(String.self, forKey: .id), label: try c.decode(String.self, forKey: .label), active: try c.decode(Bool.self, forKey: .active), text: try c.decode(String.self, forKey: .text))
+            self = .thinking(id: try c.decode(String.self, forKey: .id), label: try c.decode(String.self, forKey: .label), active: try c.decode(Bool.self, forKey: .active), text: try c.decode(String.self, forKey: .text),
+                             interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false)
+        case "fold":
+            self = .fold(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary))
         case "workflow":
             self = .workflow(id: try c.decode(String.self, forKey: .id), board: try c.decode(WorkflowBoard.self, forKey: .board))
         case "compaction":
@@ -293,6 +310,8 @@ public struct Stage: Decodable, Equatable, Sendable, Identifiable {
         public let label: String
         /// running, finished, failed, interrupted
         public let status: String
+        /// Agent type, tool count and duration, as the desktop's line says them.
+        public let meta: String?
     }
     public struct Board: Decodable, Equatable, Sendable {
         public let title: String

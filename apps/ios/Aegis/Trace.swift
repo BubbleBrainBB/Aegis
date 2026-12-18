@@ -23,9 +23,8 @@ func stageSymbol(_ kind: String?) -> String {
 }
 
 enum TraceStyle {
-    /// Every line of the trace has one text size. The desktop's is 12 px beside 14 px
-    /// prose; beside the phone's 15 pt prose that is 13 pt.
-    static let size: CGFloat = 13
+    /// Every line of the trace has one text size, the desktop's.
+    static let size: CGFloat = 12
     static var font: Font { .app(size) }
     /// The guide line children hang on, at the centre of their parent's icon.
     static let guide = Color.text1.opacity(0.1)
@@ -111,7 +110,10 @@ private struct TraceToggle: View {
     }
 }
 
-/// Turn-level disclosure ("Worked for 1m 12s").
+/// Turn-level disclosure ("Worked for 1m 12s"), and a running turn folded as the
+/// desktop folds it: the agent's latest note, what waits on the person and its
+/// workflows stay in view, the steps between them are fold lines saying what they
+/// came to, and one line under them says what the agent is doing now.
 struct WorkBlockView: View {
     let work: WorkBlock
     /// The chat this turn is in; a workflow board's decisions go to its Mac.
@@ -119,6 +121,8 @@ struct WorkBlockView: View {
     /// Only a tap sets this; otherwise it follows the default, which collapses the
     /// trace once the turn finishes (as on the desktop).
     @State private var choice: Bool?
+    /// A running turn's steps were opened; "Hide activity" folds them again.
+    @State private var liveOpen = false
     private var open: Bool { choice ?? work.defaultExpanded }
 
     var body: some View {
@@ -132,26 +136,19 @@ struct WorkBlockView: View {
                     Rectangle().fill(Color.hair).frame(height: 0.5)
                 }
             }
-            if work.label == nil || open {
+            if let folded = work.folded {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(work.groups) { group in
-                        switch group {
-                        case .note(_, let markdown, let streaming):
-                            MarkdownView(text: markdown, streaming: streaming)
-                        case .workflow(_, let board):
-                            WorkflowBoardView(board: board, chatId: chatId)
-                        case .thinking(_, let label, let active, let text):
-                            ThinkingRow(label: label, active: active, text: text)
-                        case .compaction(_, let inProgress, let label):
-                            HStack(spacing: 6) {
-                                if inProgress { ProgressView().controlSize(.mini) }
-                                Text(label)
-                            }
-                            .font(TraceStyle.font).foregroundStyle(Color.text3)
-                        case .stages(let stageGroup):
-                            StageGroupView(group: stageGroup)
-                        }
+                    if liveOpen {
+                        TraceToggle(label: "Hide activity", open: $liveOpen)
+                        ForEach(work.groups) { group in row(group) }
+                    } else {
+                        ForEach(folded) { group in row(group) }
                     }
+                    if let status = work.status { TurnStatusLine(status: status) }
+                }
+            } else if work.label == nil || open {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(work.groups) { group in row(group) }
                     if work.working {
                         Text("Working").font(TraceStyle.font).shimmer()
                     }
@@ -163,12 +160,55 @@ struct WorkBlockView: View {
         }
         .animation(.snappy(duration: 0.25), value: work.defaultExpanded)
     }
+
+    @ViewBuilder private func row(_ group: AegisKit.WorkGroup) -> some View {
+        switch group {
+        case .note(_, let markdown, let streaming):
+            MarkdownView(text: markdown, streaming: streaming)
+        case .workflow(_, let board):
+            WorkflowBoardView(board: board, chatId: chatId)
+        case .thinking(_, let label, let active, let text, let interrupted):
+            ThinkingRow(label: label, active: active, text: text, interrupted: interrupted)
+        case .fold(_, let summary):
+            // Opening one opens the whole trace, as on the desktop.
+            TraceToggle(label: summary, open: $liveOpen)
+        case .compaction(_, let inProgress, let label):
+            HStack(spacing: 6) {
+                if inProgress { ProgressView().controlSize(.mini) }
+                Text(label)
+            }
+            .font(TraceStyle.font).foregroundStyle(Color.text3)
+        case .stages(let stageGroup):
+            StageGroupView(group: stageGroup)
+        }
+    }
+}
+
+/// What a running turn is doing now: a spinner, or a shield while it waits on an approval.
+private struct TurnStatusLine: View {
+    let status: WorkBlock.Status
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if status.waiting {
+                Image(systemName: "exclamationmark.shield").font(.app(12))
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+            Text(status.label).lineLimit(1).shimmer(!status.waiting)
+        }
+        .font(TraceStyle.font)
+        .foregroundStyle(status.waiting ? Color.warn : Color.text2)
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
 }
 
 private struct ThinkingRow: View {
     let label: String
     let active: Bool
     let text: String
+    var interrupted = false
     @State private var open = false
 
     var body: some View {
@@ -177,7 +217,7 @@ private struct ThinkingRow: View {
                 withAnimation(.snappy(duration: 0.25)) { open.toggle() }
             } label: {
                 TraceLine(icon: "lightbulb", title: label, tone: active ? .active : .normal, shimmer: active) {
-                    EmptyView()
+                    if interrupted { Text("Interrupted") }
                 } trail: {
                     TraceChevron(open: open)
                 }
@@ -402,58 +442,63 @@ struct DiffCounts: View {
     }
 }
 
+/// Subagents: one is a line of the trace; several in parallel are a card of lines
+/// under what they come to ("3 subagents in parallel · 2 done · 1 running").
 private struct SubagentsView: View {
     let stage: Stage
 
     var body: some View {
         if let board = stage.board {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted").font(.app(13))
-                    Text(board.title).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(board.meta).font(.app(11, design: .monospaced)).foregroundStyle(Color.text3)
+                HStack(spacing: 6) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted").font(.app(12)).foregroundStyle(Color.text3.opacity(0.75))
+                        .frame(width: 15, height: 15)
+                    Text(board.title).lineLimit(1).foregroundStyle(Color.text2)
+                    Text(board.meta).lineLimit(1).monospacedDigit().foregroundStyle(Color.text3)
+                    Spacer(minLength: 0)
                 }
-                .font(.app(13, weight: .medium))
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                .font(TraceStyle.font)
+                .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(Color.fill2)
                 ForEach(stage.lanes) { lane in
                     Divider().overlay(Color.hair)
-                    LaneRow(lane: lane).padding(.horizontal, 12).padding(.vertical, 6)
+                    LaneRow(lane: lane).padding(.horizontal, 10)
                 }
             }
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hair, lineWidth: 0.5))
+            .clipShape(.rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hair, lineWidth: 0.5))
             .padding(.vertical, 2)
         } else {
-            ForEach(stage.lanes) { lane in LaneRow(lane: lane).padding(.vertical, 3) }
+            ForEach(stage.lanes) { lane in LaneRow(lane: lane) }
         }
     }
 }
 
+/// One subagent, as a line: who runs it, what it was asked, its agent type, tool count
+/// and time, and how it ended.
 private struct LaneRow: View {
     let lane: Stage.Lane
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            Group {
                 if let provider = lane.provider { ProviderGlyph(provider: provider, size: 13) } else {
-                    Image(systemName: "cpu").font(.app(12)).foregroundStyle(Color.text3)
+                    Image(systemName: "cpu").font(.app(12))
                 }
-                Text(lane.label).lineLimit(1)
             }
-            .font(.app(13))
-            .foregroundStyle(Color.text2)
-            .padding(.horizontal, 10).padding(.vertical, 3)
-            .background(Color.fill2, in: .capsule)
-            .overlay(Capsule().strokeBorder(Color.hair, lineWidth: 0.5))
-            Spacer(minLength: 4)
-            if lane.status == "running" {
-                HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("running") }
-                    .font(.app(12)).foregroundStyle(Color.text3)
-            } else {
-                Text(lane.status).font(.app(12)).foregroundStyle(lane.status == "failed" ? Color.danger : Color.text3)
+            .foregroundStyle(Color.text3.opacity(0.75))
+            .frame(width: 15, height: 15)
+            Text(lane.label).lineLimit(1).foregroundStyle(lane.status == "running" ? Color.text2 : Color.text3)
+            Group {
+                if let meta = lane.meta, !meta.isEmpty { Text(meta) }
+                if lane.status == "failed" { Text("Failed").foregroundStyle(Color.danger) }
+                if lane.status == "interrupted" { Text("Interrupted") }
             }
+            .foregroundStyle(Color.text3).monospacedDigit().lineLimit(1).layoutPriority(1)
+            if lane.status == "running" { ProgressView().controlSize(.mini) }
         }
+        .font(TraceStyle.font)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

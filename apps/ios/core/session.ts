@@ -20,6 +20,7 @@ import {
   type WorkstreamStage,
 } from "../../../src/ui/utils/workstream-stages";
 import type { ChangeRecord } from "../../../src/ui/utils/change-records";
+import { getLiveTraceRows, getTurnActivity } from "../../../src/ui/utils/live-trace";
 import { buildTurnChangeContext, type TurnChangeSummary } from "../../../src/ui/utils/turn-change-records";
 import { buildTranscript, type Transcript } from "./transcript";
 import { isStartWorkflowToolName, WORKFLOW_REPORT_SUFFIX } from "../../../src/shared/workflow";
@@ -31,6 +32,8 @@ export interface Lane {
   provider: string | null;
   label: string;
   status: "running" | "finished" | "failed" | "interrupted";
+  /** The desktop's line meta: agent type, tool count and duration ("Explore · 12 tools · 1m 5s"). */
+  meta: string;
 }
 export interface Stage {
   id: string;
@@ -60,7 +63,9 @@ export interface Stage {
 export type WorkGroup =
   | { kind: "note"; id: string; markdown: string; streaming: boolean }
   | { kind: "workflow"; id: string; board: WorkflowBoard }
-  | { kind: "thinking"; id: string; label: string; active: boolean; text: string }
+  | { kind: "thinking"; id: string; label: string; active: boolean; text: string; interrupted: boolean }
+  /** Steps a running turn has folded away; its line says what they came to. */
+  | { kind: "fold"; id: string; summary: string }
   | { kind: "compaction"; id: string; inProgress: boolean; label: string }
   | {
       kind: "stages";
@@ -83,6 +88,14 @@ export interface WorkBlock {
   /** Workflow boards a collapsed turn keeps outside its trace, as the desktop does. */
   pinned: WorkflowBoard[];
   working: boolean;
+  /**
+   * A running turn, as the desktop folds it: the agent's latest note, what waits
+   * on the person and its workflows, with the steps between them as fold lines.
+   * Null once the turn has settled.
+   */
+  folded: WorkGroup[] | null;
+  /** The one thing a running turn is doing now ("Thinking…", a step's label); null when settled. */
+  status: { label: string; waiting: boolean } | null;
 }
 export type SessionItem =
   | { kind: "user"; id: string; prompt: string; attachments: { id: string; name: string; image: boolean }[] }
@@ -151,6 +164,13 @@ function lane(entry: TaskEntry): Lane {
     id: entry.id,
     provider: getDelegateAgentFromBlock(entry.block) ?? null,
     label: taskDescription(entry),
+    meta: [
+      entry.subagent?.agentType,
+      entry.subagent && entry.subagent.toolCount > 0 && `${entry.subagent.toolCount} ${entry.subagent.toolCount === 1 ? "tool" : "tools"}`,
+      typeof entry.subagent?.durationMs === "number" && formatElapsed(entry.subagent.durationMs),
+    ]
+      .filter(Boolean)
+      .join(" · "),
     status:
       entry.status === "pending"
         ? "running"
@@ -309,6 +329,8 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
   const finite = typeof model.durationMs === "number" && Number.isFinite(model.durationMs);
 
   // Same grouping as Trace.tsx: prose, thinking and compaction break runs of tool entries.
+  const runningModel = model.state === "running" && !model.retrying;
+  const build = (entries: WorkstreamEntry[], latest: boolean): { groups: WorkGroup[]; endsInRun: boolean } => {
   type Raw = { single: WorkstreamEntry } | { run: WorkstreamEntry[] };
   const raw: Raw[] = [];
   let buffer: WorkstreamEntry[] = [];
@@ -316,7 +338,7 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
     if (buffer.length) raw.push({ run: buffer });
     buffer = [];
   };
-  for (const entry of model.entries) {
+  for (const entry of entries) {
     // A workflow board is its own block in the trace, like the desktop's.
     if (entry.type === "compaction" || entry.type === "note" || entry.type === "thinking" || isWorkflowCall(entry)) {
       flush();
@@ -324,12 +346,11 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
     } else buffer.push(entry);
   }
   flush();
-  const runningModel = model.state === "running" && !model.retrying;
   const groups: WorkGroup[] = [];
   raw.forEach((g, i) => {
     if ("run" in g) {
       // Only the latest run of tools in a live turn shows the "Thinking" state.
-      groups.push(stagesGroup(g.run, runningModel && i === raw.length - 1, records));
+      groups.push(stagesGroup(g.run, latest && runningModel && i === raw.length - 1, records));
       return;
     }
     const entry = g.single;
@@ -352,20 +373,45 @@ function workBlock(group: TimelineWorkGroup, active: boolean, running: boolean, 
       groups.push({
         kind: "thinking",
         id: entry.id,
-        label: entry.state === "interrupted" ? "Reasoning · interrupted" : activeThinking ? "Thinking" : "Reasoning",
+        label: activeThinking ? "Thinking" : "Reasoning",
         active: activeThinking,
         text: entry.detail || entry.summary,
+        interrupted: entry.state === "interrupted",
       });
     }
   });
   const last = raw[raw.length - 1];
+  return { groups, endsInRun: !!last && "run" in last };
+  };
+  const whole = build(model.entries, true);
+  // A running turn folds as on the desktop (utils/live-trace.ts): what is not shown collapses into fold lines.
+  let folded: WorkGroup[] | null = null;
+  if (live && !stopped && !compactionOnly) {
+    const rows: WorkGroup[] = [];
+    let shown: WorkstreamEntry[] = [];
+    const flushShown = () => {
+      if (shown.length) rows.push(...build(shown, false).groups);
+      shown = [];
+    };
+    for (const row of getLiveTraceRows(model.entries, records).rows) {
+      if (row.type === "liveFold") {
+        flushShown();
+        rows.push({ kind: "fold", id: row.id, summary: row.summary });
+      } else shown.push(row);
+    }
+    flushShown();
+    folded = rows;
+  }
+  const activity = folded && runningModel ? getTurnActivity(model.entries) : null;
   return {
     label: canCollapse ? (finite ? `Worked for ${formatElapsed(model.durationMs!)}` : `${count} previous message${count === 1 ? "" : "s"}`) : null,
     stoppedLabel: stopped ? (model.durationMs != null ? `You stopped after ${formatElapsed(model.durationMs)}` : "You stopped") : null,
     defaultExpanded: !canCollapse || defaultExpanded,
-    groups,
+    groups: whole.groups,
     pinned: canCollapse ? model.entries.filter(isWorkflowCall).map((entry) => boardFor(entry, context)) : [],
-    working: runningModel && !(last && "run" in last) && !model.entries.some(isPendingEntry),
+    working: runningModel && !whole.endsInRun && !model.entries.some(isPendingEntry),
+    folded,
+    status: activity ? { label: activity.label, waiting: activity.kind === "waiting" } : null,
   };
 }
 

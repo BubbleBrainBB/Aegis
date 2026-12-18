@@ -227,6 +227,23 @@ Object.assign(history, workflows.history);
     result("tr-test2", "PASS src/store/sessions.test.ts\nTests: 14 passed", 88000),
     assistant([{ type: "text", text: "The list now reads five columns instead of the whole row. The first run failed because a test reads `cwd`, so I kept that column; the suite passes." }], 95000),
   ];
+  // The same kind of turn caught while it runs: the phone folds the settled steps
+  // and says what the agent is doing now.
+  const liveAsk = "Add an index for the list query and check the migration.";
+  const liveAt = Date.now() - 70000;
+  const later = (message, offset) => ({ ...message, at: liveAt + offset, raw: { ...message.raw, createdAt: liveAt + offset } });
+  sessions.push({ id: "trace-live", projectId: "project", title: "Index the session list", provider: "claude", status: "running", updatedAt: Date.now() - 5000, runId: null });
+  history["trace-live"] = [
+    { id: "live-ask", role: "user", text: liveAsk, at: liveAt, raw: { type: "user_prompt", uuid: "live-ask", prompt: liveAsk, createdAt: liveAt } },
+    later(call("lv-read", "Read", { file_path: "/fixture/coworker/src/store/schema.ts" }, 0), 3000),
+    later(result("lv-read", "CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER)", 0), 4000),
+    later(call("lv-grep", "Grep", { pattern: "CREATE INDEX" }, 0), 6000),
+    later(result("lv-grep", "No matches", 0), 7000),
+    later(assistant([{ type: "text", text: "There is no index on `updated_at`, which the list sorts by. I'll add one in a migration." }], 0), 10000),
+    later(call("lv-edit", "Edit", { file_path: "/fixture/coworker/src/store/schema.ts", old_string: "updated_at INTEGER)", new_string: "updated_at INTEGER);\nCREATE INDEX sessions_updated ON sessions (updated_at)" }, 0), 15000),
+    later(result("lv-edit", "The file /fixture/coworker/src/store/schema.ts has been updated.", 0), 16000),
+    later(call("lv-test", "Bash", { command: "npm run migrate -- --check" }, 0), 20000),
+  ];
 }
 // Waiting requests by toolUseId: a command approval, a question and a plan, and a workflow member's command.
 const pending = new Set(["check", "ask", "plan", "pick", "wf-approve"]);
