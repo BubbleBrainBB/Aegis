@@ -114,7 +114,13 @@ struct TasksPage: View {
         return HStack(spacing: 12) {
             TaskStateIcon(state: task.state)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.title.isEmpty ? "Untitled task" : session.title).font(.app(16, weight: .medium)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(session.title.isEmpty ? "Untitled task" : session.title).font(.app(16, weight: .medium)).lineLimit(1)
+                    // The task's number, muted after its title, as on the desktop's My Tasks.
+                    if let number = session.numberLabel {
+                        Text(number).font(.app(14)).foregroundStyle(Color.text3).monospacedDigit().layoutPriority(1)
+                    }
+                }
                 if !place.isEmpty {
                     Text(place).font(.app(13)).foregroundStyle(Color.text2).lineLimit(1)
                 }
