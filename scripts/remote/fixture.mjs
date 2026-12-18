@@ -190,6 +190,44 @@ let gateway;
 const workflows = workflowFixture((event) => gateway.capture(event));
 sessions.push(...workflows.sessions);
 Object.assign(history, workflows.history);
+// A finished turn in the desktop's own stream messages, so the phone draws its
+// working trace from them: reasoning, files explored, an edit, a command that
+// fails and one that passes.
+{
+  const at = Date.now() - 40 * minute;
+  let n = 0;
+  const assistant = (content, offset) => ({
+    id: `trace-${++n}`, role: "assistant", text: content[0].type === "text" ? content[0].text : "", at: at + offset,
+    raw: { type: "assistant", uuid: `trace-${n}`, createdAt: at + offset, message: { content } },
+  });
+  const call = (id, name, input, offset) => assistant([{ type: "tool_use", id, name, input }], offset);
+  const result = (id, content, offset, isError = false) => ({
+    id: `trace-${++n}`, role: "tool", text: "", at: at + offset,
+    raw: { type: "user", uuid: `trace-${n}`, createdAt: at + offset, message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } },
+  });
+  const ask = "The session list is slow with many tasks. Find out why and fix it.";
+  sessions.push({ id: "trace", projectId: "project", title: "Trim the session list query", provider: "claude", status: "idle", updatedAt: at + 95000, runId: null, state: "review" });
+  history.trace = [
+    { id: "trace-ask", role: "user", text: ask, at, raw: { type: "user_prompt", uuid: "trace-ask", prompt: ask, createdAt: at } },
+    assistant([{ type: "thinking", thinking: "The list reads every column of every row. The sidebar only needs a few of them, so the query can name them." }], 2000),
+    call("tr-read1", "Read", { file_path: "/fixture/coworker/src/store/sessions.ts" }, 5000),
+    result("tr-read1", "export function listSessions() { return db.prepare('SELECT * FROM sessions').all(); }", 6000),
+    call("tr-grep", "Grep", { pattern: "listSessions\\(" }, 8000),
+    result("tr-grep", "src/store/sessions.ts\nsrc/ui/sidebar.ts\nsrc/remote/list.ts", 9000),
+    call("tr-read2", "Read", { file_path: "/fixture/coworker/src/ui/sidebar.ts" }, 11000),
+    result("tr-read2", "const rows = listSessions();", 12000),
+    assistant([{ type: "text", text: "The query selects every column, including each task's whole history blob. I'll name the columns the list needs." }], 15000),
+    call("tr-edit", "Edit", { file_path: "/fixture/coworker/src/store/sessions.ts", old_string: "SELECT * FROM sessions", new_string: "SELECT id, title, status, updated_at FROM sessions" }, 20000),
+    result("tr-edit", "The file /fixture/coworker/src/store/sessions.ts has been updated.", 21000),
+    call("tr-test1", "Bash", { command: "npm test -- sessions" }, 30000),
+    result("tr-test1", "FAIL src/store/sessions.test.ts\n  expected row.cwd to be defined\nExit code 1", 52000, true),
+    call("tr-edit2", "Edit", { file_path: "/fixture/coworker/src/store/sessions.ts", old_string: "updated_at FROM", new_string: "updated_at, cwd FROM" }, 60000),
+    result("tr-edit2", "The file /fixture/coworker/src/store/sessions.ts has been updated.", 61000),
+    call("tr-test2", "Bash", { command: "npm test -- sessions" }, 70000),
+    result("tr-test2", "PASS src/store/sessions.test.ts\nTests: 14 passed", 88000),
+    assistant([{ type: "text", text: "The list now reads five columns instead of the whole row. The first run failed because a test reads `cwd`, so I kept that column; the suite passes." }], 95000),
+  ];
+}
 // Waiting requests by toolUseId: a command approval, a question and a plan, and a workflow member's command.
 const pending = new Set(["check", "ask", "plan", "pick", "wf-approve"]);
 const runtime = {

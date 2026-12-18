@@ -2,44 +2,108 @@ import AegisKit
 import SwiftUI
 
 // Phone rendering of the desktop work trace. Data and wording come from the
-// shared desktop helpers (via AegisKit.CoreScript); only presentation is here.
+// shared desktop helpers (via AegisKit.CoreScript); only presentation is here,
+// and it follows the desktop's: every step is one TraceLine (kind icon, title,
+// meta, trailing glyph), and what belongs to a step hangs under it on a guide
+// line (src/ui/components/TraceLine.tsx, AssistantWorkstream.tsx).
 
+/// SF Symbols for the desktop's stage icons (AssistantWorkstream StageKindIcon).
 func stageSymbol(_ kind: String?) -> String {
     switch kind {
-    case "edit": return "pencil.line"
+    case "edit": return "plus.forwardslash.minus"
     case "command": return "apple.terminal"
     case "approval": return "exclamationmark.shield"
     case "error": return "xmark.circle"
     case "web": return "globe"
     case "memory": return "brain"
-    case "other", "computer_use": return "powerplug"
+    case "computer_use": return "display"
+    case "other": return "powerplug"
     default: return "doc.text.magnifyingglass"
     }
 }
 
-private struct Disclosure: View {
+enum TraceStyle {
+    /// Every line of the trace has one text size. The desktop's is 12 px beside 14 px
+    /// prose; beside the phone's 15 pt prose that is 13 pt.
+    static let size: CGFloat = 13
+    static var font: Font { .app(size) }
+    /// The guide line children hang on, at the centre of their parent's icon.
+    static let guide = Color.text1.opacity(0.1)
+}
+
+/// Status tints of a line, as on the desktop: `active` lifts the title while a step
+/// runs or waits, `waiting` colors the icon and the meta amber, `error` the icon red.
+enum TraceTone { case normal, active, waiting, error }
+
+/// One step in an agent trace: icon, title, meta, trailing glyph. The icon is always
+/// there, so every title shares one left edge.
+struct TraceLine<Meta: View, Trail: View>: View {
+    let icon: String
+    let title: String
+    var tone: TraceTone = .normal
+    var shimmer = false
+    @ViewBuilder var meta: Meta
+    @ViewBuilder var trail: Trail
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.app(12))
+                .foregroundStyle(tone == .waiting ? Color.warn : tone == .error ? Color.danger : Color.text3.opacity(0.75))
+                .frame(width: 15, height: 15)
+            Text(title)
+                .lineLimit(1)
+                .foregroundStyle(tone == .active || tone == .waiting ? Color.text2 : Color.text3)
+                .shimmer(shimmer)
+            meta
+                .foregroundStyle(tone == .waiting ? Color.warn : Color.text3)
+                .monospacedDigit()
+                .lineLimit(1)
+                .layoutPriority(1)
+            trail
+                .font(.app(10, weight: .semibold))
+                .foregroundStyle(Color.text3.opacity(0.65))
+        }
+        .font(TraceStyle.font)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+struct TraceChevron: View {
+    let open: Bool
+    var body: some View { Image(systemName: "chevron.right").rotationEffect(.degrees(open ? 90 : 0)) }
+}
+
+/// Children and details of a line: indented to its title, under a guide at the icon's centre.
+struct TraceNest<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) { content }
+            .padding(.leading, 21)
+            .overlay(alignment: .leading) { Rectangle().fill(TraceStyle.guide).frame(width: 1).padding(.leading, 7) }
+    }
+}
+
+/// A line of trace text that opens what is under it: the turn's "Worked for 1m 12s".
+/// Not a TraceLine: it has no icon, as on the desktop.
+private struct TraceToggle: View {
     let label: String
-    var detail: String? = nil
     @Binding var open: Bool
-    var active = false
-    var icon: String? = nil
 
     var body: some View {
         Button {
             withAnimation(.snappy(duration: 0.25)) { open.toggle() }
         } label: {
             HStack(spacing: 6) {
-                if let icon { Image(systemName: icon).font(.app(13)).foregroundStyle(Color.text3) }
-                (Text(label) + Text(detail ?? "").foregroundStyle(Color.text3))
-                    .lineLimit(1)
-                    .shimmer(active)
-                Image(systemName: "chevron.right")
-                    .font(.app(11, weight: .semibold))
-                    .foregroundStyle(Color.text3)
-                    .rotationEffect(.degrees(open ? 90 : 0))
+                Text(label).lineLimit(1)
+                TraceChevron(open: open).font(.app(10, weight: .semibold)).foregroundStyle(Color.text3.opacity(0.65))
             }
-            .font(.app(14))
-            .foregroundStyle(Color.text2)
+            .font(TraceStyle.font)
+            .foregroundStyle(Color.text3)
+            .padding(.vertical, 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -58,21 +122,18 @@ struct WorkBlockView: View {
     private var open: Bool { choice ?? work.defaultExpanded }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if let label = work.label {
-                VStack(alignment: .leading, spacing: 8) {
-                    Disclosure(label: label, open: Binding { open } set: { choice = $0 })
-                    Rectangle().fill(Color.hair).frame(height: 0.5)
-                }
+                TraceToggle(label: label, open: Binding { open } set: { choice = $0 })
             }
             if let stopped = work.stoppedLabel {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(stopped).font(.app(14)).foregroundStyle(Color.text2)
+                    Text(stopped).font(TraceStyle.font).foregroundStyle(Color.text3)
                     Rectangle().fill(Color.hair).frame(height: 0.5)
                 }
             }
             if work.label == nil || open {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(work.groups) { group in
                         switch group {
                         case .note(_, let markdown, let streaming):
@@ -82,17 +143,17 @@ struct WorkBlockView: View {
                         case .thinking(_, let label, let active, let text):
                             ThinkingRow(label: label, active: active, text: text)
                         case .compaction(_, let inProgress, let label):
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if inProgress { ProgressView().controlSize(.mini) }
                                 Text(label)
                             }
-                            .font(.app(14)).foregroundStyle(Color.text2)
+                            .font(TraceStyle.font).foregroundStyle(Color.text3)
                         case .stages(let stageGroup):
                             StageGroupView(group: stageGroup)
                         }
                     }
                     if work.working {
-                        Text("Working").font(.app(14)).shimmer()
+                        Text("Working").font(TraceStyle.font).shimmer()
                     }
                 }
                 .transition(.opacity)
@@ -111,16 +172,26 @@ private struct ThinkingRow: View {
     @State private var open = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Disclosure(label: label, open: $open, active: active)
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            } label: {
+                TraceLine(icon: "lightbulb", title: label, tone: active ? .active : .normal, shimmer: active) {
+                    EmptyView()
+                } trail: {
+                    TraceChevron(open: open)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open {
-                Text(text)
-                    .font(.app(14))
-                    .foregroundStyle(Color.text2)
-                    .lineSpacing(3)
-                    .padding(.leading, 12)
-                    .overlay(alignment: .leading) { Rectangle().fill(Color.hair).frame(width: 1.5) }
-                    .textSelection(.enabled)
+                TraceNest {
+                    Text(text)
+                        .font(TraceStyle.font)
+                        .foregroundStyle(Color.text2)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                }
             }
         }
     }
@@ -132,30 +203,33 @@ private struct StageGroupView: View {
     private var open: Bool { choice ?? group.defaultOpen }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 1) {
             if group.showHeader {
-                Disclosure(
-                    label: group.headerLabel,
-                    detail: group.failed > 0 ? " (\(group.failed) failed)" : nil,
-                    open: Binding { open } set: { choice = $0 },
-                    active: group.headerActive,
-                    icon: group.thinking ? nil : stageSymbol(group.headerIcon)
-                )
-            }
-            if !group.showHeader || open {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(group.stages) { stage in
-                        if stage.kind == .subagents { SubagentsView(stage: stage) } else { StageRow(stage: stage) }
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { choice = !open }
+                } label: {
+                    TraceLine(icon: group.thinking ? "lightbulb" : stageSymbol(group.headerIcon), title: group.headerLabel,
+                              tone: group.headerActive ? .active : .normal, shimmer: group.headerActive) {
+                        if group.failed > 0 { Text("\(group.failed) failed").foregroundStyle(Color.danger) }
+                    } trail: {
+                        TraceChevron(open: open)
                     }
                 }
-                .padding(.leading, group.showHeader ? 12 : 0)
-                .overlay(alignment: .leading) {
-                    if group.showHeader { Rectangle().fill(Color.hair).frame(width: 1.5).padding(.leading, 6) }
-                }
+                .buttonStyle(.plain)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                if open { TraceNest { rows } }
+            } else {
+                rows
             }
             if !group.showHeader && group.thinking {
-                Text("Thinking").font(.app(14)).shimmer()
+                Text("Thinking").font(TraceStyle.font).shimmer()
             }
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
+        ForEach(group.stages) { stage in
+            if stage.kind == .subagents { SubagentsView(stage: stage) } else { StageRow(stage: stage) }
         }
     }
 }
@@ -165,63 +239,58 @@ private struct StageRow: View {
     @State private var choice: Bool?
     private var open: Bool { choice ?? stage.defaultOpen }
 
+    private var tone: TraceTone {
+        if stage.status == "waiting" { return .waiting }
+        if stage.status == "pending" { return .active }
+        return stage.status == "error" || stage.failed == true ? .error : .normal
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 1) {
             Button {
                 withAnimation(.snappy(duration: 0.25)) { choice = !open }
             } label: {
-                HStack(spacing: 8) {
-                    if stage.status == "pending" {
-                        ProgressView().controlSize(.mini).frame(width: 15)
-                    } else {
-                        Image(systemName: stageSymbol(stage.icon))
-                            .font(.app(13))
-                            .foregroundStyle(stage.status == "waiting" ? Color.warn : Color.text3)
-                            .frame(width: 15)
-                    }
-                    Text(stage.title)
-                        .lineLimit(1)
-                        .foregroundStyle(stage.active ? Color.text1 : Color.text2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                TraceLine(icon: stageSymbol(stage.icon), title: stage.title, tone: tone) {
+                    // The desktop's order: how long it took, what it changed, what went wrong.
+                    if let elapsed = stage.elapsed, !elapsed.isEmpty { Text(elapsed) }
                     if stage.icon == "edit", stage.addedLines + stage.removedLines > 0 {
                         DiffCounts(added: stage.addedLines, removed: stage.removedLines)
                     }
-                    if stage.status == "error" { Image(systemName: "exclamationmark.circle").font(.app(12)).foregroundStyle(Color.danger) }
-                    if stage.status == "waiting" { Image(systemName: "exclamationmark.shield").font(.app(12)).foregroundStyle(Color.warn) }
-                    if stage.status == "interrupted" { Image(systemName: "circle.dashed").font(.app(12)).foregroundStyle(Color.text3) }
-                    if stage.expandable && stage.status != "waiting" {
-                        Image(systemName: "chevron.right")
-                            .font(.app(11, weight: .semibold))
-                            .foregroundStyle(Color.text3)
-                            .rotationEffect(.degrees(open ? 90 : 0))
+                    if let issue = stage.issue, !issue.isEmpty { Text(issue).foregroundStyle(Color.danger) }
+                    if stage.status == "interrupted" { Text("Interrupted") }
+                } trail: {
+                    if stage.status == "pending" {
+                        ProgressView().controlSize(.mini)
+                    } else if stage.status == "interrupted" {
+                        Image(systemName: "circle.dashed")
+                    } else if stage.expandable && stage.status != "waiting" {
+                        TraceChevron(open: open)
                     }
                 }
-                .font(.app(14))
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!stage.expandable)
             if open && stage.expandable {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(stage.files) { file in
-                        if file.patch != nil {
-                            InlineEditDiff(stage: stage, file: file)
-                        } else {
-                            HStack(spacing: 8) {
-                                Text(file.name).font(.app(12.5, design: .monospaced)).lineLimit(1)
-                                if file.addedLines + file.removedLines > 0 { DiffCounts(added: file.addedLines, removed: file.removedLines) }
+                TraceNest {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(stage.files) { file in
+                            if file.patch != nil {
+                                InlineEditDiff(stage: stage, file: file)
+                            } else {
+                                HStack(spacing: 8) {
+                                    Text(file.name).font(.app(12, design: .monospaced)).lineLimit(1)
+                                    if file.addedLines + file.removedLines > 0 { DiffCounts(added: file.addedLines, removed: file.removedLines) }
+                                }
+                                .foregroundStyle(Color.text2)
                             }
-                            .foregroundStyle(Color.text2)
                         }
+                        ForEach(stage.commands) { command in
+                            OutputBlock(text: command.text, isError: command.isError)
+                        }
+                        if !stage.genericText.isEmpty { OutputBlock(text: stage.genericText, isError: false) }
                     }
-                    ForEach(stage.commands) { command in
-                        OutputBlock(text: command.text, isError: command.isError)
-                    }
-                    if !stage.genericText.isEmpty { OutputBlock(text: stage.genericText, isError: false) }
+                    .padding(.vertical, 4)
                 }
-                .padding(.leading, 23)
-                .padding(.bottom, 6)
             }
         }
     }

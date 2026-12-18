@@ -249,6 +249,12 @@ public struct Stage: Decodable, Equatable, Sendable, Identifiable {
     public let defaultOpen: Bool
     public let addedLines: Int
     public let removedLines: Int
+    /// How long a settled step took ("12s"); empty under a second or while it runs.
+    public let elapsed: String?
+    /// What went wrong, in the desktop's words ("Denied", "exit 1", "2 failed"); else empty.
+    public let issue: String?
+    /// Something in the step failed: its icon is red.
+    public let failed: Bool?
     public let files: [File]
     public let commands: [Command]
     public let genericText: String

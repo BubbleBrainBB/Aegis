@@ -13,6 +13,8 @@ import {
 } from "../../../src/ui/utils/workstream";
 import {
   formatWorkstreamStageSummary,
+  getWorkstreamFailureCount,
+  getWorkstreamIssues,
   getWorkstreamStageActivityKind,
   summarizeWorkstreamEntries,
   type WorkstreamStage,
@@ -41,6 +43,12 @@ export interface Stage {
   defaultOpen: boolean;
   addedLines: number;
   removedLines: number;
+  /** How long a settled step took ("12s", "1m 5s"); empty under a second or while it runs. */
+  elapsed: string;
+  /** What went wrong, in the desktop's words: "Denied", "Timed out", "exit 1", "2 failed"; else empty. */
+  issue: string;
+  /** Something in the step failed: its icon is red. */
+  failed: boolean;
   /** Edit stages: the change record diff per file (hunks, sometimes with headers). */
   files: { id: string; name: string; path: string; addedLines: number; removedLines: number; diff: string | null }[];
   commands: { id: string; text: string; isError: boolean }[];
@@ -154,9 +162,40 @@ function lane(entry: TaskEntry): Lane {
   };
 }
 
+/** The desktop's WorkstreamElapsed for a step that has settled. */
+function stageElapsed(stage: WorkstreamStage): string {
+  const execution = stage.commands[0]?.execution;
+  const duration =
+    execution?.durationMs ??
+    (execution?.startedAt != null && execution?.completedAt != null ? execution.completedAt - execution.startedAt : undefined);
+  if (duration == null || !Number.isFinite(duration) || duration < 1000) return "";
+  const seconds = Math.floor(duration / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return minutes ? `${minutes}m${seconds % 60 ? ` ${seconds % 60}s` : ""}` : `${seconds}s`;
+}
+
+/** What the desktop's StageRow says in a step's meta when something went wrong. */
+function stageIssue(stage: WorkstreamStage): { issue: string; failed: boolean } {
+  const issues = getWorkstreamIssues(stage.entries);
+  const failures = getWorkstreamFailureCount(stage.entries);
+  const exitCode = stage.commands.length === 1 ? stage.commands[0].execution?.exitCode : null;
+  const issue = issues.some((entry) => entry.kind === "denied")
+    ? "Denied"
+    : issues.some((entry) => entry.kind === "timedOut")
+      ? "Timed out"
+      : exitCode != null && exitCode !== 0 && failures > 0
+        ? `exit ${exitCode}`
+        : failures > 0
+          ? `${failures} failed`
+          : "";
+  return { issue, failed: issues.length > 0 };
+}
+
 function stageModel(stage: WorkstreamStage): Stage {
   const icon = getWorkstreamStageActivityKind(stage);
   const base = {
+    elapsed: stageElapsed(stage),
+    ...stageIssue(stage),
     id: stage.id,
     icon,
     status: stage.status,
