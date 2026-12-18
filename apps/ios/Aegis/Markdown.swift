@@ -185,21 +185,33 @@ enum MarkdownBlocks {
     }
 }
 
+/// The Aegis conversation a Markdown view is in, when it is: there a link to a task
+/// (`aegis://sessions/<id>`) is drawn as the task, as on the desktop (MarkdownSessionLink).
+struct TaskLinkChatKey: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues {
+    var taskLinkChat: String? {
+        get { self[TaskLinkChatKey.self] }
+        set { self[TaskLinkChatKey.self] = newValue }
+    }
+}
+
 private struct BlockView: View {
     let block: MarkdownBlock
     let font: Font
     var trailingDot = false
     @Environment(\.openURL) private var openURL
+    @Environment(AppModel.self) private var model
+    @Environment(\.taskLinkChat) private var taskLinkChat
 
     var body: some View {
         switch block {
         case .paragraph(let text):
             HStack(alignment: .lastTextBaseline, spacing: 6) {
-                Text(styled(text)).font(font).lineSpacing(3.5).textSelection(.enabled)
+                rich(text).font(font).lineSpacing(3.5).textSelection(.enabled)
                 if trailingDot { StreamDot() }
             }
         case .heading(let level, let text):
-            Text(styled(text))
+            rich(text)
                 .font(.app([20, 18, 17, 15, 15, 15][min(max(level - 1, 0), 5)], weight: .semibold))
                 .padding(.top, 6)
         case .code(let code, _):
@@ -246,11 +258,54 @@ private struct BlockView: View {
     }
 
     private func cell(_ text: AttributedString, bold: Bool) -> some View {
-        Text(styled(text))
+        rich(text)
             .font(.app(14, weight: bold ? .semibold : .regular))
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: 260, alignment: .leading)
             .overlay(Rectangle().strokeBorder(Color.hair, lineWidth: 0.25))
+    }
+
+    /// The text, with each link to a task in the Aegis conversation drawn as the task: its
+    /// state, its live title (the link's words when it has none) and its number. The task is
+    /// read from the list as the view draws, so a rename or a new state shows at once.
+    private func rich(_ text: AttributedString) -> Text {
+        let text = styled(text)
+        guard taskLinkChat != nil else { return Text(text) }
+        var parts: [Text] = []
+        var linked = false
+        for (link, range) in text.runs[\.link] {
+            let piece = AttributedString(text[range])
+            if let link, link.scheme == "aegis", link.host == "sessions",
+               let id = link.pathComponents.dropFirst().first, let session = model.session(id) {
+                linked = true
+                parts.append(taskText(session, words: String(piece.characters), link: link))
+            } else {
+                parts.append(Text(piece))
+            }
+        }
+        guard linked else { return Text(text) }
+        return parts.dropFirst().reduce(parts.first ?? Text("")) { Text("\($0)\($1)") }
+    }
+
+    /// A task named in the Aegis conversation, as one run of text: its state's mark, its title
+    /// in the link color (tapping it opens the task) and its number, muted.
+    private func taskText(_ session: RemoteSession, words: String, link: URL) -> Text {
+        let state = model.taskState(of: session)
+        let (symbol, tint): (String, Color) = switch state {
+        case .needsInput?: ("exclamationmark.circle.fill", Color.warn)
+        case .running?: ("circle.dotted", Color.text2)
+        case .review?: ("circle.lefthalf.filled", Color.success)
+        case .completed?: ("checkmark.circle", Color.text3)
+        case nil: ("circle", Color.text3)
+        }
+        let live = session.title.trimmingCharacters(in: .whitespaces)
+        var title = AttributedString(live.isEmpty ? words : live)
+        title.link = link
+        title.foregroundColor = Color.accent
+        title.font = .app(15, weight: .medium)
+        let mark = Text(Image(systemName: symbol)).foregroundStyle(tint)
+        guard let number = session.numberLabel else { return Text("\(mark) \(title)") }
+        return Text("\(mark) \(title) \(Text(number).foregroundStyle(Color.text3))")
     }
 
     /// Inline code gets a chip background; links are underlined.

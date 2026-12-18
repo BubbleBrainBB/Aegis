@@ -199,6 +199,8 @@ struct SessionView: View {
             Color.clear.frame(height: 1).id(Self.bottomID)
                 .background(ScrollViewProbe(handle: scroller))
         }
+        // In the Aegis conversation a link to a task is drawn as the task, as on the desktop.
+        .environment(\.taskLinkChat, role == "main" ? sessionId : nil)
         // A link to a task (aegis://sessions/<id>) opens it here, as the desktop's chip does.
         .environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "aegis", url.host == "sessions", let id = url.pathComponents.dropFirst().first, model.session(id) != nil else {
