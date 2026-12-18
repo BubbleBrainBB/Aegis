@@ -41,7 +41,8 @@ import {getLatestBubbleContextSnapshot} from '/src/ui/utils/context-usage.ts';
 import '/src/ui/index.css';
 const a=useAppStore.getState();const draft=a.createDraftSession('/projects/coworker');const base=useAppStore.getState().sessions[draft];
 const now=Date.now();const min=60000;
-const remote='rh-aaaaaaaaaaaa-s1';
+// A task on another Mac, by the id this Mac keeps for it: rh-<host key>-<its id there>.
+const remote='rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222';
 const linked='11111111-1111-4111-8111-111111111111';
 const botTask='33333333-3333-4333-8333-333333333333';
 const longTask='44444444-4444-4444-8444-444444444444';
@@ -115,6 +116,7 @@ function Harness(){
    ))}
   </div>
   <div data-qa="link" className="markdown-content" style={{maxWidth:560}}><DesignLinkSessionContext.Provider value="main"><StructuredResponse content={'['+'Ship the docs](aegis://sessions/'+linked+') is ready.'} streaming={false}/></DesignLinkSessionContext.Provider></div>
+  <div data-qa="remote-link" className="markdown-content" style={{maxWidth:560}}><DesignLinkSessionContext.Provider value="main"><StructuredResponse content={'['+'Run the nightly regression](aegis://sessions/'+remote+') is under way.'} streaming={false}/></DesignLinkSessionContext.Provider></div>
   <div data-qa="plain-link" className="markdown-content" style={{maxWidth:560}}><DesignLinkSessionContext.Provider value="t1"><StructuredResponse content={'['+'Ship the docs](aegis://sessions/'+linked+') is ready.'} streaming={false}/></DesignLinkSessionContext.Provider></div>
   <div data-qa="fresh-auto" style={{maxWidth:560}}><MessageCard sessionId="main" message={{type:'system',subtype:'context_refreshed',uuid:'fresh-2',session_id:'main',trigger:'auto',createdAt:now}}/></div>
   <div data-qa="fresh" style={{maxWidth:560}}><MessageCard sessionId="main" message={{type:'system',subtype:'context_refreshed',uuid:'fresh-1',session_id:'main',createdAt:now}}/></div>
@@ -162,7 +164,7 @@ app.whenReady().then(async()=>{
   // Active: the bot's conversation is not a task; the tasks it started are ordinary top-level rows.
   const ids=await js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)');
   assert.ok(!ids.includes('main'),'the main bot is not listed: '+ids);
-  assert.ok(ids.includes('t1')&&ids.includes('t2')&&ids.includes('rh-aaaaaaaaaaaa-s1'),'its tasks are listed: '+ids);
+  assert.ok(ids.includes('t1')&&ids.includes('t2')&&ids.includes('rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222'),'its tasks are listed: '+ids);
 
   // A started task: a chip with the state icon My Tasks shows, the title and the agent; what it runs on is in the tooltip.
   const rows=await js('[...document.querySelectorAll("button[data-main-bot-task]")].map(e=>({id:e.dataset.mainBotTask,text:e.textContent,title:e.title,icon:(e.querySelector("[role=img]")||{getAttribute:()=>null}).getAttribute("aria-label"),disabled:e.disabled}))');
@@ -170,7 +172,7 @@ app.whenReady().then(async()=>{
    ['t1','Fix black screen after rotation #12Agent','Running',false],
    ['t2','Update the shell to 39Needs you','Needs input',false],
    ['t3','Write release notes #30Agent','Completed',false],
-   ['rh-aaaaaaaaaaaa-s1','Run the nightly regressionCodex','Running',false],
+   ['rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222','Run the nightly regressionCodex','Running',false],
    ['starting','Tidy the docs','Starting',true],
    ['t4','Update the runtime SDK #9Needs you','Needs input',false],
    ['44444444-4444-4444-8444-444444444444',longTitle+' #128Agent','Completed',false],
@@ -233,6 +235,10 @@ app.whenReady().then(async()=>{
 
   // A link to a task in the bot's reply carries the task's state icon; the same link elsewhere is a plain one.
   assert.equal(await js('document.querySelector("[data-qa=link] a[data-main-bot-task-link] [role=img]").getAttribute("aria-label")'),'Completed');
+  // So does a link to a task on another Mac, which takes no number here.
+  assert.equal(await js('document.querySelector("[data-qa=remote-link] a[data-main-bot-task-link] [role=img]").getAttribute("aria-label")'),'Running');
+  assert.equal(await js('document.querySelector("[data-qa=remote-link] a").textContent'),'Run the nightly regression');
+  assert.equal(await js('document.querySelector("[data-qa=remote-link] a").getAttribute("href")'),'aegis://sessions/rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222');
   // It names the task by its title, then its number in the quieter text of a detail; a hover underlines the title alone.
   assert.equal(await js('document.querySelector("[data-qa=link] a").textContent'),'Ship the docs #41');
   assert.equal(await js('document.querySelector("[data-qa=link] a").title'),'Ship the docs #41');
@@ -256,8 +262,13 @@ app.whenReady().then(async()=>{
   await js('document.querySelector("button[data-main-bot-task=t2]").click()');await delay(100);
   assert.deepEqual(await panel(),{tab:'task:t2',hidden:false,active:before,tabs:['task:t2']});
   assert.equal(await js('document.querySelector("button[data-main-bot-task=t2]").getAttribute("aria-pressed")'),'true','the chip of the task that is showing is lit');
-  await js('document.querySelector("button[data-main-bot-task=\\\\"rh-aaaaaaaaaaaa-s1\\\\"]").click()');await delay(100);
-  assert.deepEqual(await panel(),{tab:'task:rh-aaaaaaaaaaaa-s1',hidden:false,active:before,tabs:['task:t2','task:rh-aaaaaaaaaaaa-s1']});
+  // A link to a task on another Mac opens it the same way, before anything else has opened that task.
+  await js('document.querySelector("[data-qa=remote-link] a").click()');await delay(100);
+  assert.deepEqual(await panel(),{tab:'task:rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222',hidden:false,active:before,tabs:['task:t2','task:rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222']});
+  await js('document.querySelector("button[data-main-bot-task=t2]").click()');await delay(100);
+  assert.equal((await panel()).tab,'task:t2');
+  await js('document.querySelector("button[data-main-bot-task=\\\\"rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222\\\\"]").click()');await delay(100);
+  assert.deepEqual(await panel(),{tab:'task:rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222',hidden:false,active:before,tabs:['task:t2','task:rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222']});
   assert.equal(await js('document.querySelector("button[data-main-bot-task=t2]").getAttribute("aria-pressed")'),'false');
   await js('document.querySelector("[data-main-bot-task-line=message] button").click()');await delay(100);
   assert.equal((await panel()).tab,'task:t1');

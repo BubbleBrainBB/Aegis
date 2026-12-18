@@ -61,6 +61,20 @@ assert.equal(readReferencedSession('1', page.page.nextCursor, 2).messages.length
 assert.throws(() => readReferencedSession('#999'), /no task #999 on this Mac/);
 assert.throws(() => readReferencedSession('2'), /no task #2/);
 assert.throws(() => readReferencedSession(member.id), /no longer available/);
+// The id this Mac keeps for a task on another Mac names no conversation here, whatever follows its host key:
+// read_session reads none for it, and the link another app or a navigation hands in is neither queued nor opened.
+{
+  const away = `rh-aaaaaaaaaaaa-${first.id}`;
+  for (const reference of [away, `aegis://sessions/${away}`, `<aegis://sessions/${away}>`, `[First](aegis://sessions/${away})`]) {
+    assert.throws(() => readReferencedSession(reference), /no longer available/, reference);
+  }
+  const links = require(path.join(root, 'ipc/session-links.js'));
+  assert.equal(links.queueSessionLink(`aegis://sessions/${away}`), false);
+  assert.equal(links.openSessionLink(`aegis://sessions/${away}`), false);
+  // A session here is taken up, by the same two calls.
+  assert.equal(links.openSessionLink(`aegis://sessions/${first.id}`), true);
+  assert.equal(links.queueSessionLink(`aegis://sessions/${first.id}`), true);
+}
 assert.throws(() => readReferencedSession('1e3'), /no longer available/);
 (async () => assert.equal((await readSessionTool({ sessionId: '#999' })).isError, true))();
 

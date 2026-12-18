@@ -12,6 +12,7 @@
 // wait-probes.ts, and the keeping in service.ts.
 
 import { MAIN_BOT_LIMITS, type MainBotWaitKind, type MainBotWaitView } from '../../../shared/main-bot';
+import { createTaskLink } from '../../../shared/session-links';
 import type { PullRequestCheckState } from '../../../shared/types';
 import type { MainBotWait } from './store';
 
@@ -595,7 +596,7 @@ export function waitOverText(waits: MainBotWait[], now: number, taskNumbers?: Re
     if (wait.taskId) {
       const number = taskNumbers?.get(wait.taskId);
       const ref = number ? `#${number}` : '';
-      const sessionLink = /^[0-9a-f-]{36}$/i.test(wait.taskId) ? `aegis://sessions/${wait.taskId}` : '';
+      const sessionLink = createTaskLink(wait.taskId) ?? '';
       const meta = [sessionLink, ref].filter(Boolean).join(', ');
       lines.push(`It belongs to the task "${wait.taskTitle || wait.taskId}"${meta ? ` (${meta})` : ''}.`);
     }

@@ -232,6 +232,10 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-session-reference] img")'),null,'local reference must not request a favicon');
   await screenshot('pasted-reference');await key('Backspace');assert.equal(await js('qa.value'),'');
   ipc.queueSessionLink(url);ipc.flushSessionLink();await delay(150);assert.equal(await js('qa.store.getState().activeSessionId'),source.id);
+  // The id this Mac keeps for a task on another Mac is no session link: nothing is queued or opened for it.
+  const away='aegis://sessions/rh-aaaaaaaaaaaa-'+target.id;
+  assert.equal(ipc.queueSessionLink(away),false);assert.equal(ipc.openSessionLink(away),false);ipc.flushSessionLink();await delay(150);
+  assert.equal(await js('qa.store.getState().activeSessionId'),source.id);
   // Provider/running guards are shared; no real worktree is mutated.
   await js('qa.store.setState(s=>({sessions:{...s.sessions,[qa.ids[0]]:{...s.sessions[qa.ids[0]],provider:"kimi",status:"running"}}}))');
   await click('[aria-label="Conversation actions"]');
