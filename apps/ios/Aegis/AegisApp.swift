@@ -100,6 +100,8 @@ enum Layout {
     static let sidebarWidth: CGFloat = 320
     /// The widest a conversation's text and its composer get; wider columns centre them.
     static let readingWidth: CGFloat = 640
+    /// The shade beside the page's leading edge while it slides over the list.
+    static let pageShade: CGFloat = 12
 }
 
 /// The fold of a half-open iPhone Duo, in the shell's own coordinates: the band the
@@ -141,8 +143,9 @@ private struct MainShell: View {
             let side = wide ? (book?.minX ?? Layout.sidebarWidth) : geo.size.width
             let pageLeading = docked ? (book?.maxX ?? side) : 0
             // How far the page has slid aside for the list. All the way off the screen: on an
-            // iPhone Duo's outer display the page also draws under the trailing strip, past `side`.
-            let away = side + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
+            // iPhone Duo's outer display the page also draws under the trailing strip, past `side`;
+            // and the shade along its leading edge goes too.
+            let away = side + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing + Layout.pageShade
             let slide = wide ? 0 : min(away, max(0, (model.drawerOpen ? away : 0) + drag))
             let shown = wide ? (docked ? 1 : 0) : slide / away
             ZStack(alignment: .leading) {
@@ -166,18 +169,21 @@ private struct MainShell: View {
                     .environment(\.pageWidth, geo.size.width - pageLeading)
                     .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
                     .accessibilityHidden(!wide && model.drawerOpen)
-                    // The mask must cover the safe areas too: clipping to the view's own
-                    // frame cut off content under the status bar and home indicator, which
-                    // broke the scroll-edge glass into a hard band.
-                    .mask { RoundedRectangle(cornerRadius: !wide && shown > 0 ? 24 : 0).ignoresSafeArea() }
-                    .shadow(color: .black.opacity(wide || shown == 0 || shown == 1 ? 0 : 0.12), radius: 12)
+                    // No mask or shadow on the page: either one makes the whole page, glass and
+                    // all, render off screen on every frame of the slide. A strip beside the
+                    // page's edge stands in for the shadow.
+                    .background(alignment: .leading) {
+                        LinearGradient(colors: [.clear, .black.opacity(0.1)], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: Layout.pageShade).offset(x: -Layout.pageShade).ignoresSafeArea()
+                            .opacity(wide ? 0 : 1).allowsHitTesting(false)
+                    }
                     .padding(.leading, pageLeading)
                     .offset(x: slide)
                     .simultaneousGesture(!wide && model.path.isEmpty ? drawerGesture : nil)
             }
-            .animation(.interpolatingSpring(duration: 0.32, bounce: 0), value: model.drawerOpen)
-            .animation(.interpolatingSpring(duration: 0.32, bounce: 0), value: model.sidebarHidden)
-            .animation(.interpolatingSpring(duration: 0.32, bounce: 0), value: book)
+            .animation(Self.slide, value: model.drawerOpen)
+            .animation(Self.slide, value: model.sidebarHidden)
+            .animation(Self.slide, value: book)
             .onChange(of: book != nil, initial: true) { _, split in model.foldSplit = split }
             .onAppear {
                 model.wideLayout = wide
@@ -195,6 +201,8 @@ private struct MainShell: View {
         .sheet(item: Bindable(model).approval) { ApprovalSheet(permission: $0) }
         .sheet(item: Bindable(model).diffReview) { DiffSheet(review: $0) }
     }
+
+    static let slide = Animation.interpolatingSpring(duration: 0.32, bounce: 0)
 
     /// A swipe from the left edge brings the list back, as Back does.
     private var drawerGesture: some Gesture {
@@ -236,11 +244,14 @@ private struct PageStack: View {
         .background(Color.page)
     }
 
+    /// One page replaces the other at once. The shell slides the page in with an animation, and
+    /// the swap used to fade along with it: the page before showed through the one coming in
+    /// while both were drawn on every frame of the slide.
     @ViewBuilder private var content: some View {
         switch model.screen {
-        case .home: HomeView()
-        case .session(let id): SessionView(sessionId: id).id(id)
-        case .starting(let id): StartingView(commandId: id).id(id)
+        case .home: HomeView().transition(.identity)
+        case .session(let id): SessionView(sessionId: id).id(id).transition(.identity)
+        case .starting(let id): StartingView(commandId: id).id(id).transition(.identity)
         }
     }
 }

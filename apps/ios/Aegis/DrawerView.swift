@@ -133,8 +133,18 @@ struct DrawerView: View {
         .background(Color.page)
         // Put away (the drawer closed, or the device folded while it was docked): its
         // search field must not keep the keyboard. What was typed stays.
-        .onChange(of: model.sidebarShown) { _, shown in
-            if !shown { searchFocused = false }
+        .background { PutAway(focused: $searchFocused) }
+    }
+
+    /// Watches whether the list is showing on its own, so the list itself does not depend on
+    /// it: read here, every slide of the page rebuilt the whole list on the slide's first frame.
+    private struct PutAway: View {
+        @Environment(AppModel.self) private var model
+        var focused: FocusState<Bool>.Binding
+        var body: some View {
+            Color.clear.onChange(of: model.sidebarShown) { _, shown in
+                if !shown { focused.wrappedValue = false }
+            }
         }
     }
 
