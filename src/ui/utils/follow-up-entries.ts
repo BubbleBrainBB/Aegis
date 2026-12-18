@@ -1,6 +1,6 @@
 import { isProposeFollowUpToolName, isStartSessionToolName } from '../../shared/follow-up';
 import { isMainBotLookupToolName, isMainBotNoteWriteToolName, isMainBotTaskActionToolName, mainBotToolKind, parseMainBotTaskResult } from '../../shared/main-bot';
-import { parseSessionReference } from '../../shared/session-links';
+import { isRemoteSessionId, parseTaskReference } from '../../shared/session-links';
 import { isReportStatusToolName } from '../../shared/turn-report';
 import type { WorkstreamMessage } from './compaction';
 import type { StreamMessage } from '../types';
@@ -62,9 +62,9 @@ function inputString(input: unknown, key: string): string {
 
 function parseTaskRefIdentity(ref: string): { sessionId: string | null; taskNumber: string | null; label: string } {
   if (!ref) return { sessionId: null, taskNumber: null, label: '' };
-  const parsed = parseSessionReference(ref);
+  const parsed = parseTaskReference(ref);
   if (parsed) return { sessionId: parsed.sessionId, taskNumber: null, label: parsed.label ?? '' };
-  if (UUID_RE.test(ref)) return { sessionId: ref.toLowerCase(), taskNumber: null, label: '' };
+  if (UUID_RE.test(ref) || isRemoteSessionId(ref)) return { sessionId: ref.toLowerCase(), taskNumber: null, label: '' };
   const numbered = TASK_NUMBER_RE.exec(ref);
   if (numbered) return { sessionId: null, taskNumber: `#${numbered[1]}`, label: '' };
   return { sessionId: null, taskNumber: null, label: '' };

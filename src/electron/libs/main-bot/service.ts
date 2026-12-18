@@ -20,7 +20,7 @@ import {
   type MainBotWaitResult,
   type MainBotWaitView,
 } from '../../../shared/main-bot';
-import { parseSessionReferenceLink } from '../../../shared/session-links';
+import { createTaskLink, parseTaskReferenceLink } from '../../../shared/session-links';
 import type { MainBotMemory, MainBotNote } from './memory';
 import type { MainBotDispatch, MainBotRan, MainBotReport, MainBotStore, MainBotWait, MainBotWatch } from './store';
 import {
@@ -468,6 +468,15 @@ function gistOf(text: string): string {
 
 function isSessionId(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+/**
+ * The link of a task, for the bot to write in its reply so the person can open
+ * the task from there: also one on another Mac, by the id this Mac keeps for it.
+ */
+function linkOf(taskId: string): { link?: string } {
+  const link = createTaskLink(taskId);
+  return link ? { link } : {};
 }
 
 /** What a task waits for when a workflow of its stands still, in words the bot reads. */
@@ -1229,7 +1238,7 @@ export class MainBotService {
               },
             }
           : {}),
-        ...(task && isSessionId(task.id) ? { link: `aegis://sessions/${task.id}` } : {}),
+        ...(task ? linkOf(task.id) : {}),
       });
     }
     return json({
@@ -1447,7 +1456,7 @@ export class MainBotService {
       ...(bot ? { bot: bot.name } : {}),
       goal,
       where: project === null ? 'a conversation with no project' : worktree ? 'its own worktree of the project' : 'the project folder',
-      ...(isSessionId(started.id) ? { link: `aegis://sessions/${started.id}` } : {}),
+      ...linkOf(started.id),
       note:
         `${picked.note ? `${picked.note} ` : ''}${bot ? `${bot.name} does it, as a task of its own. ` : ''}It works on its own; its reply comes back to you as a [Report from …] message when its turn ends. ` +
         'Say in a sentence what you gave to whom, then end your turn; do not wait for it.',
@@ -1545,7 +1554,7 @@ export class MainBotService {
       title: found.title,
       agent: found.agent,
       device: found.device,
-      ...(isSessionId(found.id) ? { link: `aegis://sessions/${found.id}` } : {}),
+      ...linkOf(found.id),
     };
     // A task in the middle of a turn is not interrupted: agents differ in what
     // a message does to a running turn, and all of them take one when it ends.
@@ -1649,7 +1658,7 @@ export class MainBotService {
       title: found.title,
       agent: found.agent,
       device: found.device,
-      ...(isSessionId(found.id) ? { link: `aegis://sessions/${found.id}` } : {}),
+      ...linkOf(found.id),
       note: start
         ? `The workflow "${waits.title}" runs now. What comes of it is reported back to you; do not wait for it.`
         : `The workflow "${waits.title}" was called off; it will not run.`,
@@ -1660,12 +1669,14 @@ export class MainBotService {
     if (this.turn()?.handoff) return fail(HANDOFF_TURN_REFUSAL);
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
-    // A wait that ended is no word of the person's: the bot stops only what it has taken on, and nothing for what others wrote.
-    if (this.turnKind() === 'wait') {
+    // A report that came in, or a wait that ended, is no word of the person's: the bot stops only what it has taken on,
+    // and in a wait's turn nothing for what others wrote.
+    const kind = this.turnKind();
+    if (kind !== 'person') {
       if (!this.store.hasTaken(found.id)) {
         return fail(`The person did not ask for "${found.title}" to be stopped, and it is not a task you started or were asked to write to. Tell them what you would stop, and let them decide.`);
       }
-      const held = this.waitTurnRefusal(found.id, 'stop');
+      const held = kind === 'wait' ? this.waitTurnRefusal(found.id, 'stop') : null;
       if (held) return fail(held);
     }
     const dropped = this.store.get(found.id)?.held.length ?? 0;
@@ -1674,7 +1685,7 @@ export class MainBotService {
     if (found.state !== 'working' && found.state !== 'needs approval') {
       // A report it already gave still reaches the bot.
       this.store.disarm(found.id);
-      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, note: 'It was not working, so there was nothing to stop.' });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, ...linkOf(found.id), note: 'It was not working, so there was nothing to stop.' });
     }
     const stopped = await this.host.stop(found.id);
     if ('error' in stopped) return fail(stopped.error);
@@ -1686,6 +1697,7 @@ export class MainBotService {
       sessionId: found.id,
       title: found.title,
       device: found.device,
+      ...linkOf(found.id),
       note: `Stopped.${dropped ? ' The message that was waiting for it was not sent.' : ''} What it had done so far stays in the task.`,
     });
   }
@@ -1710,7 +1722,7 @@ export class MainBotService {
     if (found.state === 'working') return fail(`"${found.title}" is still working. It can be marked ${label} once it has finished.`);
     if (found.state === 'needs approval') return fail(`"${found.title}" waits for the person${found.waitingOn ? ` (${found.waitingOn})` : ''}. It can be marked ${label} once that is answered.`);
     if (found.markedAs === status) {
-      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, status, note: `It was already marked ${label}.` });
+      return json({ id: this.refOf(found), sessionId: found.id, title: found.title, device: found.device, status, ...linkOf(found.id), note: `It was already marked ${label}.` });
     }
     const done = await this.host.setStatus(found.id, status).catch((failure): Done => ({ error: failure instanceof Error ? failure.message : String(failure) }));
     if ('error' in done) return fail(done.error);
@@ -1720,7 +1732,7 @@ export class MainBotService {
       title: found.title,
       device: found.device,
       status,
-      ...(isSessionId(found.id) ? { link: `aegis://sessions/${found.id}` } : {}),
+      ...linkOf(found.id),
       note: `Marked ${label}. It stays so until the task works again.`,
     });
   }
@@ -1936,7 +1948,7 @@ export class MainBotService {
       const where = watch.device && watch.device !== thisMac ? ` on ${watch.device}` : '';
       const task = live.get(watch.taskId);
       const ref = task?.deviceId === null && task.number ? `#${task.number}` : '';
-      const sessionLink = isSessionId(watch.taskId) ? `aegis://sessions/${watch.taskId}` : '';
+      const sessionLink = createTaskLink(watch.taskId) ?? '';
       const meta = [sessionLink, ref].filter(Boolean).join(', ');
       const link = meta ? ` (${meta})` : '';
       const goal = this.store.dispatch(watch.taskId)?.goal ?? '';
@@ -2788,10 +2800,12 @@ export class MainBotService {
       const task = tasks.find((entry) => entry.deviceId === null && entry.number === Number(numbered[1]));
       return task ?? { error: `There is no task #${numbered[1]} on this Mac.` };
     }
-    const linkedId = parseSessionReferenceLink(wanted);
+    const linkedId = parseTaskReferenceLink(wanted);
     const candidateId = linkedId ?? wanted;
-    const byId = tasks.find((task) => task.id === candidateId || (isSessionId(candidateId) && task.id.toLowerCase() === candidateId.toLowerCase()));
+    const byId = tasks.find((task) => task.id === candidateId || (createTaskLink(candidateId) !== null && task.id.toLowerCase() === candidateId.toLowerCase()));
     if (byId) return byId;
+    // A link names one task. When that one is not listed, no other is taken for it by a title that reads the same.
+    if (linkedId) return { error: `There is no task "${wanted}". list_tasks shows the tasks and their ids.` };
     const byTitle = tasks.filter((task) => same(task.title, wanted));
     if (byTitle.length === 1) return byTitle[0];
     if (byTitle.length > 1) {
@@ -2818,7 +2832,7 @@ export class MainBotService {
       ...(task.markedAs && task.state !== 'working' && task.state !== 'needs approval' ? { markedAs: MAIN_BOT_TASK_STATUS_LABELS[task.markedAs].toLowerCase() } : {}),
       ...(task.closedToMessages ? { closedToMessages: task.closedToMessages } : {}),
       lastActive: ago(now, task.updatedAt),
-      ...(isSessionId(task.id) ? { link: `aegis://sessions/${task.id}` } : {}),
+      ...linkOf(task.id),
     };
   }
 }

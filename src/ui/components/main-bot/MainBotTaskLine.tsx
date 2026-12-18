@@ -11,7 +11,7 @@
 // line of the same kind, drawn by MainBotWaitLine.
 
 import { MAIN_BOT_NAME, MAIN_BOT_TASK_STATUS_LABELS, mainBotStatusOf, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../../shared/main-bot';
-import { parseSessionReference } from '../../../shared/session-links';
+import { isRemoteSessionId, parseTaskReference } from '../../../shared/session-links';
 import { turnReportNeedsUser } from '../../../shared/turn-report';
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -46,7 +46,7 @@ function field(input: unknown, name: string): string {
 
 function parseTaskInputRef(rawTask: string): { sessionId: string; taskNumber: number | null; fallbackTitle: string } {
   if (!rawTask) return { sessionId: '', taskNumber: null, fallbackTitle: '' };
-  const parsed = parseSessionReference(rawTask);
+  const parsed = parseTaskReference(rawTask);
   if (parsed) {
     return { sessionId: parsed.sessionId, taskNumber: null, fallbackTitle: parsed.label ?? '' };
   }
@@ -57,7 +57,8 @@ function parseTaskInputRef(rawTask: string): { sessionId: string; taskNumber: nu
   if (SESSION_LINK_LIKE_RE.test(rawTask)) {
     return { sessionId: '', taskNumber: null, fallbackTitle: '' };
   }
-  if (UUID_RE.test(rawTask)) {
+  // A bare id: a session here, or the one this Mac keeps for a task on another Mac.
+  if (UUID_RE.test(rawTask) || isRemoteSessionId(rawTask)) {
     return { sessionId: rawTask.toLowerCase(), taskNumber: null, fallbackTitle: '' };
   }
   const numbered = /^#?(\d{1,9})$/.exec(rawTask);
@@ -92,7 +93,7 @@ export function formatMainBotMessageError(reason: string | null, resolvedTaskTit
   const notFound = /^There is no task "(.+)"\.?$/i.exec(cleaned);
   if (notFound) {
     const ref = notFound[1];
-    if (parseSessionReference(ref) || UUID_RE.test(ref) || SESSION_LINK_LIKE_RE.test(ref) || MARKDOWN_SESSION_LINK_LIKE_RE.test(ref)) {
+    if (parseTaskReference(ref) || UUID_RE.test(ref) || isRemoteSessionId(ref) || SESSION_LINK_LIKE_RE.test(ref) || MARKDOWN_SESSION_LINK_LIKE_RE.test(ref)) {
       return target ? `There is no task "${target}".` : 'That task could not be found.';
     }
   }
