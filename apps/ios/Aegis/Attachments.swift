@@ -16,7 +16,8 @@ struct MessageAttachments: View {
         let files = attachments.filter { !$0.visual }
         VStack(alignment: alignment, spacing: 6) {
             if visual.count == 1, let only = visual.first {
-                AttachmentTile(attachment: only, sessionId: sessionId, size: CGSize(width: 220, height: 160))
+                // On its own, the whole picture in its own shape, as in a chat.
+                AttachmentTile(attachment: only, sessionId: sessionId, size: CGSize(width: 220, height: 160), whole: CGSize(width: 260, height: 340))
             } else if !visual.isEmpty {
                 // Rows of three, the last row against the same edge as the rest.
                 let rows = stride(from: 0, to: visual.count, by: 3).map { Array(visual[$0 ..< min($0 + 3, visual.count)]) }
@@ -37,14 +38,25 @@ private struct AttachmentTile: View {
     let attachment: Attachment
     let sessionId: String
     let size: CGSize
+    /// When set, the largest a picture is drawn in its own shape; until it comes, `size`.
+    var whole: CGSize?
     @State private var picture: UIImage?
     @State private var looked = false
 
+    /// The frame: the picture's own shape within `whole` (never thinner than a sliver), or the tile's.
+    private func frame(for shown: UIImage?) -> CGSize {
+        guard let whole, let shown, shown.size.width > 0, shown.size.height > 0 else { return size }
+        let scale = min(whole.width / shown.size.width, whole.height / shown.size.height)
+        return CGSize(width: max(96, (shown.size.width * scale).rounded()), height: max(72, (shown.size.height * scale).rounded()))
+    }
+
     var body: some View {
+        let shown = picture ?? model.cachedPicture(of: attachment)
+        let frame = frame(for: shown)
         Button { model.open(attachment, in: sessionId) } label: {
             ZStack {
                 Color.fill2
-                if let picture = picture ?? model.cachedPicture(of: attachment) {
+                if let picture = shown {
                     Image(uiImage: picture).resizable().scaledToFill()
                 } else if looked {
                     Image(systemName: attachment.video ? "film" : "photo").font(.app(22)).foregroundStyle(Color.text3)
@@ -59,7 +71,7 @@ private struct AttachmentTile: View {
                     ProgressRing(fraction: fraction).frame(width: 34, height: 34)
                 }
             }
-            .frame(width: size.width, height: size.height)
+            .frame(width: frame.width, height: frame.height)
             .clipShape(.rect(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hair, lineWidth: 0.5))
             .contentShape(.rect(cornerRadius: 16))

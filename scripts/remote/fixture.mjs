@@ -376,6 +376,16 @@ try {
     { id: "media-seen", role: "tool", text: "", at: at + 22000, raw: { type: "user", uuid: "media-seen", createdAt: at + 22000, message: { content: [seen] } } },
     { id: "media-reply", role: "assistant", text: reply, at: at + 60000, raw: { type: "assistant", uuid: "media-reply", createdAt: at + 60000, message: { content: [{ type: "text", text: reply }] } } },
   ];
+  // One tall phone screenshot on its own, sent from the phone: drawn whole in the chat.
+  const phone = attachmentFile("photo.png", png(390, 844, (x, y) => {
+    if (y < 90) return [246, 246, 250];
+    if (x > 20 && x < 370 && y % 44 > 14 && y % 44 < 26 && x < 60 + ((y * 13) % 300)) return [60, 60, 67];
+    return [255, 255, 255];
+  }), "image/png");
+  const again = "Here is how it looks on the phone now.";
+  history.media.push(
+    { id: "media-phone", role: "user", text: again, at: at + 90000, raw: { type: "user_prompt", uuid: "media-phone", prompt: again, attachments: [phone], createdAt: at + 90000 } },
+  );
 }
 // The Mac's Pages: one pinned, one with a page under it, one an agent changed that waits for review.
 const pageAt = (hoursAgo) => Date.now() - hoursAgo * 3600_000;
