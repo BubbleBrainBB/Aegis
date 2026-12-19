@@ -9,6 +9,8 @@ import type { AddressInfo } from "net";
 import WebSocket, { WebSocketServer } from "ws";
 import { RemoteJournal } from "./journal";
 import { remoteBotState, type RemoteBotSources } from "../../shared/remote/bots";
+import { pageChunk, pageSummaries } from "../../shared/remote/pages";
+import type { PageDocument, PageInfo, PagePreview } from "../../shared/pages";
 import { PLAN_LIMIT, planOf, promptFields, remotePrompt, resolvePrompt, type RemoteResolution } from "./prompts";
 import { defaultRelay, hostProof, identityKeys, lanToken, machineName, pushRequest, relayHttpOrigin, roomFor } from "./relay-auth";
 import {
@@ -129,6 +131,9 @@ export interface RemoteRuntime {
   bots?(): RemoteBotSources | null;
   /** The theme's accent; null until the window has said. */
   accent?(): RemoteAccent | null;
+  /** The Mac's Pages and their openings; null where Pages aren't set up. */
+  pages?(): { pages: PageInfo[]; previews: PagePreview[] } | null;
+  page?(id: string): PageDocument | null;
   /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
   attachmentReadable?(path: string): boolean;
   /** Whether `path`, which a tool result of the session names, is a picture a phone may read. */
@@ -1045,6 +1050,15 @@ export class RemoteGateway {
           throw new Error(/^[A-Z_]+$/.test(code) ? code : "FILE_UNAVAILABLE");
         }
         return { type: "response", id: request.id, result };
+      }
+      if (request.method === "pages.list" || request.method === "page.read") {
+        const all = this.runtime.pages?.();
+        if (!all) throw new Error("UNSUPPORTED");
+        if (request.method === "pages.list")
+          return { type: "response", id: request.id, result: pageSummaries(all.pages, all.previews) };
+        const page = this.runtime.page?.(request.pageId);
+        if (!page) throw new Error("NOT_FOUND");
+        return { type: "response", id: request.id, result: pageChunk(page, request.offset) };
       }
       if (request.method === "attachment.preview" || request.method === "attachment.read") {
         const attachment = this.attachmentOf(request.sessionId, request.attachmentId);

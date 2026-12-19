@@ -328,6 +328,45 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let members: [RemoteSession]?
 }
 
+/// A page in `pages.list`: pinned first, then the ones changed last.
+public struct RemotePageSummary: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let pinned: Bool
+    /// An agent's provider id when an agent made the last change.
+    public let editedBy: String?
+    /// Milliseconds since 1970.
+    public let updatedAt: Double
+    /// The first lines of its Markdown.
+    public let opening: String
+}
+
+/// `page.read`: the page and its Markdown from the offset asked for.
+public struct RemotePageChunk: Decodable, Sendable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let editedBy: String?
+    public let updatedAt: Double
+    public let reviewing: Bool
+    public let content: String
+    public let total: Int
+    public let done: Bool
+}
+
+/// A whole page, put together from `page.read`.
+public struct RemotePage: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let editedBy: String?
+    public let updatedAt: Double
+    /// An agent's change waits for the person on the Mac.
+    public let reviewing: Bool
+    public let markdown: String
+}
+
 /// `attachment.preview`: a JPEG of an attached file, base64; nil when the Mac draws none.
 public struct RemoteAttachmentPreview: Decodable, Sendable {
     public let mimeType: String?

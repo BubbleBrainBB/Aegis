@@ -376,6 +376,26 @@ try {
     { id: "media-reply", role: "assistant", text: reply, at: at + 60000, raw: { type: "assistant", uuid: "media-reply", createdAt: at + 60000, message: { content: [{ type: "text", text: reply }] } } },
   ];
 }
+// The Mac's Pages: one pinned, one with a page under it, one an agent changed that waits for review.
+const pageAt = (hoursAgo) => Date.now() - hoursAgo * 3600_000;
+const fixturePages = [
+  {
+    id: "pg-release", title: "Week 51 release notes", parentId: null, pinned: true, revision: 4, editedBy: null, reviewing: false, createdAt: pageAt(50), updatedAt: pageAt(2),
+    content: "# Week 51 release notes\n\nFourteen pull requests merged this week; most of them for the phone.\n\n## Phone\n\n- The task list is a full page; Back goes to it, as in Codex.\n- Answers are 16 pt with more room between lines.\n- Attached pictures and videos open on the phone; videos play while they load.\n\n## Desktop\n\nThe theme’s accent now reaches the phone through `remote-accent`.\n",
+  },
+  {
+    id: "pg-duo", title: "iPhone Duo layout rules", parentId: null, pinned: false, revision: 9, editedBy: "claude", reviewing: true, createdAt: pageAt(120), updatedAt: pageAt(5),
+    content: "# iPhone Duo layout rules\n\nOne layout tree for every pose; the strip on the outer display holds the toolbar and the tabs.\n\n1. Never offset a view whose toolbar items sit in the strip.\n2. Scroll bars run at the screen’s edge, past the strip.\n3. The fold is a band, not a line: nothing interactive crosses it.\n",
+  },
+  {
+    id: "pg-strip", title: "What goes in the strip", parentId: "pg-duo", pinned: false, revision: 2, editedBy: null, reviewing: false, createdAt: pageAt(100), updatedAt: pageAt(26),
+    content: "# What goes in the strip\n\nAt the top, the page’s own buttons: back, new task, more. At the bottom, the tabs: Home, Pages, Design, More.\n",
+  },
+  {
+    id: "pg-relay", title: "Relay costs", parentId: null, pinned: false, revision: 3, editedBy: null, reviewing: false, createdAt: pageAt(300), updatedAt: pageAt(220),
+    content: "# Relay costs\n\n| Item | Per month |\n| --- | --- |\n| Fly machine | $5.70 |\n| Bandwidth | $2.10 |\n| Push | $0 |\n",
+  },
+];
 // A picture of an attachment, as the Mac's Quick Look would draw one: a video's frame,
 // a PDF's page, a picture made smaller. (qlmanage itself can hang without a window server.)
 function fixturePreview(path) {
@@ -463,6 +483,14 @@ const runtime = {
   accent: () => ({ light: "#cc7d5e", dark: "#cc7d5e" }),
   attachmentReadable: (path) => path.startsWith(attachmentDir + "/"),
   imageReadable: (path) => path.startsWith(root + "/") && path.endsWith(".png"),
+  pages: () => ({
+    pages: fixturePages.map(({ content, ...info }) => info),
+    previews: fixturePages.map((p) => ({ id: p.id, opening: p.content.slice(0, 1200) })),
+  }),
+  page: (id) => {
+    const page = fixturePages.find((p) => p.id === id);
+    return page ? { ...page, review: page.reviewing ? { content: "", by: page.editedBy } : null } : null;
+  },
   attachmentPreview: async (path) => fixturePreview(path),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),

@@ -60,6 +60,9 @@ final class AppModel {
     var tab: MainTab = .home
     /// What More has open: Macs, projects, settings.
     var morePath: [Route] = []
+    /// The pages opened in Pages, by id, and the list they came from.
+    var pagesPath: [String] = []
+    var pageList: [RemotePageSummary]?
     /// A page was pushed while the full-screen list was open.
     @ObservationIgnored private var listUnderPush = false
     /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.

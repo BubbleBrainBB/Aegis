@@ -9,11 +9,15 @@ struct MainTabs: View {
 
     var body: some View {
         @Bindable var model = model
-        TabView(selection: $model.tab) {
-            Tab("Home", systemImage: "house", value: AppModel.MainTab.home) { MainShell() }
-            Tab("Pages", systemImage: "doc.text", value: AppModel.MainTab.pages) { PagesTab() }
-            Tab("Design", systemImage: "paintpalette", value: AppModel.MainTab.design) { DesignTab() }
-            Tab("More", systemImage: "ellipsis", value: AppModel.MainTab.more) { MoreTab() }
+        GeometryReader { geo in
+            TabView(selection: $model.tab) {
+                Tab("Home", systemImage: "house", value: AppModel.MainTab.home) { MainShell() }
+                Tab("Pages", systemImage: "doc.text", value: AppModel.MainTab.pages) { PagesTab() }
+                Tab("Design", systemImage: "paintpalette", value: AppModel.MainTab.design) { DesignTab() }
+                Tab("More", systemImage: "ellipsis", value: AppModel.MainTab.more) { MoreTab() }
+            }
+            // How wide an iPhone Duo's strip is, for pages whose scroll bar runs at the screen's edge.
+            .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
         }
         // Over whichever section is showing: an approval or a diff can come from any of them.
         .sheet(item: $model.approval) { ApprovalSheet(permission: $0) }
@@ -78,17 +82,6 @@ struct MoreTab: View {
                 case .member(let id): SessionView(sessionId: id, pushed: true).id(id)
                 }
             }
-        }
-    }
-}
-
-/// The Mac's Pages, to read.
-struct PagesTab: View {
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView("Pages", systemImage: "doc.text")
-                .navigationTitle("Pages")
-                .toolbarTitleDisplayMode(.inlineLarge)
         }
     }
 }

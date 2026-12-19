@@ -127,6 +127,14 @@ import Testing
         await #expect(throws: (any Error).self) {
             try await client.downloadAttachment(sessionId: "media", attachmentId: "att-nope", to: pdf) { _ in }
         }
+        // Pages: the list, pinned first, and a page's whole Markdown.
+        let pages = try await client.pages()
+        #expect(pages.first?.id == "pg-release" && pages.first?.pinned == true)
+        #expect(pages.contains { $0.id == "pg-strip" && $0.parentId == "pg-duo" })
+        let page = try await client.page("pg-duo")
+        #expect(page.reviewing && page.editedBy == "claude")
+        #expect(page.markdown.hasPrefix("# iPhone Duo layout rules") && page.markdown.contains("3. The fold is a band"))
+
         // A file of several chunks, fetched a few at a time and put back in order.
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-build.log")
         try await client.downloadAttachment(sessionId: "media", attachmentId: "att-build.log", to: log) { _ in }

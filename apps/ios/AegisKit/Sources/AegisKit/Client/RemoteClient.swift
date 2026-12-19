@@ -1096,6 +1096,28 @@ public final class RemoteClient {
         return reply.data.flatMap { Data(base64Encoded: $0) }
     }
 
+    /// The Mac's Pages, pinned first, then the ones changed last.
+    public func pages() async throws -> [RemotePageSummary] {
+        try await request(["method": "pages.list"], as: [RemotePageSummary].self, timeout: 30)
+    }
+
+    /// A whole page: its Markdown comes in pieces, each small enough for one message.
+    public func page(_ id: String) async throws -> RemotePage {
+        var markdown = ""
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            let chunk = try await request(["method": "page.read", "pageId": .string(id), "offset": .number(Double(offset))],
+                                          as: RemotePageChunk.self, timeout: 30)
+            markdown += chunk.content
+            offset += chunk.content.utf16.count
+            if chunk.done || chunk.content.isEmpty {
+                return RemotePage(id: chunk.id, title: chunk.title, parentId: chunk.parentId, editedBy: chunk.editedBy,
+                                  updatedAt: chunk.updatedAt, reviewing: chunk.reviewing, markdown: markdown)
+            }
+        }
+    }
+
     /// One chunk of a file attached to a message in `sessionId`, from `offset`, and the file's size.
     public func attachmentChunk(sessionId: String, attachmentId: String, offset: Int) async throws -> (data: Data, size: Int, done: Bool) {
         let chunk = try await request(["method": "attachment.read", "sessionId": .string(sessionId),

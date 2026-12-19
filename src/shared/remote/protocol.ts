@@ -49,6 +49,32 @@ export interface RemoteAttachmentPreview {
   mimeType: string | null;
   data: string | null;
 }
+/** A page in `pages.list`: what the list shows, newest change first. */
+export interface RemotePageSummary {
+  id: string;
+  title: string;
+  parentId: string | null;
+  pinned: boolean;
+  /** Who made the last change: an agent's provider id, or null for the person. */
+  editedBy: string | null;
+  updatedAt: number;
+  /** The first lines of its Markdown. */
+  opening: string;
+}
+/** What `page.read` answers: the page and its Markdown from `offset`, in characters. */
+export interface RemotePageChunk {
+  id: string;
+  title: string;
+  parentId: string | null;
+  editedBy: string | null;
+  updatedAt: number;
+  /** An agent's change waits for the person on the Mac. */
+  reviewing: boolean;
+  content: string;
+  /** Characters in the whole page, so the phone knows when it has all of it. */
+  total: number;
+  done: boolean;
+}
 /** What `attachment.read` answers: one chunk of the file from `offset`, base64. */
 export interface RemoteAttachmentChunk {
   data: string;
@@ -121,6 +147,9 @@ export const requestSchema = z.discriminatedUnion("method", [
   z
     .object({ id, method: z.literal("files.read"), projectId: id, path: z.string().min(1).max(1024) })
     .strict(),
+  // The Mac's Pages, to read: the list, and one page's Markdown from an offset.
+  z.object({ id, method: z.literal("pages.list") }).strict(),
+  z.object({ id, method: z.literal("page.read"), pageId: id, offset: z.number().int().nonnegative() }).strict(),
   // A file attached to a message in a session the phone may read: a small picture of it, or its bytes.
   z
     .object({ id, method: z.literal("attachment.preview"), sessionId: id, attachmentId: id })

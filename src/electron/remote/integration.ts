@@ -18,6 +18,7 @@ import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
 import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
+import { getPageStore } from "../libs/pages";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -360,6 +361,11 @@ export function setupRemoteIPC(
       ...(process.env.AEGIS_REMOTE_LAN === "0" ? { lan: false as const } : {}),
       projects: listProjects,
       accent: () => accent,
+      pages: () => {
+        const store = getPageStore();
+        return { pages: store.list(), previews: store.previews() };
+      },
+      page: (id) => getPageStore().read(id),
       attachmentReadable: attachmentCopy,
       imageReadable: savedPicture,
       computerUseFrame: (sessionId, sha256) => {
