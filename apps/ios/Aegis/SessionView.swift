@@ -34,15 +34,22 @@ struct SessionView: View {
     private var session: RemoteSession? { model.session(sessionId) }
     /// Run by a workflow: no composer, as on the desktop; approvals still come here.
     private var member: Bool { model.isWorkflowMember(sessionId) }
-    /// The workflows this chat started, for their boards.
-    private var workflows: [JSONValue] { model.owner(ofSession: sessionId)?.snapshot?.workflows(startedIn: sessionId) ?? [] }
+    /// "main" in the Aegis conversation, "bot" in a bot's own: they draw rows of their own.
+    private var role: String? { model.role(ofSession: sessionId) }
+    /// Tasks whose workflow waits to be started: the Aegis conversation shows a card for each.
+    private var cards: [String] { role == "main" ? model.owner(ofSession: sessionId)?.snapshot?.workflowCards ?? [] : [] }
+    /// The workflows this chat started, for their boards; in the Aegis conversation also the ones its cards are for.
+    private var workflows: [JSONValue] {
+        guard let snapshot = model.owner(ofSession: sessionId)?.snapshot else { return [] }
+        return snapshot.workflows(startedIn: sessionId) + cards.flatMap { snapshot.workflows(startedIn: $0) }
+    }
     /// Pending approvals per session, for "Needs approval" on a workflow's steps.
     private var approvals: [String: Int] {
         workflows.isEmpty ? [:] : Dictionary(model.permissions.map { ($0.sessionId, 1) }, uniquingKeysWith: +)
     }
     private var renderKey: RenderKey {
         RenderKey(history: historyKey, live: history?.live, running: running, status: session?.status ?? "",
-                  workflows: workflows, approvals: approvals)
+                  workflows: workflows, approvals: approvals, role: role, cards: cards)
     }
     private var history: SessionHistory? { model.client.messagesBySession[sessionId] }
     private var messages: [RemoteMessage] { history?.messages ?? [] }
@@ -59,6 +66,8 @@ struct SessionView: View {
         let status: String
         let workflows: [JSONValue]
         let approvals: [String: Int]
+        var role: String? = nil
+        var cards: [String] = []
     }
 
     /// Sends not yet in the loaded history, shown with their delivery state. A delivered
@@ -115,9 +124,21 @@ struct SessionView: View {
                 let pending = pendingSends
                 // A new task already shows its message; no loading line under it.
                 if messages.isEmpty && history?.live == nil && pending.isEmpty {
-                    Text(model.ready ? "Loading messages…" : "Messages update when your Mac is back.")
-                        .font(.app(14)).foregroundStyle(Color.text2)
-                        .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    if role == "main", history != nil {
+                        // The Aegis conversation before anything was said, as on the desktop.
+                        Text("What needs doing?")
+                            .font(.app(27)).foregroundStyle(Color.text1)
+                            .frame(maxWidth: .infinity).padding(.vertical, 80)
+                    } else {
+                        Text(model.ready ? "Loading messages…" : "Messages update when your Mac is back.")
+                            .font(.app(14)).foregroundStyle(Color.text2)
+                            .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    }
+                }
+                // Who gave a bot this task, above its first message.
+                if hiddenRows == 0, shownBefore == nil, !rendered.items.isEmpty, let session, let giver = session.giver,
+                   let bot = model.bot(of: session), bot.sessionId != session.id {
+                    TaskGiverLine(giver: giver, bot: bot)
                 }
                 ForEach(rendered.items.dropFirst(hiddenRows)) { item in
                     ItemView(item: item, sessionId: sessionId).equatable()
@@ -172,9 +193,23 @@ struct SessionView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 16)
+            // A wide page (an unfolded iPhone Duo with the sidebar put away) keeps lines a readable length.
+            .frame(maxWidth: Layout.readingWidth + 40)
+            .frame(maxWidth: .infinity)
             Color.clear.frame(height: 1).id(Self.bottomID)
                 .background(ScrollViewProbe(handle: scroller))
         }
+        // In the Aegis conversation a link to a task is drawn as the task, as on the desktop.
+        .environment(\.taskLinkChat, role == "main" ? sessionId : nil)
+        // A link to a task (aegis://sessions/<id>) opens it here, as the desktop's chip does.
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "aegis", url.host == "sessions", let id = url.pathComponents.dropFirst().first, model.session(id) != nil else {
+                return .systemAction
+            }
+            model.open(session: id)
+            return .handled
+        })
+        .edgeScrollBar()
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
@@ -204,7 +239,7 @@ struct SessionView: View {
             let committed = messages
             let before = history?.before
             let next = await model.core.renderSession(history: key.history, messages: committed, live: key.live, running: key.running,
-                                                      status: key.status, workflows: key.workflows, approvals: key.approvals)
+                                                      status: key.status, workflows: key.workflows, approvals: key.approvals, role: key.role, cards: key.cards)
             await Task.detached(priority: .userInitiated) { MarkdownBlocks.warm(next.items) }.value
             guard !Task.isCancelled else { return }
             // An older page goes in above what's on screen.
@@ -291,6 +326,8 @@ struct SessionView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            .frame(maxWidth: Layout.readingWidth + 24)
+            .frame(maxWidth: .infinity)
             .animation(.smooth(duration: 0.3), value: permissions.first { $0.kind == .question }?.requestId)
         }
         .toolbar {
@@ -299,10 +336,23 @@ struct SessionView: View {
             // principal slot: a leading item's (hidden) glass morphed into the next
             // page's back button as a rectangle during the push.
             ToolbarItem(placement: .principal) {
+                HStack(spacing: 9) {
+                // The Aegis conversation and a bot's own carry their face, as on the desktop.
+                if role == "main" {
+                    BotFace(shape: "circle", color: "black", size: 26)
+                } else if let bot = model.owner(ofSession: sessionId)?.snapshot?.bot(ofConversation: sessionId) {
+                    BotFace(shape: bot.avatarShape, color: bot.avatarColor, size: 26)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session?.title ?? startingTitle ?? "Task").font(.app(16, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 5) {
-                        Text(model.projects.first { $0.id == session?.projectId }?.name ?? "Project")
+                        // A task a bot does names the bot, with its face.
+                        if role == nil, let session, let bot = model.bot(of: session) {
+                            BotFace(shape: bot.avatarShape, color: bot.avatarColor, size: 12)
+                            Text(bot.name)
+                            Text("·").foregroundStyle(Color.text3)
+                        }
+                        Text(session.flatMap(model.placeName) ?? "Project")
                         Text("·").foregroundStyle(Color.text3)
                         let connecting = [.connecting, .confirming].contains(model.client.connection)
                         if connecting || (model.client.connection == .connected && model.client.freshness != .current) {
@@ -316,17 +366,21 @@ struct SessionView: View {
                     .foregroundStyle(Color.text2)
                     .lineLimit(1)
                 }
+                }
                 // The whole room between the sidebar button and the trailing capsule.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 8)
             }
             // Grouped into one glass capsule, like the system toolbars.
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("New task in this project", systemImage: "square.and.pencil") {
-                    model.newTask(in: session?.projectId)
+                // The Aegis conversation and a bot's own belong to no project.
+                if role == nil {
+                    Button("New task in this project", systemImage: "square.and.pencil") {
+                        model.newTask(in: session?.projectId)
+                    }
                 }
                 Menu {
-                    if let projectId = session?.projectId {
+                    if let projectId = session?.projectId, model.projects.contains(where: { $0.id == projectId }) {
                         Button("Open project", systemImage: "folder") { model.push(.project(projectId)) }
                     }
                     if let answer = rendered.lastAnswerText, !answer.isEmpty {
@@ -386,25 +440,27 @@ struct SessionView: View {
 struct UserBubble: View {
     let prompt: String
     var attachments: [Attachment] = []
+    /// The session the message is in, which the Mac checks before it hands over an attachment.
+    var sessionId: String?
+    @Environment(\.accent) private var accent
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if !attachments.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(attachments) { a in
-                        Label(a.name, systemImage: a.image ? "photo" : "doc")
-                            .font(.app(12.5)).foregroundStyle(Color.text2).lineLimit(1)
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .overlay(Capsule().strokeBorder(Color.hair, lineWidth: 0.5))
-                    }
-                }
+            if !attachments.isEmpty, let sessionId {
+                MessageAttachments(attachments: attachments, sessionId: sessionId)
             }
-            Text(prompt)
-                .font(.app(15))
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(Color.fill2, in: .rect(cornerRadius: 22))
+            // In the Mac's theme accent, so what the person said stands apart from the replies.
+            // Files sent without words have no bubble.
+            if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(prompt)
+                    .font(.app(16))
+                    .lineSpacing(5)
+                    .foregroundStyle(accent.onColor)
+                    .tint(accent.onColor)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(accent.color, in: .rect(cornerRadius: 22))
+            }
         }
         .frame(maxWidth: 320, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -423,7 +479,7 @@ private struct ItemView: View, Equatable {
     var body: some View {
         switch item {
         case .user(_, let prompt, let attachments):
-            UserBubble(prompt: prompt, attachments: attachments)
+            UserBubble(prompt: prompt, attachments: attachments, sessionId: sessionId)
         case .answer(_, let markdown, let streaming, let result):
             VStack(alignment: .leading, spacing: 6) {
                 if !markdown.isEmpty { MarkdownView(text: markdown, streaming: streaming) }
@@ -457,12 +513,19 @@ private struct ItemView: View, Equatable {
             LegacyActivity(steps: steps)
         case .working(_, let label):
             Text(label).font(.app(14)).shimmer()
+        case .waitOver(_, let labels):
+            WaitOverView(labels: labels, chatId: sessionId)
+        case .day(_, let label, let first):
+            DayDividerView(label: label, first: first)
+        case .workflowCard(_, _, let board):
+            WorkflowBoardView(board: board, chatId: sessionId)
         }
     }
 }
 
 /// One line that opens onto text the agents exchanged: a workflow task or result.
 private struct Folded: View {
+    @Environment(\.accent) private var accent
     let title: String
     let text: String
     let mono: Bool
@@ -476,7 +539,7 @@ private struct Folded: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.app(10, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0))
-                    if let icon { Image(systemName: icon).font(.app(12)).foregroundStyle(Color.accent) }
+                    if let icon { Image(systemName: icon).font(.app(12)).foregroundStyle(accent.color) }
                     Text(title)
                 }
                 .font(.app(13)).foregroundStyle(Color.text3)

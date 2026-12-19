@@ -30,6 +30,8 @@ const PERMISSION_OPTIONS: Record<RemoteProvider, ReadonlyArray<PermissionModeOpt
   devin: DEVIN_PERMISSION_MODE_OPTIONS,
   mimo: MIMO_PERMISSION_MODE_OPTIONS,
   minimax: MINIMAX_PERMISSION_MODE_OPTIONS,
+  // agy lists its own modes per session on the Mac that runs it; from here a task starts in its default.
+  antigravity: [{ mode: 'default', label: 'Default' }],
 };
 const PLAN_OPTION: PermissionModeOption<string> = { mode: 'plan', label: 'Plan', description: 'Create a plan before making changes' };
 const providerLabel = (provider: string) => PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider;

@@ -1,3 +1,4 @@
+import AegisKit
 import SwiftUI
 
 extension Font {
@@ -21,7 +22,6 @@ extension Color {
         return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? ui(dark, darkAlpha) : ui(light, lightAlpha) })
     }
 
-    static let accent = dynamic(0x4f46e5, 0x818cf8)
     static let page = dynamic(0xffffff, 0x0e0e0f)
     static let fill2 = dynamic(0xf2f2f3, 0x1f1f21)
     static let fill3 = dynamic(0xe5e5e8, 0x2e2e31)
@@ -47,6 +47,28 @@ extension Color {
     static let delBg = dynamic(0xdc3232, 0xf85149, lightAlpha: 0.1, darkAlpha: 0.18)
     static let add = dynamic(0x0f6b3a, 0x7ce7a8)
     static let del = dynamic(0xae2129, 0xff9088)
+
+    /// A bot's face color by the desktop's name for it (src/shared/bots.ts and the
+    /// --bot-* variables in src/ui/index.css). A name this build does not know is orange.
+    static func bot(_ name: String) -> Color {
+        switch name {
+        case "amber": dynamic(0xc28f00, 0xc28f00)
+        case "green": dynamic(0x36a558, 0x36a558)
+        case "blue": dynamic(0x3986e4, 0x3986e4)
+        case "purple": dynamic(0x9e66d7, 0x9e66d7)
+        // Black on the dark page would be a hole: the face takes the ink there.
+        case "black": dynamic(0x0d0d0d, 0xf4f4f5)
+        case "berry": dynamic(0xc33769, 0xdb5584)
+        case "indigo": dynamic(0x5058c7, 0x727bee)
+        case "teal": dynamic(0x007e78, 0x159d93)
+        case "clay": dynamic(0xa15336, 0xcc714f)
+        case "lake": dynamic(0x08749d, 0x2297c2)
+        case "moss": dynamic(0x637a23, 0x879e37)
+        default: dynamic(0xe76444, 0xe76444)
+        }
+    }
+    /// The eyes on a bot's face: white, and the page's dark where the face is the ink.
+    static func botEyes(_ name: String) -> Color { name == "black" ? dynamic(0xffffff, 0x0d0d0d) : .white }
 }
 
 extension Font {
@@ -57,10 +79,12 @@ extension Font {
 let providerLabels: [String: String] = [
     "claude": "Claude", "codex": "Codex", "bubble": "Bubble", "kimi": "Kimi", "grok": "Grok",
     "opencode": "OpenCode", "pi": "Pi", "qoder": "Qoder", "deepseek": "DeepSeek", "devin": "Devin",
-    "mimo": "MiMo", "minimax": "MiniMax",
+    "mimo": "MiMo", "minimax": "MiniMax", "antigravity": "Antigravity",
 ]
 func providerLabel(_ id: String) -> String { providerLabels[id] ?? id }
 let agentProviders = ["claude", "codex", "bubble", "devin", "mimo", "minimax"]
+/// Agents a phone can start only on Macs that say they take them (newer Macs), in the picker's order.
+let laterAgentProviders = ["antigravity"]
 
 struct ProviderGlyph: View {
     let provider: String
@@ -70,8 +94,8 @@ struct ProviderGlyph: View {
         if UIImage(named: "provider-\(provider)") != nil {
             Image("provider-\(provider)")
                 .resizable()
-                // Devin's and MiniMax's marks keep their brand colors, like on the desktop.
-                .renderingMode(provider == "devin" || provider == "minimax" ? .original : .template)
+                // These marks keep their brand colors, like on the desktop; the others take the text color.
+                .renderingMode(["devin", "minimax", "antigravity", "deepseek", "qoder"].contains(provider) ? .original : .template)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: size, height: size)
         } else {
@@ -138,6 +162,100 @@ struct StatusDot: View {
     let online: Bool
     var body: some View {
         Circle().fill(online ? Color.online : Color.text3).frame(width: 6, height: 6)
+    }
+}
+
+/// How far the window's safe area stops short of its trailing edge: the strip of status items
+/// and toolbar buttons on an iPhone Duo's outer display. Read once by the shell, outside every
+/// scroll view, so nothing that uses it feeds back into it.
+/// The accent: the Mac's theme accent once it has said, the phone's own indigo before.
+/// Read it from the environment (`\.accent`), which the root sets from the open Mac.
+struct ThemeAccent: Equatable {
+    let light: UInt32
+    let dark: UInt32
+
+    static let own = ThemeAccent(light: 0x4f46e5, dark: 0x818cf8)
+
+    init(light: UInt32, dark: UInt32) {
+        self.light = light
+        self.dark = dark
+    }
+
+    init(_ remote: RemoteAccent?) {
+        if let remote, let light = RemoteAccent.rgb(remote.light), let dark = RemoteAccent.rgb(remote.dark) {
+            self.init(light: light, dark: dark)
+        } else {
+            self = .own
+        }
+    }
+
+    var color: Color { Self.color(light, dark) }
+    /// Text on the accent: white or near-black, whichever reads better (the desktop's `legibleOn`).
+    var onColor: Color { Self.color(Self.legibleOn(light), Self.legibleOn(dark)) }
+
+    private static func color(_ light: UInt32, _ dark: UInt32) -> Color {
+        func ui(_ hex: UInt32) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                    blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? ui(dark) : ui(light) })
+    }
+
+    static func luminance(_ hex: UInt32) -> Double {
+        func linear(_ c: UInt32) -> Double {
+            let v = Double(c) / 255
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear((hex >> 16) & 0xff) + 0.7152 * linear((hex >> 8) & 0xff) + 0.0722 * linear(hex & 0xff)
+    }
+
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    static func legibleOn(_ background: UInt32) -> UInt32 {
+        contrast(background, 0xffffff) >= contrast(background, 0x111111) ? 0xffffff : 0x111111
+    }
+}
+
+struct ThemeAccentKey: EnvironmentKey { static let defaultValue = ThemeAccent.own }
+extension EnvironmentValues {
+    var accent: ThemeAccent {
+        get { self[ThemeAccentKey.self] }
+        set { self[ThemeAccentKey.self] = newValue }
+    }
+}
+
+struct TrailingStripKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+extension EnvironmentValues {
+    var trailingStrip: CGFloat {
+        get { self[TrailingStripKey.self] }
+        set { self[TrailingStripKey.self] = newValue }
+    }
+}
+
+/// A scroll view whose bar runs at the screen's edge, as the system's own apps draw it: on an
+/// iPhone Duo's outer display that is past the trailing strip, whose buttons float over it.
+/// Its content keeps clear of the strip.
+struct EdgeScrollBar: ViewModifier {
+    @Environment(\.trailingStrip) private var strip
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.trailing, strip, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .trailing)
+    }
+}
+
+extension View {
+    func edgeScrollBar() -> some View { modifier(EdgeScrollBar()) }
+}
+
+struct OptionalEdgeScrollBar: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.edgeScrollBar() } else { content }
     }
 }
 

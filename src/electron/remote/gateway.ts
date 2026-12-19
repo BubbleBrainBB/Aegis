@@ -2,14 +2,19 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from "crypto";
 import { listProjectDir, readProjectFile, searchProjectFiles } from "./project-files";
 import { networkInterfaces } from "os";
 import { join } from "path";
+import { open } from "fs/promises";
 import type { AddressInfo } from "net";
 // The server class is a named export: under esbuild's "import" condition (the
 // packaged main bundle) ws's default export is the client class alone, with no `.Server`.
 import WebSocket, { WebSocketServer } from "ws";
 import { RemoteJournal } from "./journal";
+import { remoteBotState, type RemoteBotSources } from "../../shared/remote/bots";
+import { pageChunk, pageSummaries } from "../../shared/remote/pages";
+import type { PageDocument, PageInfo, PagePreview } from "../../shared/pages";
 import { PLAN_LIMIT, planOf, promptFields, remotePrompt, resolvePrompt, type RemoteResolution } from "./prompts";
 import { defaultRelay, hostProof, identityKeys, lanToken, machineName, pushRequest, relayHttpOrigin, roomFor } from "./relay-auth";
 import {
+  ATTACHMENT_CHUNK_BYTES,
   DESKTOP_FEATURE,
   EMPTY_HISTORY,
   EVENTS_FEATURE,
@@ -24,6 +29,12 @@ import {
   type RemoteSession,
   type RemoteProject,
   type RemoteState,
+  type RemoteAccent,
+  type RemoteDesign,
+  type RemoteDesignComment,
+  type RemoteDesignSummary,
+  type RemoteAttachmentChunk,
+  type RemoteAttachmentPreview,
   type CommandResult,
   type Pairing,
   type RemoteEnvironment,
@@ -63,6 +74,9 @@ const PAGE_BYTES = 512 * 1024;
 const MAX_LAN_SOCKETS = 8;
 /** Workflows sent with the session list: the newest the listed chats started. */
 const MAX_WORKFLOWS = 20;
+/** Attachment pictures kept for phones that scroll back and forth. */
+const MAX_PREVIEWS = 64;
+const ATTACHMENT_LOOKUP_TTL = 60_000;
 
 interface Project extends RemoteProject {
   path: string;
@@ -89,7 +103,7 @@ export interface RemoteRuntime {
   history(id: string): RemoteMessage[];
   start(
     project: Project,
-    provider: "claude" | "codex" | "bubble" | "devin" | "mimo" | "minimax",
+    provider: RemoteProvider,
     prompt: string,
     extras?: RemoteTaskExtras,
   ): Promise<string | null>;
@@ -116,6 +130,31 @@ export interface RemoteRuntime {
   workflows?(): WorkflowRunView[] | null;
   /** A workflow's member or planner session, which the task list leaves out; null for any other. */
   memberSession?(id: string): RemoteSession | null;
+  /** The Mac's bots and what says whose each task is; null while bots aren't set up yet. */
+  bots?(): RemoteBotSources | null;
+  /** The theme's accent; null until the window has said. */
+  accent?(): RemoteAccent | null;
+  /** Designs in the projects the phone may see, newest first; null where Design isn't set up. */
+  designs?(): RemoteDesignSummary[] | null;
+  /** A design the phone may see, or null. */
+  design?(documentId: string): RemoteDesign | null;
+  /** A board as a picture: a JPEG thumbnail, or the full board as a PNG; null for a board the phone may not see. */
+  designImage?(documentId: string, boardId: string, size: "thumb" | "full"): Promise<{ mimeType: string; bytes: Buffer } | null>;
+  /** The person's comment on a board, or reply in a thread, from the phone. */
+  designComment?(input: { documentId: string; boardId: string; commentId?: string; messageId: string; text: string }): RemoteDesignComment;
+  /** The Mac's Pages and their openings; null where Pages aren't set up. */
+  pages?(): { pages: PageInfo[]; previews: PagePreview[] } | null;
+  page?(id: string): PageDocument | null;
+  /** A file in a page's own media folder, by the path its Markdown names; null for anything else. */
+  pageMedia?(pageId: string, path: string): { path: string; mimeType: string } | null;
+  /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
+  attachmentReadable?(path: string): boolean;
+  /** Whether `path`, which a tool result of the session names, is a picture a phone may read. */
+  imageReadable?(path: string): boolean;
+  /** Where a session's Computer use screenshot with this hash is kept, once checked; null when it is not. */
+  computerUseFrame?(sessionId: string, sha256: string): { path: string; mimeType: string } | null;
+  /** A JPEG of the file (a picture, a video's frame, a document's page); null when there is none. */
+  attachmentPreview?(path: string): Promise<Buffer | null>;
   workflowAction?(action: WorkflowAction): Promise<WorkflowActionResult>;
 }
 type Channel = Awaited<ReturnType<typeof import("../../shared/remote/secure-channel").secureChannel>>;
@@ -184,6 +223,9 @@ export class RemoteGateway {
   private live = new Map<string, { id: number; text: string; total: number }>();
   private liveIds = 0;
   private histories = new Map<string, History>();
+  /** Attachment pictures by attachment id; an attachment's file never changes. */
+  private previews = new Map<string, RemoteAttachmentPreview>();
+  private attachmentPaths = new Map<string, { attachment: { id: string; path: string; mimeType: string }; at: number }>();
   private historyReadAt = new Map<string, number>();
   private links = new Set<Link>();
   /** Per phone, its newest connection: the one that gets events. */
@@ -653,6 +695,53 @@ export class RemoteGateway {
     this.schedule();
   }
   /** Paired phones see every project and session the desktop sidebar lists. */
+  /**
+   * A file attached to a message of a session this phone may see, as that message names it.
+   * The phone only names the session and the attachment; the path comes from the Mac's own
+   * history, and must be one of the Mac's attachment copies.
+   */
+  private attachmentOf(sessionId: string, attachmentId: string) {
+    // A video comes in thousands of chunks: look it up once a minute, not once a chunk.
+    const key = sessionId + "\0" + attachmentId;
+    const known = this.attachmentPaths.get(key);
+    if (known && Date.now() - known.at < ATTACHMENT_LOOKUP_TTL) return known.attachment;
+    const attachment = this.findAttachment(sessionId, attachmentId);
+    this.attachmentPaths.set(key, { attachment, at: Date.now() });
+    if (this.attachmentPaths.size > MAX_PREVIEWS) this.attachmentPaths.delete(this.attachmentPaths.keys().next().value!);
+    return attachment;
+  }
+  private findAttachment(sessionId: string, attachmentId: string) {
+    const base = this.state();
+    this.allowedSession(sessionId, [...base.sessions, ...(base.members ?? [])]);
+    const found = (path: unknown, mimeType: unknown, readable: ((path: string) => boolean) | undefined) => {
+      if (typeof path !== "string" || !readable?.(path)) throw new Error("FILE_UNAVAILABLE");
+      return { id: attachmentId, path, mimeType: typeof mimeType === "string" ? mimeType : "application/octet-stream" };
+    };
+    for (const message of this.historyOf(sessionId).messages) {
+      const raw = message.raw as { type?: unknown; attachments?: unknown; message?: { content?: unknown } } | undefined;
+      // What the person attached to a message: one of the app's attachment copies.
+      if (raw?.type === "user_prompt" && Array.isArray(raw.attachments)) {
+        for (const item of raw.attachments as Array<Record<string, unknown>>)
+          if (item?.id === attachmentId) return found(item.path, item.mimeType, this.runtime.attachmentReadable?.bind(this.runtime));
+      }
+      // What a tool made or looked at: a picture it saved, or a Computer use screenshot.
+      const content = raw?.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content as Array<Record<string, unknown>>) {
+        if (Array.isArray(block?.images))
+          for (const item of block.images as Array<Record<string, unknown>>)
+            if (item?.id === attachmentId) return found(item.path, item.mimeType, this.runtime.imageReadable?.bind(this.runtime));
+        if (Array.isArray(block?.mediaRefs) && attachmentId.startsWith("cu:"))
+          for (const ref of block.mediaRefs as Array<Record<string, unknown>>) {
+            if ("cu:" + ref?.sha256 !== attachmentId || typeof ref.sessionId !== "string" || typeof ref.sha256 !== "string") continue;
+            const frame = this.runtime.computerUseFrame?.(ref.sessionId, ref.sha256);
+            if (!frame) throw new Error("FILE_UNAVAILABLE");
+            return { id: attachmentId, ...frame };
+          }
+      }
+    }
+    throw new Error("FILE_UNAVAILABLE");
+  }
   private allowedSession(sessionId: string, sessions = this.runtime.sessions()) {
     const session = sessions.find((s) => s.id === sessionId);
     if (!session) throw new Error("SCOPE_DENIED");
@@ -708,7 +797,11 @@ export class RemoteGateway {
   /** Projects, sessions and pending approvals: everything but a session's messages. */
   private state(): RemoteState {
     const { listed, workflows, members, all } = this.reachable();
-    const sessions = listed.map((s) => ({ ...s, runId: this.runId(s.id, all) }));
+    const sources = this.runtime.bots?.();
+    const accent = this.runtime.accent?.();
+    // A Mac that knows its bots says so even when it has none: the phone then lists every task as nobody's.
+    const owned = sources ? remoteBotState(listed, sources) : { sessions: listed };
+    const sessions = owned.sessions.map((s) => ({ ...s, runId: this.runId(s.id, all) }));
     const visible = new Set(all.map((s) => s.id));
     const permissions: RemotePermission[] = [];
     for (const [requestId, p] of this.permissions) {
@@ -737,9 +830,18 @@ export class RemoteGateway {
     return {
       projects: this.runtime
         .projects()
-        .map(({ id, name, isRepo }) => ({ id, name, isRepo })),
+        .map(({ id, name, isRepo, chat }) => ({ id, name, isRepo, ...(chat ? { chat } : {}) })),
       sessions,
       permissions,
+      ...("bots" in owned
+        ? {
+            bots: owned.bots,
+            ...(owned.mainBotSessionId ? { mainBotSessionId: owned.mainBotSessionId } : {}),
+            ...(owned.waits ? { waits: owned.waits } : {}),
+            ...(owned.workflowCards ? { workflowCards: owned.workflowCards } : {}),
+          }
+        : {}),
+      ...(accent ? { accent } : {}),
       workflows: workflows.map(projectWorkflow),
       members: members.map((s) => ({ ...s, runId: this.runId(s.id, all) })),
     };
@@ -962,6 +1064,109 @@ export class RemoteGateway {
         }
         return { type: "response", id: request.id, result };
       }
+      if (request.method === "designs.list") {
+        const designs = this.runtime.designs?.();
+        if (!designs) throw new Error("UNSUPPORTED");
+        return { type: "response", id: request.id, result: designs };
+      }
+      if (request.method === "design.read") {
+        const design = this.runtime.design?.(request.documentId);
+        if (!design) throw new Error("NOT_FOUND");
+        return { type: "response", id: request.id, result: design };
+      }
+      if (request.method === "design.image") {
+        const image = await this.runtime.designImage?.(request.documentId, request.boardId, request.size);
+        if (!image) throw new Error("NOT_FOUND");
+        if (request.offset > image.bytes.length) throw new Error("NOT_FOUND");
+        const piece = image.bytes.subarray(request.offset, request.offset + ATTACHMENT_CHUNK_BYTES);
+        return {
+          type: "response",
+          id: request.id,
+          result: { data: piece.toString("base64"), size: image.bytes.length, mimeType: image.mimeType, done: request.offset + piece.length >= image.bytes.length },
+        };
+      }
+      if (request.method === "design.comment") {
+        if (!this.runtime.designComment) throw new Error("UNSUPPORTED");
+        const { documentId, boardId, commentId, messageId, text } = request;
+        return { type: "response", id: request.id, result: this.runtime.designComment({ documentId, boardId, commentId, messageId, text }) };
+      }
+      if (request.method === "page.media") {
+        const media = this.runtime.pageMedia?.(request.pageId, request.path);
+        if (!media) throw new Error("NOT_FOUND");
+        if (request.size === "thumb") {
+          let preview = this.previews.get("page:" + media.path);
+          if (!preview) {
+            const jpeg = await this.runtime.attachmentPreview?.(media.path).catch(() => null);
+            preview = jpeg && jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES ? { mimeType: "image/jpeg", data: jpeg.toString("base64") } : { mimeType: null, data: null };
+            this.previews.set("page:" + media.path, preview);
+            if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
+          }
+          return { type: "response", id: request.id, result: preview satisfies RemoteAttachmentPreview };
+        }
+        let chunk: RemoteAttachmentChunk;
+        try {
+          const file = await open(media.path, "r");
+          try {
+            const { size } = await file.stat();
+            if (request.offset > size) throw new Error("NOT_FOUND");
+            const buffer = Buffer.alloc(Math.min(ATTACHMENT_CHUNK_BYTES, size - request.offset));
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, request.offset);
+            chunk = { data: buffer.subarray(0, bytesRead).toString("base64"), size, mimeType: media.mimeType, done: request.offset + bytesRead >= size };
+          } finally {
+            await file.close();
+          }
+        } catch {
+          throw new Error("FILE_UNAVAILABLE");
+        }
+        return { type: "response", id: request.id, result: chunk };
+      }
+      if (request.method === "pages.list" || request.method === "page.read") {
+        const all = this.runtime.pages?.();
+        if (!all) throw new Error("UNSUPPORTED");
+        if (request.method === "pages.list")
+          return { type: "response", id: request.id, result: pageSummaries(all.pages, all.previews) };
+        const page = this.runtime.page?.(request.pageId);
+        if (!page) throw new Error("NOT_FOUND");
+        return { type: "response", id: request.id, result: pageChunk(page, request.offset) };
+      }
+      if (request.method === "attachment.preview" || request.method === "attachment.read") {
+        const attachment = this.attachmentOf(request.sessionId, request.attachmentId);
+        if (request.method === "attachment.preview") {
+          let preview = this.previews.get(attachment.id);
+          if (!preview) {
+            const jpeg = await this.runtime.attachmentPreview?.(attachment.path).catch(() => null);
+            // One response must stay under the relay's message cap, as an upload chunk does.
+            preview = jpeg && jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES
+              ? { mimeType: "image/jpeg", data: jpeg.toString("base64") }
+              : { mimeType: null, data: null };
+            this.previews.set(attachment.id, preview);
+            if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
+          }
+          return { type: "response", id: request.id, result: preview satisfies RemoteAttachmentPreview };
+        }
+        let chunk: RemoteAttachmentChunk;
+        try {
+          const file = await open(attachment.path, "r");
+          try {
+            const { size } = await file.stat();
+            if (request.offset > size) throw new Error("FILE_UNAVAILABLE");
+            const buffer = Buffer.alloc(Math.min(ATTACHMENT_CHUNK_BYTES, size - request.offset));
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, request.offset);
+            chunk = {
+              data: buffer.subarray(0, bytesRead).toString("base64"),
+              size,
+              mimeType: attachment.mimeType,
+              done: request.offset + bytesRead >= size,
+            };
+          } finally {
+            await file.close();
+          }
+        } catch {
+          // Only our own codes go back; fs messages would leak absolute paths.
+          throw new Error("FILE_UNAVAILABLE");
+        }
+        return { type: "response", id: request.id, result: chunk };
+      }
       if (request.method === "attachment.chunk")
         return {
           type: "response",
@@ -1007,7 +1212,7 @@ export class RemoteGateway {
         const session = this.allowedSession(request.sessionId, all);
         // A workflow drives its own sessions; the phone only answers their approvals, like the desktop.
         if (request.method !== "permission" && !listed.some((s) => s.id === session.id)) throw new Error("WORKFLOW_SESSION");
-        if (!["claude", "codex", "bubble", "devin", "mimo", "minimax"].includes(session.provider))
+        if (!providerSchema.safeParse(session.provider).success)
           throw new Error("DESKTOP_REQUIRED");
       }
       if (request.method === "workflow") {

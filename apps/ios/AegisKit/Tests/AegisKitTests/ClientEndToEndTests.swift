@@ -82,7 +82,27 @@ import Testing
 
         let snapshot = try #require(client.snapshot)
         #expect(snapshot.environment == .fixture)
-        #expect(snapshot.projects.map(\.id) == ["project", "site"])
+        #expect(snapshot.projects.map(\.id) == ["project", "site", "aegis"])
+        // The Aegis conversation's folder is listed, so its session has a place, but it is no project.
+        #expect(snapshot.projects.filter(\.isProject).map(\.id) == ["project", "site"])
+        #expect(snapshot.sidebar.active.contains { $0.id == "stream" && $0.state == .review })
+        #expect(!snapshot.sidebar.active.contains { $0.id == "long" })
+        // The Mac's theme accent arrives with the list.
+        #expect(snapshot.accent == RemoteAccent(light: "#cc7d5e", dark: "#cc7d5e"))
+        #expect(RemoteAccent.rgb("#cc7d5e") == 0xcc7d5e && RemoteAccent.rgb("cc7d5e") == nil)
+        // Bots: the Mac's bots and whose each task is arrive with the list.
+        let bob = try #require(snapshot.bots?.first)
+        #expect(bob.name == "Bob" && bob.sessionId == "bob" && snapshot.bots?.count == 1)
+        #expect(snapshot.mainBotSessionId == "aegis")
+        #expect(Set(snapshot.tasks(of: bob).map(\.id)) == ["tests", "deps"])
+        #expect(!snapshot.unownedSessions.contains { ["aegis", "bob", "tests", "deps"].contains($0.id) })
+        #expect(snapshot.unownedSessions.contains { $0.id == "stream" })
+        // What the Aegis conversation draws: its waits, the tasks whose workflow waits to start,
+        // who gave a bot its task, and task numbers.
+        #expect(snapshot.waits?.map(\.id) == ["w1"] && snapshot.waits?.first?.ended?.summary == "checks passed")
+        #expect(snapshot.workflowCards == ["wf-plan"])
+        let given = try #require(snapshot.session("tests"))
+        #expect(given.giver == "Aegis" && given.numberLabel == "#131")
         #expect(snapshot.sessions.contains { $0.id == "stream" && $0.handoffSourceProvider == "claude" })
         #expect(client.pairing?.invite == nil) // claimed invites are dropped after auth
         #expect(try secrets.get("identity") != nil)
@@ -94,6 +114,52 @@ import Testing
         // Paired through the relay, the client moves to the Mac's direct listener.
         try await waitUntil { client.transport == .direct }
         #expect(client.connection == .connected)
+
+        // A file attached to a message: its picture, and the file itself in chunks.
+        let preview = try await client.attachmentPreview(sessionId: "media", attachmentId: "att-signin.png")
+        #expect((preview?.count ?? 0) > 0)
+        let pdf = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-checklist.pdf")
+        var reported: [Double] = []
+        try await client.downloadAttachment(sessionId: "media", attachmentId: "att-checklist.pdf", to: pdf) { reported.append($0) }
+        let bytes = try Data(contentsOf: pdf)
+        #expect(String(decoding: bytes.prefix(8), as: UTF8.self) == "%PDF-1.4")
+        #expect(reported.last == 1)
+        await #expect(throws: (any Error).self) {
+            try await client.downloadAttachment(sessionId: "media", attachmentId: "att-nope", to: pdf) { _ in }
+        }
+        // Pages: the list, pinned first, and a page's whole Markdown.
+        let pages = try await client.pages()
+        #expect(pages.first?.id == "pg-release" && pages.first?.pinned == true)
+        #expect(pages.contains { $0.id == "pg-strip" && $0.parentId == "pg-duo" })
+        let page = try await client.page("pg-duo")
+        #expect(page.reviewing && page.editedBy == "claude")
+        #expect(page.markdown.hasPrefix("# iPhone Duo layout rules") && page.markdown.contains("3. The fold is a band"))
+        // Its picture, drawn by the Mac, and the picture itself; another page's media is refused.
+        let shotThumb = try await client.pageMediaPreview(pageId: "pg-duo", path: "<pg-duo.assets/strip shot.png>")
+        #expect(shotThumb?.starts(with: [0xff, 0xd8]) == true)
+        let shot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try await client.downloadPageMedia(pageId: "pg-duo", path: "pg-duo.assets/strip%20shot.png", to: shot) { _ in }
+        #expect(try Data(contentsOf: shot).starts(with: [0x89, 0x50, 0x4e, 0x47]))
+        await #expect(throws: (any Error).self) {
+            try await client.pageMediaPreview(pageId: "pg-release", path: "pg-duo.assets/strip shot.png")
+        }
+
+        // Designs: the list, a design's boards and threads, a board drawn by the Mac, and a reply.
+        let designs = try await client.designs()
+        #expect(designs.first?.id == "des-duo" && designs.first?.coverBoardId == "b-home")
+        let design = try await client.design("des-duo")
+        #expect(design.boards.map(\.id) == ["b-home", "b-pages", "b-wide"] && design.pages.count == 2)
+        let picture = try await client.designImage(documentId: "des-duo", boardId: "b-home", full: true)
+        #expect(picture.starts(with: [0x89, 0x50, 0x4e, 0x47]))
+        let thread = try await client.designComment(documentId: "des-duo", boardId: "b-home", commentId: "dc-1", text: "Looks right now")
+        #expect(thread.messages.last?.text == "Looks right now" && thread.messages.count == 3)
+
+        // A file of several chunks, fetched a few at a time and put back in order.
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-build.log")
+        try await client.downloadAttachment(sessionId: "media", attachmentId: "att-build.log", to: log) { _ in }
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 12000)
+        #expect(lines.enumerated().allSatisfy { $0.element == "line \(String(format: "%05d", $0.offset + 1)) of the build log" })
 
         // A reply streams in as pushed events: live text first, then the committed message.
         client.select("stream")

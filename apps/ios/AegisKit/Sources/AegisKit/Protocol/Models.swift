@@ -49,6 +49,10 @@ public struct RemoteProject: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let name: String
     /// Git repository: the hero says "build" instead of "work on".
     public let isRepo: Bool?
+    /// A conversation's own folder (the Aegis conversation's, a bot's), not a project: no list offers it.
+    public let chat: Bool?
+
+    public var isProject: Bool { chat != true }
 }
 
 public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -60,6 +64,17 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let updatedAt: Double
     public let runId: String?
     public let handoffSourceProvider: String?
+    /// The bot that looks after this task (newer Macs): one it was given or one it started.
+    public let botId: String?
+    /// Where the task stands, as the desktop worked it out (newer Macs); see `TaskState`.
+    public let state: String?
+    /// The task's number on its Mac (`#128`).
+    public let number: Int?
+    /// Who gave a bot this task, when Aegis or an automation did.
+    public let giver: String?
+
+    /// "#128", the handle the person and the bots name a task by.
+    public var numberLabel: String? { number.map { "#\($0)" } }
     public let settings: RemoteTaskSettings?
     /// Pinned in the desktop sidebar.
     public let pinned: Bool?
@@ -67,6 +82,42 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var isPinned: Bool { pinned == true }
     public var isRunning: Bool { runId != nil || status == "running" || status == "stopping" }
     public var isFailed: Bool { status == "error" || status == "failed" }
+}
+
+/// Something the Aegis conversation waits for (src/shared/remote/protocol.ts RemoteWait).
+public struct RemoteWait: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public struct Ended: Codable, Equatable, Hashable, Sendable {
+        public let at: Double
+        public let summary: String
+    }
+    public let id: String
+    public let label: String
+    /// time, pr, run
+    public let kind: String
+    public let target: String
+    /// waiting, fired, delivered, cancelled, expired
+    public let status: String
+    public let stands: String?
+    public let by: Double?
+    public let problem: String?
+    public let ended: Ended?
+    public let facts: [String]?
+    public let readAt: Double?
+
+    public var isWaiting: Bool { status == "waiting" }
+}
+
+/// A bot on the Mac, as the desktop sidebar lists it (src/shared/remote/protocol.ts RemoteBot).
+public struct RemoteBot: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    /// The conversation that is the bot: one of the listed sessions.
+    public let sessionId: String
+    public let name: String
+    /// A word or two ("Developer"); empty when it has none.
+    public let role: String
+    /// Its face, by the desktop's names. A name this build does not know gets the default.
+    public let avatarShape: String
+    public let avatarColor: String
 }
 
 public struct RemoteMessage: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -209,6 +260,16 @@ public struct RemoteSnapshot: Codable, Equatable, Sendable {
     public var projects: [RemoteProject]
     public var sessions: [RemoteSession]
     public var permissions: [RemotePermission]
+    /// The Mac's bots, in the desktop's order (newer Macs). Nil when the Mac does not say whose a task is.
+    public var bots: [RemoteBot]?
+    /// The Aegis conversation, when the Mac lists it.
+    public var mainBotSessionId: String?
+    /// What the Aegis conversation waits for, and waits that ended lately.
+    public var waits: [RemoteWait]?
+    /// Tasks whose workflow waits to be started: cards in the Aegis conversation.
+    public var workflowCards: [String]?
+    /// The Mac's theme accent (newer Macs, once its window has said).
+    public var accent: RemoteAccent?
     /// Workflows the listed chats started (newer Macs). Passed to the shared JS as they are.
     public var workflows: [JSONValue]?
     /// The workflows' member and planner sessions: off the task list, opened from a workflow.
@@ -258,8 +319,133 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let projects: [RemoteProject]
     public let sessions: [RemoteSession]
     public let permissions: [RemotePermission]
+    public let bots: [RemoteBot]?
+    public let mainBotSessionId: String?
+    public let waits: [RemoteWait]?
+    public let workflowCards: [String]?
+    public let accent: RemoteAccent?
     public let workflows: [JSONValue]?
     public let members: [RemoteSession]?
+}
+
+/// A design in `designs.list`, newest first.
+public struct RemoteDesignSummary: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let updatedAt: Double
+    public let boardCount: Int
+    public let openComments: Int
+    public let project: String?
+    public let coverBoardId: String?
+}
+
+public struct RemoteDesignMessage: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let author: String
+    public let fromAgent: Bool
+    public let text: String
+    public let createdAt: Double
+}
+
+public struct RemoteDesignComment: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let boardId: String
+    /// open, working (an agent is on it) or resolved.
+    public let status: String
+    public let messages: [RemoteDesignMessage]
+    public let updatedAt: Double
+}
+
+/// `design.read`: a design's pages and boards, and its comments.
+public struct RemoteDesign: Decodable, Equatable, Sendable, Identifiable {
+    public struct Page: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+    public struct Board: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        public let width: Double
+        public let height: Double
+        public let pageId: String?
+        public let contentRevision: Int
+    }
+    public let id: String
+    public let title: String
+    public let updatedAt: Double
+    public let pages: [Page]
+    public let boards: [Board]
+    public var comments: [RemoteDesignComment]
+}
+
+/// A page in `pages.list`: pinned first, then the ones changed last.
+public struct RemotePageSummary: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let pinned: Bool
+    /// An agent's provider id when an agent made the last change.
+    public let editedBy: String?
+    /// Milliseconds since 1970.
+    public let updatedAt: Double
+    /// The first lines of its Markdown.
+    public let opening: String
+}
+
+/// `page.read`: the page and its Markdown from the offset asked for.
+public struct RemotePageChunk: Decodable, Sendable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let editedBy: String?
+    public let updatedAt: Double
+    public let reviewing: Bool
+    public let content: String
+    public let total: Int
+    public let done: Bool
+}
+
+/// A whole page, put together from `page.read`.
+public struct RemotePage: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let parentId: String?
+    public let editedBy: String?
+    public let updatedAt: Double
+    /// An agent's change waits for the person on the Mac.
+    public let reviewing: Bool
+    public let markdown: String
+}
+
+/// `attachment.preview`: a JPEG of an attached file, base64; nil when the Mac draws none.
+public struct RemoteAttachmentPreview: Decodable, Sendable {
+    public let mimeType: String?
+    public let data: String?
+}
+
+/// `attachment.read`: one chunk of an attached file from the offset asked for, base64.
+public struct RemoteAttachmentChunk: Decodable, Sendable {
+    public let data: String
+    public let size: Int
+    public let mimeType: String
+    public let done: Bool
+}
+
+/// The Mac's theme accent for each appearance, as `#rrggbb`.
+public struct RemoteAccent: Codable, Equatable, Sendable {
+    public let light: String
+    public let dark: String
+
+    public init(light: String, dark: String) {
+        self.light = light
+        self.dark = dark
+    }
+
+    /// The color as 0xRRGGBB, or nil when it is not `#rrggbb`.
+    public static func rgb(_ hex: String) -> UInt32? {
+        guard hex.count == 7, hex.first == "#" else { return nil }
+        return UInt32(hex.dropFirst(), radix: 16)
+    }
 }
 
 extension RemoteSnapshot {
@@ -275,6 +461,28 @@ extension RemoteSnapshot {
 
     public func isMember(_ id: String) -> Bool {
         members?.contains { $0.id == id } == true && !sessions.contains { $0.id == id }
+    }
+
+    /// The bot whose conversation this is.
+    public func bot(ofConversation sessionId: String) -> RemoteBot? {
+        bots?.first { $0.sessionId == sessionId }
+    }
+
+    /// The tasks a bot looks after: the ones it was given and the ones it started. Not its own conversation.
+    public func tasks(of bot: RemoteBot) -> [RemoteSession] {
+        sessions.filter { $0.botId == bot.id }
+    }
+
+    /// The tasks no bot looks after: not a bot, not the Aegis conversation, not a bot's task.
+    /// Every session when the Mac does not send its bots.
+    public var unownedSessions: [RemoteSession] {
+        guard let bots else { return sessions }
+        let known = Set(bots.map(\.id))
+        let conversations = Set(bots.map(\.sessionId))
+        return sessions.filter { session in
+            session.id != mainBotSessionId && !conversations.contains(session.id)
+                && !(session.botId.map(known.contains) ?? false)
+        }
     }
 }
 

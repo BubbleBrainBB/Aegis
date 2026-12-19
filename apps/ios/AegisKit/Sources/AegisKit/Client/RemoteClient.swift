@@ -857,6 +857,8 @@ public final class RemoteClient {
         // Macs compare `revision` on the next poll, so theirs is always kept current.
         if let current = snapshot, link.events, current.projects == list.projects, current.sessions == list.sessions,
            current.permissions == list.permissions, current.workflows == list.workflows, current.members == list.members,
+           current.bots == list.bots, current.mainBotSessionId == list.mainBotSessionId,
+           current.waits == list.waits, current.workflowCards == list.workflowCards, current.accent == list.accent,
            current.hostBootId == list.hostBootId,
            current.machineName == list.machineName, current.sessionId == list.sessionId {
         } else {
@@ -938,6 +940,11 @@ public final class RemoteClient {
             list.projects = state.projects
             list.sessions = state.sessions
             list.permissions = state.permissions
+            list.bots = state.bots
+            list.mainBotSessionId = state.mainBotSessionId
+            list.waits = state.waits
+            list.workflowCards = state.workflowCards
+            list.accent = state.accent
             list.workflows = state.workflows
             list.members = state.members
             snapshot = list
@@ -1080,6 +1087,160 @@ public final class RemoteClient {
     /// `path` is relative to the project, or absolute inside it.
     public func readFile(projectId: String, path: String) async throws -> RemoteFileContent {
         try await request(["method": "files.read", "projectId": .string(projectId), "path": .string(path)], as: RemoteFileContent.self, timeout: 30)
+    }
+
+    /// A small JPEG of a file attached to a message in `sessionId`; nil when the Mac draws none.
+    public func attachmentPreview(sessionId: String, attachmentId: String) async throws -> Data? {
+        let reply = try await request(["method": "attachment.preview", "sessionId": .string(sessionId), "attachmentId": .string(attachmentId)],
+                                      as: RemoteAttachmentPreview.self, timeout: 30)
+        return reply.data.flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// Designs in the projects this phone may see, newest first.
+    public func designs() async throws -> [RemoteDesignSummary] {
+        try await request(["method": "designs.list"], as: [RemoteDesignSummary].self, timeout: 60)
+    }
+
+    public func design(_ id: String) async throws -> RemoteDesign {
+        try await request(["method": "design.read", "documentId": .string(id)], as: RemoteDesign.self, timeout: 30)
+    }
+
+    /// A board drawn by the Mac: a JPEG thumbnail, or the whole board as a PNG, piece by piece.
+    public func designImage(documentId: String, boardId: String, full: Bool) async throws -> Data {
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            let chunk = try await request(["method": "design.image", "documentId": .string(documentId), "boardId": .string(boardId),
+                                           "size": .string(full ? "full" : "thumb"), "offset": .number(Double(data.count))],
+                                          as: RemoteAttachmentChunk.self, timeout: 60)
+            guard let piece = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+            data.append(piece)
+            if chunk.done || piece.isEmpty { return data }
+        }
+    }
+
+    /// The person's comment on a board, or a reply in a thread when `commentId` is given.
+    public func designComment(documentId: String, boardId: String, commentId: String?, text: String) async throws -> RemoteDesignComment {
+        var payload: [String: JSONValue] = ["method": "design.comment", "documentId": .string(documentId), "boardId": .string(boardId),
+                                            "messageId": .string(UUID().uuidString.lowercased()), "text": .string(text)]
+        if let commentId { payload["commentId"] = .string(commentId) }
+        return try await request(payload, as: RemoteDesignComment.self, timeout: 30)
+    }
+
+    /// The Mac's Pages, pinned first, then the ones changed last.
+    public func pages() async throws -> [RemotePageSummary] {
+        try await request(["method": "pages.list"], as: [RemotePageSummary].self, timeout: 30)
+    }
+
+    /// A whole page: its Markdown comes in pieces, each small enough for one message.
+    public func page(_ id: String) async throws -> RemotePage {
+        var markdown = ""
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            let chunk = try await request(["method": "page.read", "pageId": .string(id), "offset": .number(Double(offset))],
+                                          as: RemotePageChunk.self, timeout: 30)
+            markdown += chunk.content
+            offset += chunk.content.utf16.count
+            if chunk.done || chunk.content.isEmpty {
+                return RemotePage(id: chunk.id, title: chunk.title, parentId: chunk.parentId, editedBy: chunk.editedBy,
+                                  updatedAt: chunk.updatedAt, reviewing: chunk.reviewing, markdown: markdown)
+            }
+        }
+    }
+
+    /// One chunk of a file attached to a message in `sessionId`, from `offset`, and the file's size.
+    public func attachmentChunk(sessionId: String, attachmentId: String, offset: Int) async throws -> (data: Data, size: Int, done: Bool) {
+        let chunk = try await request(["method": "attachment.read", "sessionId": .string(sessionId),
+                                       "attachmentId": .string(attachmentId), "offset": .number(Double(offset))],
+                                      as: RemoteAttachmentChunk.self, timeout: 30)
+        guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+        return (data, chunk.size, chunk.done)
+    }
+
+    /// Chunks asked for at once: each is a round trip, through the relay a long one.
+    public static let attachmentWindow = 4
+
+    /// Fetches a file attached to a message in `sessionId` into `destination`, reporting how
+    /// much has arrived (0–1).
+    public func downloadAttachment(sessionId: String, attachmentId: String, to destination: URL,
+                                   progress: (Double) -> Void) async throws {
+        try await download(to: destination, progress: progress) { offset in
+            try await self.attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: offset)
+        }
+    }
+
+    /// A small JPEG of a picture or video a page shows; nil when the Mac draws none.
+    public func pageMediaPreview(pageId: String, path: String) async throws -> Data? {
+        let reply = try await request(["method": "page.media", "pageId": .string(pageId), "path": .string(path), "size": "thumb", "offset": 0],
+                                      as: RemoteAttachmentPreview.self, timeout: 30)
+        return reply.data.flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// One chunk of a picture or video a page shows, from `offset`, and the file's size.
+    public func pageMediaChunk(pageId: String, path: String, offset: Int) async throws -> (data: Data, size: Int, done: Bool) {
+        let chunk = try await request(["method": "page.media", "pageId": .string(pageId), "path": .string(path), "size": "full",
+                                       "offset": .number(Double(offset))], as: RemoteAttachmentChunk.self, timeout: 30)
+        guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+        return (data, chunk.size, chunk.done)
+    }
+
+    /// Fetches a picture or video a page shows into `destination`.
+    public func downloadPageMedia(pageId: String, path: String, to destination: URL, progress: (Double) -> Void) async throws {
+        try await download(to: destination, progress: progress) { offset in
+            try await self.pageMediaChunk(pageId: pageId, path: path, offset: offset)
+        }
+    }
+
+    /// A file fetched chunk by chunk into `destination`, reporting how much has arrived (0–1).
+    /// The first chunk says how large it is; the rest are asked for several at a time and
+    /// written in place. Cancelling the task stops it and leaves nothing behind.
+    private func download(to destination: URL, progress: (Double) -> Void,
+                          fetch: @escaping @Sendable (Int) async throws -> (data: Data, size: Int, done: Bool)) async throws {
+        let partial = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).part")
+        try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: partial.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: partial) }
+        let handle = try FileHandle(forWritingTo: partial)
+        do {
+            let first = try await fetch(0)
+            try handle.write(contentsOf: first.data)
+            let size = first.size
+            let step = first.data.count
+            var received = step
+            progress(size > 0 ? min(1, Double(received) / Double(size)) : 1)
+            if !first.done {
+                guard step > 0 else { throw URLError(.cannotDecodeContentData) }
+                let offsets = Array(stride(from: step, to: size, by: step))
+                try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                    var next = 0
+                    while next < offsets.count || received < size {
+                        while next < offsets.count, next - (received - step) / step < Self.attachmentWindow {
+                            let offset = offsets[next]
+                            next += 1
+                            group.addTask {
+                                try Task.checkCancellation()
+                                let chunk = try await fetch(offset)
+                                guard chunk.data.count == min(step, size - offset) else { throw URLError(.cannotDecodeContentData) }
+                                return (offset, chunk.data)
+                            }
+                        }
+                        guard let (offset, data) = try await group.next() else { break }
+                        try handle.seek(toOffset: UInt64(offset))
+                        try handle.write(contentsOf: data)
+                        received += data.count
+                        progress(min(1, Double(received) / Double(size)))
+                    }
+                }
+                guard received == size else { throw URLError(.cannotDecodeContentData) }
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: partial, to: destination)
     }
 
     public func select(_ sessionId: String?) {

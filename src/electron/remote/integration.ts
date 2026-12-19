@@ -1,6 +1,6 @@
-import { app, dialog, safeStorage, type BrowserWindow } from "electron";
-import { existsSync, readFileSync, writeFileSync } from "fs";
-import { basename, join } from "path";
+import { app, dialog, nativeImage, safeStorage, type BrowserWindow } from "electron";
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { basename, join, sep } from "path";
 import { createHash } from "crypto";
 import * as sessions from "../libs/session-store";
 import { canonicalProjectPath } from "../libs/project-paths";
@@ -12,7 +12,16 @@ import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
-import { taskSettingsSchema, type RemoteAgentOptions, type RemoteSession } from "../../shared/remote/protocol";
+import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
+import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
+import { parseAccent, sameAccent } from "../../shared/remote/accent";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
+import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
+import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
+import { getPageStore, pageFilesRoot } from "../libs/pages";
+import { pageMediaFile } from "./page-media";
+import { getDesignRepository, previewDesign } from "../design/service";
+import { remoteComment, remoteDesign } from "../../shared/remote/designs";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -24,6 +33,7 @@ import { getBubbleModelConfig } from "../libs/bubble-settings";
 import { getDevinModelConfig, getDevinThoughtLevels } from "../libs/devin-cli";
 import { getMimoModelConfig } from "../libs/mimo-cli";
 import { getMinimaxModelConfig, getMinimaxThinkingEfforts } from "../libs/minimax-cli";
+import { getAntigravityModelConfig, getAntigravityThoughtLevels } from "../libs/antigravity-cli";
 import { importAttachmentBytes } from "../libs/file-attachments";
 import { composerCapabilities } from "./capabilities";
 import { isRemoteSessionId, RemoteHostBridge, type SavedHosts } from "./host-bridge";
@@ -76,13 +86,39 @@ async function minimaxOptions(): Promise<RemoteAgentOptions["minimax"] | null> {
   return { defaultModel: config.defaultModel, availableModels: config.availableModels, thoughtLevels };
 }
 
+/** Antigravity's catalog: its models with their thinking levels, and the modes agy offers (all cached by antigravity-cli). */
+async function antigravityOptions(): Promise<RemoteAgentOptions["antigravity"] | null> {
+  const config = await getAntigravityModelConfig();
+  if (!config.availableModels.length) return null;
+  const thoughtLevels: NonNullable<RemoteAgentOptions["antigravity"]>["thoughtLevels"] = {};
+  await Promise.race([
+    Promise.all(
+      config.availableModels.map(async ({ id }) => {
+        const levels = await getAntigravityThoughtLevels(id);
+        if (levels.failed) return;
+        thoughtLevels[id] = { levels: levels.levels, defaultLevel: levels.defaultLevel };
+      }),
+    ),
+    new Promise((resolve) => setTimeout(resolve, 8000)),
+  ]);
+  return {
+    defaultModel: config.defaultModel,
+    availableModels: config.availableModels.map(({ id, label }) => ({ id, label })),
+    thoughtLevels,
+    modes: config.modes.map(({ id, label }) => ({ id, label })),
+    defaultMode: config.defaultMode,
+    fullAccess: config.fullAccess,
+  };
+}
+
 async function agentOptions(): Promise<RemoteAgentOptions> {
-  const [claude, bubble, devin, mimo, minimax] = await Promise.all([
+  const [claude, bubble, devin, mimo, minimax, antigravity] = await Promise.all([
     getClaudeModelConfigWithCatalog().catch(() => null),
     getBubbleModelConfig().catch(() => null),
     devinOptions().catch(() => null),
     mimoOptions().catch(() => null),
     minimaxOptions().catch(() => null),
+    antigravityOptions().catch(() => null),
   ]);
   let codex: ReturnType<typeof getCodexModelConfig> | null = null;
   try {
@@ -114,6 +150,7 @@ async function agentOptions(): Promise<RemoteAgentOptions> {
     ...(devin ? { devin } : {}),
     ...(mimo ? { mimo } : {}),
     ...(minimax ? { minimax } : {}),
+    ...(antigravity ? { antigravity } : {}),
     ...(bubble
       ? {
           bubble: {
@@ -146,9 +183,56 @@ export function setRemoteWorkflows(service: NonNullable<typeof workflowRemote>) 
 export function captureRemoteEvent(event: ServerEvent) {
   gateway?.capture(event);
 }
-/** The session list changed outside session events (archive, unarchive). */
+/** The session list changed outside session events (archive, unarchive, a bot or whose a task is). */
 export function remoteListChanged() {
   gateway?.listChanged();
+}
+/** Where each task stands, as the window last worked it out. */
+let taskStates: ReadonlyMap<string, RemoteTaskState> = new Map();
+let accent: RemoteAccent | null = null;
+
+/** Whether `path` is a file in the app's own attachment copies (file-attachments.ts), following links. */
+function attachmentCopy(path: string): boolean {
+  try {
+    const root = realpathSync(join(app.getPath("userData"), "attachments")) + sep;
+    return realpathSync(path).startsWith(root);
+  } catch {
+    return false;
+  }
+}
+
+/** A picture a tool saved (DeepSeek, Pi, Qoder…): a plain file named as a picture, no larger than an attachment may be. */
+function savedPicture(path: string): boolean {
+  if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) return false;
+  try {
+    const stats = lstatSync(path);
+    return stats.isFile() && stats.size > 0 && stats.size <= MAX_ATTACHMENT_BYTES;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A JPEG of an attachment small enough for one message: macOS draws pictures, a video's
+ * frame and a document's first page. Elsewhere only pictures have one.
+ */
+async function attachmentPreview(path: string): Promise<Buffer | null> {
+  const size = { width: ATTACHMENT_PREVIEW_PIXELS, height: ATTACHMENT_PREVIEW_PIXELS };
+  // Quick Look can stall on a file it struggles with; the phone then shows the file's name.
+  const stalled = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000).unref());
+  let image = await Promise.race([nativeImage.createThumbnailFromPath(path, size).catch(() => null), stalled]);
+  if (!image || image.isEmpty()) {
+    const full = nativeImage.createFromPath(path);
+    if (full.isEmpty()) return null;
+    const { width, height } = full.getSize();
+    const scale = Math.min(1, ATTACHMENT_PREVIEW_PIXELS / Math.max(width, height));
+    image = full.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
+  }
+  for (const quality of [80, 65, 50]) {
+    const jpeg = image.toJPEG(quality);
+    if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) return jpeg;
+  }
+  return null;
 }
 export function closeRemoteGateway() {
   gateway?.close();
@@ -212,7 +296,7 @@ export function setupRemoteIPC(
   window: BrowserWindow,
   actions: Pick<
     RemoteRuntime,
-    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart"
+    "start" | "send" | "stop" | "permission" | "hasPermission" | "refuseStart" | "bots"
   > & { hasBackgroundWork(id: string): boolean },
 ) {
   const file = join(app.getPath("userData"), "remote-companion.enc");
@@ -221,21 +305,105 @@ export function setupRemoteIPC(
       .update(canonicalProjectPath(path))
       .digest("hex")
       .slice(0, 32);
-  const listProjects = () =>
-    [
-      ...new Set(
-        sessions
-          .listSessions()
-          .filter((s) => s.hidden_from_threads !== 1)
-          .map((s) => s.project_cwd || s.cwd)
-          .filter((p): p is string => !!p),
-      ),
-    ].map((path) => ({
+  const listProjects = () => {
+    const listed = sessions.listSessions().filter((s) => s.hidden_from_threads !== 1 && (s.project_cwd || s.cwd));
+    // A folder only conversations with no project live in (the Aegis conversation's,
+    // a bot's own, a chat's) is no project, as on the desktop (session-store listProjects).
+    const projects = new Set(listed.filter((s) => s.is_chat !== 1).map((s) => (s.project_cwd || s.cwd)!));
+    return [...new Set(listed.map((s) => (s.project_cwd || s.cwd)!))].map((path) => ({
       id: projectId(path),
       name: basename(path),
       path,
       isRepo: existsSync(join(path, ".git")),
+      ...(projects.has(path) ? {} : { chat: true }),
     }));
+  };
+  // Designs in the projects the phone lists (not a chat's own folder): the list, one design,
+  // its boards as pictures, and the person's comments. A design is read and drawn through the
+  // chat that made it, which may always read it.
+  const designProjects = () =>
+    new Map(listProjects().filter((p) => !p.chat).map((p) => [p.path.replace(/[\\/]+$/, ""), p.name]));
+  // Every design's summary reads the design: kept half a minute, as a board's picture comes in many requests.
+  let designList: { at: number; list: ReturnType<ReturnType<typeof getDesignRepository>["listAll"]> } | null = null;
+  const allDesigns = () => {
+    if (!designList || Date.now() - designList.at > 30_000) designList = { at: Date.now(), list: getDesignRepository().listAll(1000) };
+    return designList.list;
+  };
+  const designHead = (documentId: string) => {
+    const summary = allDesigns().find((d) => d.id === documentId);
+    if (!summary || summary.kind === "project" || !summary.project || !designProjects().has(summary.project)) return null;
+    return summary;
+  };
+  const designs = (): RemoteDesignSummary[] => {
+    const repo = getDesignRepository();
+    const projects = designProjects();
+    const several = projects.size > 1;
+    designList = null;
+    return allDesigns()
+      .slice(0, 200)
+      .filter((d) => d.kind !== "project" && d.project && projects.has(d.project))
+      .map((d) => {
+        const doc = repo.read(d.sessionId, d.id);
+        const cover = [...doc.boards].sort((a, b) => a.y - b.y || a.x - b.x)[0];
+        return {
+          id: d.id,
+          title: d.title,
+          updatedAt: d.updatedAt,
+          boardCount: d.boardCount,
+          openComments: repo.comments(d.sessionId, d.id).filter((c) => c.status !== "resolved").length,
+          project: several ? (projects.get(d.project!) ?? null) : null,
+          coverBoardId: cover?.id ?? null,
+        };
+      });
+  };
+  const design = (documentId: string): RemoteDesign | null => {
+    const head = designHead(documentId);
+    if (!head) return null;
+    const repo = getDesignRepository();
+    return remoteDesign(repo.read(head.sessionId, documentId), repo.comments(head.sessionId, documentId));
+  };
+  // A drawn board is kept until it changes: the key holds its content revision.
+  const drawn = new Map<string, { mimeType: string; bytes: Buffer }>();
+  const designImage = async (documentId: string, boardId: string, size: "thumb" | "full") => {
+    const head = designHead(documentId);
+    if (!head) return null;
+    const doc = getDesignRepository().read(head.sessionId, documentId);
+    const board = doc.boards.find((b) => b.id === boardId);
+    if (!board) return null;
+    const key = `${documentId}:${boardId}:${board.contentRevision}:${size}`;
+    const known = drawn.get(key);
+    if (known) return known;
+    const full = size === "full";
+    const preview = await previewDesign(head.sessionId, documentId, boardId, doc.revision, undefined, full ? 2400 : 640, full ? 2 : 1, false);
+    const png = Buffer.from(preview.dataUrl.split(",")[1] ?? "", "base64");
+    let image: { mimeType: string; bytes: Buffer } = { mimeType: "image/png", bytes: png };
+    if (!full) {
+      // A thumbnail in one message: a JPEG, smaller until it fits.
+      const picture = nativeImage.createFromBuffer(png);
+      for (const quality of [80, 65, 50]) {
+        const jpeg = picture.toJPEG(quality);
+        image = { mimeType: "image/jpeg", bytes: jpeg };
+        if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) break;
+      }
+    }
+    drawn.set(key, image);
+    if (drawn.size > 48) drawn.delete(drawn.keys().next().value!);
+    return image;
+  };
+  const designComment = (input: { documentId: string; boardId: string; commentId?: string; messageId: string; text: string }): RemoteDesignComment => {
+    const head = designHead(input.documentId);
+    if (!head) throw new Error("NOT_FOUND");
+    const repo = getDesignRepository();
+    const author = { kind: "user" as const };
+    if (input.commentId)
+      return remoteComment(repo.reply(head.sessionId, { documentId: input.documentId, commentId: input.commentId, id: input.messageId, text: input.text, author }));
+    const doc = repo.read(head.sessionId, input.documentId);
+    const board = doc.boards.find((b) => b.id === input.boardId);
+    if (!board) throw new Error("NOT_FOUND");
+    return remoteComment(
+      repo.comment(head.sessionId, { documentId: input.documentId, boardId: board.id, contentRevision: board.contentRevision, text: input.text, anchor: {}, id: input.messageId, author }),
+    );
+  };
   const toRemoteSession = (s: SessionRow): RemoteSession => ({
     id: s.id,
     projectId: projectId(s.project_cwd || s.cwd!),
@@ -249,6 +417,22 @@ export function setupRemoteIPC(
     pinned: s.pinned === 1,
     settings: sessionTaskSettings(s),
     keepsSettings: keptSettings(s.provider),
+    ...(taskStates.has(s.id) ? { state: taskStates.get(s.id) } : {}),
+    ...(typeof s.task_number === "number" ? { number: s.task_number } : {}),
+  });
+  // The window says where each task stands whenever that changes (RemoteTaskStates.tsx).
+  ipcMainHandle("remote-task-states", async (_event, value: unknown) => {
+    const next = parseTaskStates(value);
+    if (sameTaskStates(taskStates, next)) return;
+    taskStates = next;
+    gateway?.listChanged();
+  });
+  // And the theme's accent, whenever the theme changes (RemoteAccent.tsx).
+  ipcMainHandle("remote-accent", async (_event, value: unknown) => {
+    const next = parseAccent(value);
+    if (!next || sameAccent(accent, next)) return;
+    accent = next;
+    gateway?.listChanged();
   });
   const get = () => {
     if (gateway) return gateway;
@@ -265,6 +449,24 @@ export function setupRemoteIPC(
       // Phones on this Mac's network connect directly; AEGIS_REMOTE_LAN=0 keeps them on the relay.
       ...(process.env.AEGIS_REMOTE_LAN === "0" ? { lan: false as const } : {}),
       projects: listProjects,
+      accent: () => accent,
+      designs,
+      design,
+      designImage,
+      designComment,
+      pages: () => {
+        const store = getPageStore();
+        return { pages: store.list(), previews: store.previews() };
+      },
+      page: (id) => getPageStore().read(id),
+      pageMedia: (pageId, path) => pageMediaFile(pageFilesRoot(), pageId, path),
+      attachmentReadable: attachmentCopy,
+      imageReadable: savedPicture,
+      computerUseFrame: (sessionId, sha256) => {
+        const frame = resolveComputerUseArtifact(app.getPath("userData"), sessionId, sha256);
+        return frame ? { path: frame.path, mimeType: frame.mimeType } : null;
+      },
+      attachmentPreview,
       options: agentOptions,
       capabilities: (provider, projectPath, sessionId) => {
         // A worktree session's own folder holds its project skills.

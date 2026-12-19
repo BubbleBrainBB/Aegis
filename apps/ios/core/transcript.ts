@@ -60,6 +60,9 @@ export function buildTranscript(remote: RemoteMessage[], running: boolean): Tran
           content: result.content,
           displayContent: result.displayContent,
           is_error: result.is_error,
+          // Pictures the tool saved and Computer use screenshots: the phone asks the Mac for each.
+          ...(result.images?.length ? { images: result.images } : {}),
+          ...(result.mediaRefs?.length ? { mediaRefs: result.mediaRefs } : {}),
           execution: {
             ...(msg.createdAt != null ? { completedAt: msg.createdAt } : {}),
             ...result.execution,

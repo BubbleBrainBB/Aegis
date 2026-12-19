@@ -39,6 +39,9 @@ struct HomeView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            // On a wide page the composer keeps a width a hand can read across.
+            .frame(maxWidth: Layout.readingWidth)
+            .frame(maxWidth: .infinity)
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
@@ -51,7 +54,7 @@ struct HomeView: View {
             Image("aegis-mark").resizable().renderingMode(.template).frame(width: 52, height: 52).foregroundStyle(Color.text1.opacity(0.3))
             heading
             if runningCount > 0 {
-                Button { model.drawerOpen = true } label: {
+                Button { model.showSidebar() } label: {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.mini)
                         Text("\(runningCount) \(runningCount == 1 ? "task" : "tasks") running")

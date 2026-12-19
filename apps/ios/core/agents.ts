@@ -29,6 +29,7 @@ import {
   MINIMAX_PERMISSION_MODE_OPTIONS,
 } from "../../../src/ui/utils/permission-modes";
 import { orderedEfforts } from "../../../src/ui/utils/effort-order";
+import { ANTIGRAVITY_DEFAULT_MODE, ANTIGRAVITY_FULL_ACCESS_MODE } from "../../../src/shared/antigravity-modes";
 
 export interface ModelChoice {
   value: string;
@@ -153,6 +154,34 @@ export function catalogFor(provider: string, options?: RemoteAgentOptions): Agen
       // Plan is one of MiniMax Code's modes, listed in this menu instead of a toggle.
       permissionModes: visible(MINIMAX_PERMISSION_MODE_OPTIONS),
       defaultPermission: "default",
+      supportsPlan: false,
+    };
+  }
+  if (provider === "antigravity") {
+    // Models, thinking levels and modes come from agy's ACP session on the Mac; Full Access is
+    // Aegis's own, offered when that agy can be started with its skip-permissions option.
+    const config = options?.antigravity;
+    const models = config?.availableModels ?? [];
+    const levels = (model: string) => config?.thoughtLevels[model || config.defaultModel || ""];
+    const labels = new Map<string, string>();
+    for (const entry of Object.values(config?.thoughtLevels ?? {}))
+      for (const level of entry.levels) labels.set(level.id, level.label);
+    const modes: PermissionChoice[] = (config?.modes ?? []).map((mode) => ({ mode: mode.id, label: mode.label }));
+    if (config?.fullAccess) modes.push({ mode: ANTIGRAVITY_FULL_ACCESS_MODE, label: "Full Access", tone: "full-access" });
+    return {
+      provider,
+      models: [
+        { value: "", label: "Default", description: "Do not override the default model" },
+        ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
+      ],
+      defaultModel: "",
+      effortsFor: (model) => (levels(model)?.levels ?? []).map((l) => l.id),
+      defaultEffortFor: (model) => levels(model)?.defaultLevel ?? null,
+      effortLabel: (e) => labels.get(e) ?? e.charAt(0).toUpperCase() + e.slice(1),
+      fastFor: () => false,
+      // Plan is one of agy's modes, listed in this menu instead of a toggle.
+      permissionModes: modes.length ? modes : [{ mode: ANTIGRAVITY_DEFAULT_MODE, label: "Default" }],
+      defaultPermission: config?.defaultMode ?? ANTIGRAVITY_DEFAULT_MODE,
       supportsPlan: false,
     };
   }

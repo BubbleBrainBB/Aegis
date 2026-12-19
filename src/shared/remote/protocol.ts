@@ -6,7 +6,7 @@ export const environmentSchema = z.enum(["development", "production", "fixture"]
 export type RemoteEnvironment = z.infer<typeof environmentSchema>;
 export const environmentLabel = (value: RemoteEnvironment) =>
   ({ development: "Aegis Dev", production: "Aegis", fixture: "Fixture" })[value];
-export const providerSchema = z.enum(["claude", "codex", "bubble", "devin", "mimo", "minimax"]);
+export const providerSchema = z.enum(["claude", "codex", "bubble", "devin", "mimo", "minimax", "antigravity"]);
 const id = z.string().min(1).max(160);
 const short = z.string().trim().min(1).max(120);
 /**
@@ -42,6 +42,83 @@ export const EVENTS_FEATURE = "events";
 export const DESKTOP_FEATURE = "desktop";
 /** Upload chunks stay well under the relay's 256 KB message cap. */
 export const ATTACHMENT_CHUNK_BYTES = 96 * 1024;
+/** An attachment's picture for the phone: a JPEG at most this wide or tall. */
+export const ATTACHMENT_PREVIEW_PIXELS = 640;
+/** What `attachment.preview` answers: a JPEG, or nothing when the Mac cannot draw the file. */
+export interface RemoteAttachmentPreview {
+  mimeType: string | null;
+  data: string | null;
+}
+/** A design in `designs.list`, newest first. */
+export interface RemoteDesignSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+  boardCount: number;
+  /** Threads not resolved yet. */
+  openComments: number;
+  /** The project's name, when the phone lists several. */
+  project: string | null;
+  /** The board its card shows. */
+  coverBoardId: string | null;
+}
+export interface RemoteDesignMessage {
+  id: string;
+  /** "You" for the person, else the agent's name. */
+  author: string;
+  fromAgent: boolean;
+  text: string;
+  createdAt: number;
+}
+export interface RemoteDesignComment {
+  id: string;
+  boardId: string;
+  status: "open" | "working" | "resolved";
+  messages: RemoteDesignMessage[];
+  updatedAt: number;
+}
+/** What `design.read` answers: the design's pages and boards (no markup), and its comments. */
+export interface RemoteDesign {
+  id: string;
+  title: string;
+  updatedAt: number;
+  pages: Array<{ id: string; name: string }>;
+  boards: Array<{ id: string; name: string; width: number; height: number; pageId: string | null; contentRevision: number }>;
+  comments: RemoteDesignComment[];
+}
+/** A page in `pages.list`: what the list shows, newest change first. */
+export interface RemotePageSummary {
+  id: string;
+  title: string;
+  parentId: string | null;
+  pinned: boolean;
+  /** Who made the last change: an agent's provider id, or null for the person. */
+  editedBy: string | null;
+  updatedAt: number;
+  /** The first lines of its Markdown. */
+  opening: string;
+}
+/** What `page.read` answers: the page and its Markdown from `offset`, in characters. */
+export interface RemotePageChunk {
+  id: string;
+  title: string;
+  parentId: string | null;
+  editedBy: string | null;
+  updatedAt: number;
+  /** An agent's change waits for the person on the Mac. */
+  reviewing: boolean;
+  content: string;
+  /** Characters in the whole page, so the phone knows when it has all of it. */
+  total: number;
+  done: boolean;
+}
+/** What `attachment.read` answers: one chunk of the file from `offset`, base64. */
+export interface RemoteAttachmentChunk {
+  data: string;
+  size: number;
+  mimeType: string;
+  done: boolean;
+}
 /**
  * A phone's answers to a question request, keyed by question text: option
  * labels exactly as listed, plus the "Other" text, as the desktop card sends them.
@@ -106,6 +183,40 @@ export const requestSchema = z.discriminatedUnion("method", [
     .strict(),
   z
     .object({ id, method: z.literal("files.read"), projectId: id, path: z.string().min(1).max(1024) })
+    .strict(),
+  // The Mac's Pages, to read: the list, and one page's Markdown from an offset.
+  z.object({ id, method: z.literal("pages.list") }).strict(),
+  z.object({ id, method: z.literal("page.read"), pageId: id, offset: z.number().int().nonnegative() }).strict(),
+  // A picture or video a page shows, by the path its Markdown names (`<page id>.assets/…`).
+  z
+    .object({ id, method: z.literal("page.media"), pageId: id, path: z.string().min(1).max(1024), size: z.enum(["thumb", "full"]), offset: z.number().int().nonnegative() })
+    .strict(),
+  // The Mac's designs in the projects the phone may see: the list, one design with its comments,
+  // a board as a picture (a thumbnail in one piece, the full board from an offset), and comments.
+  z.object({ id, method: z.literal("designs.list") }).strict(),
+  z.object({ id, method: z.literal("design.read"), documentId: id }).strict(),
+  z
+    .object({ id, method: z.literal("design.image"), documentId: id, boardId: id, size: z.enum(["thumb", "full"]), offset: z.number().int().nonnegative() })
+    .strict(),
+  z
+    .object({
+      id,
+      method: z.literal("design.comment"),
+      documentId: id,
+      boardId: id,
+      /** Replies to this thread; without it the comment starts a thread on the board. */
+      commentId: id.optional(),
+      /** The phone's id for the message, so a retry doesn't post it twice. */
+      messageId: id,
+      text: z.string().trim().min(1).max(4000),
+    })
+    .strict(),
+  // A file attached to a message in a session the phone may read: a small picture of it, or its bytes.
+  z
+    .object({ id, method: z.literal("attachment.preview"), sessionId: id, attachmentId: id })
+    .strict(),
+  z
+    .object({ id, method: z.literal("attachment.read"), sessionId: id, attachmentId: id, offset: z.number().int().nonnegative() })
     .strict(),
   z
     .object({
@@ -211,6 +322,12 @@ export interface RemoteProject {
   name: string;
   /** Git repository: the desktop heading says "build" instead of "work on". */
   isRepo?: boolean;
+  /**
+   * Newer Macs: a conversation's own folder, not a project (the Aegis
+   * conversation's, a bot's, a chat with no project). Its sessions are listed
+   * like any other; no list offers the folder and nothing new starts there.
+   */
+  chat?: boolean;
 }
 /** Secret-free agent catalog from the host; the phone builds pickers from it. */
 export interface RemoteAgentOptions {
@@ -252,6 +369,19 @@ export interface RemoteAgentOptions {
     availableModels: Array<{ id: string; label: string }>;
     /** Per model id; models whose efforts could not be read are absent. */
     thoughtLevels: Record<string, RemoteDevinThoughtLevels>;
+  };
+  /**
+   * Newer Macs. Models and thinking levels as Devin's; the modes are agy's own,
+   * listed as it names them, and Full Access is Aegis's (a launch option of agy).
+   */
+  antigravity?: {
+    defaultModel: string | null;
+    availableModels: Array<{ id: string; label: string }>;
+    thoughtLevels: Record<string, RemoteDevinThoughtLevels>;
+    modes: Array<{ id: string; label: string }>;
+    defaultMode: string | null;
+    /** This agy can be started with its skip-permissions option. */
+    fullAccess: boolean;
   };
   bubble?: {
     defaultModel: string | null;
@@ -298,6 +428,12 @@ export interface RemoteAttachment {
   kind: "file" | "image";
   mimeType: string;
 }
+/**
+ * Where a task stands, as the desktop sidebar and My Tasks say it: it waits on
+ * the person, runs, has a result to look at, or is done.
+ */
+export const REMOTE_TASK_STATES = ["needs-input", "running", "review", "completed"] as const;
+export type RemoteTaskState = (typeof REMOTE_TASK_STATES)[number];
 export interface RemoteSession {
   id: string;
   projectId: string;
@@ -310,6 +446,22 @@ export interface RemoteSession {
   runId: string | null;
   /** Provider the session was handed off from, when it changed agents. */
   handoffSourceProvider?: string | null;
+  /**
+   * Newer Macs: the bot (`RemoteState.bots`) that looks after this task, one it
+   * was given or one it started itself. Not on a bot's own conversation.
+   */
+  botId?: string;
+  /**
+   * Newer Macs: where the task stands, once the desktop has worked it out (it
+   * reads pull requests, worktrees and what was read, which only its window
+   * knows). A device shows a pending approval and a run from `status` first:
+   * this can be a moment behind them.
+   */
+  state?: RemoteTaskState;
+  /** Newer Macs: the task's number on that Mac (`#128`), the handle the person and the bots name it by. */
+  number?: number;
+  /** Newer Macs: who gave a bot this task, when Aegis or an automation did ("Aegis", the automation's name). */
+  giver?: string;
   /** The session's current agent settings, used as follow-up defaults. */
   settings?: RemoteTaskSettings;
   /**
@@ -371,6 +523,10 @@ export interface RemoteSnapshot {
   projects: RemoteProject[];
   sessions: RemoteSession[];
   permissions: RemotePermission[];
+  bots?: RemoteBot[];
+  mainBotSessionId?: string;
+  waits?: RemoteWait[];
+  workflowCards?: string[];
   workflows?: RemoteWorkflow[];
   members?: RemoteSession[];
   sessionId?: string;
@@ -393,11 +549,68 @@ export type RemoteWorkflow = Omit<WorkflowRunView, "spec" | "cwd" | "isolated" |
   name: string | null;
   parent: Pick<WorkflowParent, "sessionId" | "toolUseId" | "provider"> | null;
 };
+/**
+ * A bot on the Mac, as the desktop sidebar lists it. Its conversation is one
+ * of `sessions`; its tasks are the sessions that name it in `botId`.
+ */
+export interface RemoteBot {
+  id: string;
+  /** The conversation that is the bot. */
+  sessionId: string;
+  name: string;
+  /** Its role in a word or two; empty when it has none. */
+  role: string;
+  /** Its face, by the desktop's names (src/shared/bots.ts). A device draws its own for a name it does not know. */
+  avatarShape: string;
+  avatarColor: string;
+}
+/**
+ * Something the Aegis conversation waits for (a time, a pull request, an
+ * Actions run), as its lines in that conversation show it.
+ */
+export interface RemoteWait {
+  /** `w12`, as the wait_for call's result names it. */
+  id: string;
+  label: string;
+  kind: "time" | "pr" | "run";
+  /** `owner/repo#12`; empty for a time alone. */
+  target: string;
+  status: "waiting" | "fired" | "delivered" | "cancelled" | "expired";
+  /** How what it waits for stood at the last look, in a few words. */
+  stands: string | null;
+  /** Its deadline, when it has one. */
+  by: number | null;
+  /** Why it cannot be looked at now. */
+  problem: string | null;
+  /** How it ended, once it has. */
+  ended: { at: number; summary: string } | null;
+  /** What Aegis read from GitHub when it ended, line by line, and when. */
+  facts: string[];
+  readAt: number | null;
+}
 /** The session list part of a snapshot, as an event carries it. */
+/** The Mac's theme accent for each appearance, as `#rrggbb`; the phone uses the one for its own. */
+export interface RemoteAccent {
+  light: string;
+  dark: string;
+}
 export interface RemoteState {
   projects: RemoteProject[];
   sessions: RemoteSession[];
   permissions: RemotePermission[];
+  /**
+   * Newer Macs: the bots whose conversation is listed, in the desktop's order;
+   * empty when there are none. A Mac that leaves it out does not say who owns a task.
+   */
+  bots?: RemoteBot[];
+  /** Newer Macs: the Aegis conversation (the main bot), when it is listed. */
+  mainBotSessionId?: string;
+  /** Newer Macs, with the Aegis conversation listed: what it waits for, and waits that ended lately. */
+  waits?: RemoteWait[];
+  /** Newer Macs: the listed tasks whose workflow waits for the person to start it, which the Aegis conversation shows as cards. */
+  workflowCards?: string[];
+  /** Newer Macs, once the window has said: the theme's accent. */
+  accent?: RemoteAccent;
   /** Newer Macs: workflows the listed chats started, newest first. */
   workflows?: RemoteWorkflow[];
   /**

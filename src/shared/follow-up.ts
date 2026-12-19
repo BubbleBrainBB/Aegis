@@ -100,6 +100,22 @@ export interface FollowUpActionResult {
 }
 
 /**
+ * The top session a nested one sits under in the sidebar: sessions started by
+ * a sub-session nest beside it, one level under the top. `parents` holds each
+ * nested session's direct parent.
+ */
+export function rootSessionOf(parents: ReadonlyMap<string, string>, sessionId: string): string | null {
+  let current = parents.get(sessionId);
+  if (!current) return null;
+  const seen = new Set([sessionId]);
+  while (parents.has(current) && !seen.has(current)) {
+    seen.add(current);
+    current = parents.get(current)!;
+  }
+  return current;
+}
+
+/**
  * True for the label of a result Aegis delivered to the conversation that
  * handed the work out: a sub-session's, a follow-up task's or a main bot
  * task's. The chat draws nothing for it; the card that sent the work shows how

@@ -560,9 +560,11 @@ test('a detached session stops reporting and no longer counts as a sibling', asy
   const t = setup();
   startedSession(await t.service.startSession('parent', 'toolu_s1', sessionArgs));
   startedSession(await t.service.startSession('parent', 'toolu_s2', { title: 'Add usage tests', prompt: 'Cover ClaudeUsageSettings.' }));
+  assert.deepEqual([...t.service.parents()].sort(), [['child-1', 'parent'], ['child-2', 'parent']]);
   const detached = t.service.detach('child-2');
   assert.equal(detached.ok, true);
   assert.notEqual(detached.proposal?.detachedAt, null);
+  assert.deepEqual([...t.service.parents()], [['child-1', 'parent']], 'a detached session has no parent');
   assert.equal(t.service.isFollowUpSession('child-2'), false);
   finishChild(t, 'child-2', 'Six tests added.', 6);
   t.service.onTurnSettled('child-2', 'completed');

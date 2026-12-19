@@ -7,8 +7,10 @@ import { CLAUDE_EFFORTS, REMOTE_PERMISSION_MODES } from "../../shared/remote/age
 
 const PERMISSION_MODES: Record<string, string[]> = REMOTE_PERMISSION_MODES;
 
+/** Antigravity's modes are agy's own ids, an open set: one that looks like an id is passed on, and the desktop checks it against what agy offers. */
+const MODE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/i;
 const allowedMode = (provider: string, mode: string | null | undefined) =>
-  mode && PERMISSION_MODES[provider]?.includes(mode) ? mode : undefined;
+  mode && (provider === "antigravity" ? MODE_ID.test(mode) : PERMISSION_MODES[provider]?.includes(mode)) ? mode : undefined;
 
 type StoredSettings = Pick<
   SessionRow,
@@ -16,7 +18,7 @@ type StoredSettings = Pick<
   | "claude_access_mode" | "claude_execution_mode" | "claude_reasoning_effort"
   | "codex_permission_mode" | "codex_execution_mode" | "codex_reasoning_effort" | "codex_fast_mode"
   | "bubble_permission_mode" | "bubble_plan_exit_mode"
-  | "devin_permission_mode" | "mimo_permission_mode" | "minimax_permission_mode"
+  | "devin_permission_mode" | "mimo_permission_mode" | "minimax_permission_mode" | "antigravity_permission_mode"
 >;
 
 /**
@@ -46,6 +48,8 @@ export function sessionTaskSettings(s: StoredSettings): RemoteTaskSettings {
     settings.permissionMode = allowedMode(provider, s.mimo_permission_mode);
   } else if (provider === "minimax") {
     settings.permissionMode = allowedMode(provider, s.minimax_permission_mode);
+  } else if (provider === "antigravity") {
+    settings.permissionMode = allowedMode(provider, s.antigravity_permission_mode);
   }
   return settings;
 }
@@ -71,6 +75,7 @@ export function keptSettings(provider: string | null | undefined): Array<keyof R
     case "devin":
     case "mimo":
     case "minimax":
+    case "antigravity":
       return ["model", "permissionMode"];
     default:
       return [];
@@ -102,7 +107,7 @@ export function codexLevelHere(effort: string | undefined, model: string | undef
 }
 
 /** The agents whose reasoning level `remoteTaskPayload` takes from a task's `effort`. */
-export const REMOTE_EFFORT_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "bubble", "devin", "mimo", "minimax"]);
+export const REMOTE_EFFORT_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "bubble", "devin", "mimo", "minimax", "antigravity"]);
 
 /**
  * Maps task settings from another device onto the desktop composer's payload
@@ -178,6 +183,10 @@ export function remoteTaskPayload(
     payload.minimaxPermissionMode = orDefault("default") as SessionContinuePayload["minimaxPermissionMode"];
     // Thinking efforts are an open set per model; the desktop validates them.
     payload.minimaxThinkingEffort = s.effort || undefined;
+  } else if (provider === "antigravity") {
+    payload.antigravityPermissionMode = orDefault("default");
+    // Thinking levels are an open set per model; the desktop validates them.
+    payload.antigravityThoughtLevel = s.effort || undefined;
   }
   return payload;
 }

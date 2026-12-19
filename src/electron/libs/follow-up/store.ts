@@ -234,6 +234,14 @@ export class FollowUpStore {
     ).map((row) => row.child_session_id);
   }
 
+  /** Each session that still reports to the one that started it, with that one. */
+  parents(): Map<string, string> {
+    const rows = this.db
+      .prepare('SELECT child_session_id, parent_session_id FROM follow_up_proposals WHERE child_session_id IS NOT NULL AND detached_at IS NULL')
+      .all() as Array<{ child_session_id: string; parent_session_id: string }>;
+    return new Map(rows.map((row) => [row.child_session_id, row.parent_session_id]));
+  }
+
   /** The sessions one session started that still report to it. */
   childrenOf(parentSessionId: string): FollowUpRow[] {
     return this.db

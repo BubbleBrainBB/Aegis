@@ -1,4 +1,4 @@
-import { captureRemoteEvent, setRemoteWorkflows, setupRemoteIPC, closeRemoteGateway, remoteTaskPayload, codexLevelHere, sessionTaskSettings, codexReferences, setupRemoteHosts, remoteHostSessions, handleRemoteHostEvent, isRemoteSessionId, loadOlderRemoteHistory } from './remote/integration';
+import { captureRemoteEvent, setRemoteWorkflows, setupRemoteIPC, closeRemoteGateway, remoteListChanged, remoteTaskPayload, codexLevelHere, sessionTaskSettings, codexReferences, setupRemoteHosts, remoteHostSessions, handleRemoteHostEvent, isRemoteSessionId, loadOlderRemoteHistory } from './remote/integration';
 import {
   getWorkflowSessionPolicy,
   observeTurnMessage,
@@ -5776,7 +5776,11 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
       broadcastAutomationChanged(mainWindow);
     },
     removeSession: (sessionId) => handleSessionDelete(mainWindow, sessionId),
-    changed: () => broadcast(mainWindow, { type: 'bots.changed', payload: { at: Date.now() } }),
+    changed: () => {
+      broadcast(mainWindow, { type: 'bots.changed', payload: { at: Date.now() } });
+      // Phones list the bots and whose each task is.
+      remoteListChanged();
+    },
   });
   // A bot made from nothing lives in its own folder, which belongs to no project.
   // One made before that was recorded gets it now, or its conversation shows the
@@ -5920,7 +5924,11 @@ function setupFollowUps(mainWindow: BrowserWindow): void {
         if (result && !result.ok) console.error('[bots] a task could not be listed under its bot:', result.error);
       },
     },
-    broadcast: (view) => broadcast(mainWindow, { type: 'follow-up.updated', payload: view }),
+    broadcast: (view) => {
+      broadcast(mainWindow, { type: 'follow-up.updated', payload: view });
+      // A session a bot started, or one taken out from under it: phones show whose it is.
+      remoteListChanged();
+    },
   });
   service.recoverOnStartup();
   followUps = service;
@@ -5977,6 +5985,18 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   );
   setupRemoteIPC(mainWindow, {
     hasBackgroundWork: hasSessionBackgroundWork,
+    bots: () => {
+      const service = bots();
+      if (!service) return null;
+      return {
+        bots: service.list(),
+        tasks: service.tasks(),
+        parents: followUps?.parents() ?? new Map(),
+        mainBotSessionId: mainBotSession()?.id ?? null,
+        waits: mainBotWaits(),
+        workflowCards: mainBotWorkflowCards().tasks,
+      };
+    },
     start: async (project, provider, prompt, extras) => {
       const payload: SessionStartPayload = {
         cwd: project.path, projectCwd: project.path, provider, prompt, title: extras?.title || prompt.slice(0, 60), skipTitleGeneration: true,

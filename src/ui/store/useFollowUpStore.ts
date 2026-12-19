@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { FollowUpAction, FollowUpActionResult, FollowUpProposalView } from '../../shared/follow-up';
+import { rootSessionOf, type FollowUpAction, type FollowUpActionResult, type FollowUpProposalView } from '../../shared/follow-up';
 
 type FollowUpState = {
   proposals: Record<string, FollowUpProposalView>;
@@ -87,20 +87,7 @@ export function subSessionParents(proposals: Record<string, FollowUpProposalView
   return parents;
 }
 
-/**
- * The top session a nested one sits under in the sidebar: sessions started by
- * a sub-session nest beside it, one level under the top.
- */
-export function rootSessionOf(parents: ReadonlyMap<string, string>, sessionId: string): string | null {
-  let current = parents.get(sessionId);
-  if (!current) return null;
-  const seen = new Set([sessionId]);
-  while (parents.has(current) && !seen.has(current)) {
-    seen.add(current);
-    current = parents.get(current)!;
-  }
-  return current;
-}
+export { rootSessionOf };
 
 /** Every session nested under one, at any depth. */
 export function nestedSessionIds(parents: ReadonlyMap<string, string>, sessionId: string): string[] {

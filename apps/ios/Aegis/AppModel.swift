@@ -29,6 +29,8 @@ final class AppModel {
     enum Screen: Hashable { case home, session(String), starting(String) }
     enum Route: Hashable {
         case projects, project(String), settings, devices
+        /// My Tasks: every task, by state.
+        case tasks
         /// A workflow's member or planner session, opened from one of its steps.
         case member(String)
     }
@@ -42,12 +44,43 @@ final class AppModel {
 
     // Navigation
     var screen: Screen = .home
-    var path: [Route] = []
+    var path: [Route] = [] {
+        didSet {
+            // A page pushed from the full-screen list goes back to the list, not to the task under it.
+            if path.isEmpty, !oldValue.isEmpty, listUnderPush {
+                listUnderPush = false
+                drawerOpen = true
+            }
+        }
+    }
+    /// Narrow, the list is open: on a phone it is the page under everything, not a drawer.
     var drawerOpen = false
+    /// The app's sections, as the desktop's rail has them: tasks, Pages, Design, and the rest.
+    enum MainTab: Hashable { case home, pages, design, more }
+    var tab: MainTab = .home
+    /// What More has open: Macs, projects, settings.
+    var morePath: [Route] = []
+    /// The pages opened in Pages, by id, and the list they came from.
+    var pagesPath: [String] = []
+    var pageList: [RemotePageSummary]?
+    /// Where Design is: a design, then one of its boards.
+    enum DesignRoute: Hashable { case design(String), board(design: String, board: String) }
+    var designPath: [DesignRoute] = []
+    var designList: [RemoteDesignSummary]?
+    /// Designs opened, by id, kept so a board's page and its comments share one copy.
+    var openDesigns: [String: RemoteDesign] = [:]
+    /// Boards the Mac drew, by design, board, content revision and size.
+    @ObservationIgnored var boardPictures: [String: UIImage] = [:]
+    /// A page was pushed while the full-screen list was open.
+    @ObservationIgnored private var listUnderPush = false
+    /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.
+    var wantsComposerFocus = false
     /// Wide layout (an unfolded iPhone Duo): the sidebar is docked beside the page.
     var wideLayout = false
     /// The docked sidebar, hidden with the sidebar button.
     var sidebarHidden = false
+    /// Half open like a book: the sidebar and the page each keep to a side of the fold.
+    var foldSplit = false
     var approval: RemotePermission?
     var pairOpen = false
     var pairText = ""
@@ -111,7 +144,8 @@ final class AppModel {
     var permissions: [RemotePermission] { pairedClients.flatMap { $0.snapshot?.permissions ?? [] } }
     /// The open Mac's own lists; two Macs can have a project at the same path.
     var activeSessions: [RemoteSession] { snapshot?.sessions ?? [] }
-    var projects: [RemoteProject] { snapshot?.projects ?? [] }
+    /// The open Mac's projects. A conversation's own folder (the Aegis conversation's, a bot's) is not one.
+    var projects: [RemoteProject] { (snapshot?.projects ?? []).filter(\.isProject) }
     var pairedClients: [RemoteClient] { clients.filter { $0.pairing != nil } }
     var severalMacs: Bool { pairedClients.count > 1 }
     var ready: Bool { client.connection == .connected }
@@ -133,12 +167,57 @@ final class AppModel {
     func session(_ id: String) -> RemoteSession? {
         sessions.first { $0.id == id } ?? pairedClients.lazy.compactMap { $0.snapshot?.session(id) }.first
     }
+    /// Where a task stands: waiting on you, running, a result to look at, or done.
+    func taskState(of session: RemoteSession) -> TaskState? {
+        owner(ofSession: session.id)?.snapshot?.taskState(of: session)
+    }
+    /// The bot that looks after a task, or whose conversation it is.
+    func bot(of session: RemoteSession) -> RemoteBot? {
+        guard let snapshot = owner(ofSession: session.id)?.snapshot else { return nil }
+        return snapshot.bot(ofConversation: session.id) ?? snapshot.bots?.first { $0.id == session.botId }
+    }
+    /// "main" for the Aegis conversation, "bot" for a bot's own; nil for a task.
+    func role(ofSession id: String) -> String? {
+        guard let snapshot = owner(ofSession: id)?.snapshot else { return nil }
+        if snapshot.mainBotSessionId == id { return "main" }
+        return snapshot.bot(ofConversation: id) == nil ? nil : "bot"
+    }
+    /// A bot of the Mac a conversation is on, by its name (a tool result names it so).
+    func bot(named name: String, in chatId: String) -> RemoteBot? {
+        owner(ofSession: chatId)?.snapshot?.bots?.first { $0.name == name }
+    }
+    /// One of the Aegis conversation's waits, as its Mac says it stands.
+    func wait(_ id: String, in chatId: String) -> RemoteWait? {
+        owner(ofSession: chatId)?.snapshot?.waits?.first { $0.id == id }
+    }
+    /// The latest wait with this label that has ended.
+    func endedWait(labelled label: String, in chatId: String) -> RemoteWait? {
+        owner(ofSession: chatId)?.snapshot?.waits?
+            .filter { $0.label == label && !$0.isWaiting }
+            .max { ($0.ended?.at ?? 0) < ($1.ended?.at ?? 0) }
+    }
+    /// What stands under a conversation's title: a bot's role, "Manager" for the Aegis
+    /// conversation, and the project for any other task.
+    func placeName(of session: RemoteSession) -> String? {
+        let snapshot = owner(ofSession: session.id)?.snapshot
+        if snapshot?.mainBotSessionId == session.id { return "Manager" }
+        if let bot = snapshot?.bot(ofConversation: session.id) { return bot.role.isEmpty ? "Bot" : bot.role }
+        return snapshot?.projects.first { $0.id == session.projectId && $0.isProject }?.name
+    }
+    /// Every task but the Aegis conversation and the bots themselves, which have rows of their own.
+    var tasks: [SidebarTask] {
+        pairedClients.flatMap { client -> [SidebarTask] in
+            guard let snapshot = client.snapshot else { return [] }
+            let own = Set((snapshot.bots ?? []).map(\.sessionId) + [snapshot.mainBotSessionId].compactMap { $0 })
+            return snapshot.sessions.filter { !own.contains($0.id) }.map(snapshot.sidebarTask)
+        }
+    }
     /// Run by a workflow: it has no composer, as on the desktop.
     func isWorkflowMember(_ id: String) -> Bool { owner(ofSession: id)?.snapshot?.isMember(id) == true }
     /// "Mac mini · coworker" where sessions from several Macs mix; the project alone with one Mac.
     func placeLabel(of session: RemoteSession) -> String? {
         let owner = owner(ofSession: session.id)
-        let project = owner?.snapshot?.projects.first { $0.id == session.projectId }?.name
+        let project = owner?.snapshot?.projects.first { $0.id == session.projectId && $0.isProject }?.name
         guard severalMacs, let owner else { return project }
         return [macName(of: owner), project].compactMap { $0 }.joined(separator: " · ")
     }
@@ -193,9 +272,14 @@ final class AppModel {
     var stalledCount: Int { client.stalledCount }
 
     func catalog(_ provider: String) -> AgentCatalog { catalogs[provider] ?? .placeholder(provider) }
+    /// The agents a new task can start on, on the open Mac: the ones every Mac takes, and
+    /// the later ones only where the Mac's catalog lists them.
+    var offeredProviders: [String] {
+        agentProviders + laterAgentProviders.filter { client.agentOptions?[$0] != nil }
+    }
 
     func reloadCatalogs() async {
-        for provider in agentProviders {
+        for provider in offeredProviders {
             catalogs[provider] = await core.catalog(provider: provider, options: client.agentOptions, extraModels: sessionModels[provider] ?? [])
         }
     }
@@ -271,9 +355,157 @@ final class AppModel {
         }
     }
 
+    // MARK: Attachments
+
+    /// Pictures of attachments the Mac drew, by attachment id; an attachment never changes.
+    @ObservationIgnored private var attachmentPictures: [String: UIImage] = [:]
+    @ObservationIgnored private var pictureRequests: [String: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private var attachmentDownloads: [String: Task<Void, Never>] = [:]
+    /// Attachments on their way from the Mac to be opened, by id: how much has arrived (0–1).
+    var attachmentProgress: [String: Double] = [:]
+    /// The attachment fetched to look at, which Quick Look shows.
+    var quickLookURL: URL?
+
+    /// Where opened attachments are kept, so a second look needs no download.
+    private static let attachmentCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Attachments", isDirectory: true)
+
+    func cachedPicture(of attachment: Attachment) -> UIImage? { attachmentPictures[attachment.id] }
+
+    /// The Mac's picture of an attachment, fetched once and shared by every row that shows it.
+    func picture(of attachment: Attachment, in sessionId: String) async -> UIImage? {
+        if let image = attachmentPictures[attachment.id] { return image }
+        if let running = pictureRequests[attachment.id] { return await running.value }
+        let mac = owner(ofSession: sessionId) ?? client
+        let task = Task<UIImage?, Never> {
+            guard let data = try? await mac.attachmentPreview(sessionId: sessionId, attachmentId: attachment.id) else { return nil }
+            return UIImage(data: data)
+        }
+        pictureRequests[attachment.id] = task
+        let image = await task.value
+        pictureRequests[attachment.id] = nil
+        if let image { attachmentPictures[attachment.id] = image }
+        return image
+    }
+
+    /// Fetches an attachment from the Mac and shows it (a video plays while it comes); tapping
+    /// it again while it comes stops it.
+    func open(_ attachment: Attachment, in sessionId: String) {
+        if let running = attachmentDownloads[attachment.id] {
+            running.cancel()
+            return
+        }
+        let folder = Self.attachmentCache.appendingPathComponent(Self.safeName(attachment.id), isDirectory: true)
+        let destination = folder.appendingPathComponent(Self.safeName(attachment.name))
+        let downloaded = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int).map {
+            attachment.size == nil || attachment.size == $0
+        } ?? false
+        let mac = owner(ofSession: sessionId) ?? client
+        // A video plays as it comes: the player fetches what it needs.
+        if attachment.video, VideoPlayback.streams(attachment) {
+            if downloaded { VideoPlayback.play(file: destination); return }
+            VideoPlayback.play(attachment) { offset in
+                try await mac.attachmentChunk(sessionId: sessionId, attachmentId: attachment.id, offset: offset)
+            }
+            return
+        }
+        if downloaded {
+            quickLookURL = destination
+            return
+        }
+        attachmentProgress[attachment.id] = 0
+        attachmentDownloads[attachment.id] = Task { [weak self] in
+            do {
+                try await mac.downloadAttachment(sessionId: sessionId, attachmentId: attachment.id, to: destination) { fraction in
+                    self?.attachmentProgress[attachment.id] = fraction
+                }
+                self?.quickLookURL = destination
+            } catch is CancellationError {
+            } catch AegisError.rejected("INVALID_REQUEST") {
+                self?.notice = "Update Aegis on your Mac to open attachments on your phone."
+            } catch {
+                self?.notice = "Couldn’t open \(attachment.name) from your Mac."
+            }
+            self?.attachmentProgress[attachment.id] = nil
+            self?.attachmentDownloads[attachment.id] = nil
+        }
+    }
+
+    // MARK: A page's pictures and videos
+
+    @ObservationIgnored private var pagePictures: [String: UIImage] = [:]
+
+    /// A picture of what a page's Markdown names: drawn by the Mac for its own files, fetched
+    /// directly for a web address.
+    func pagePicture(pageId: String, src: String) async -> UIImage? {
+        let key = pageId + "\n" + src
+        if let known = pagePictures[key] { return known }
+        var data: Data?
+        if let url = URL(string: src), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            // A web video would come down whole just for its picture.
+            guard !["mp4", "mov", "m4v", "webm"].contains(url.pathExtension.lowercased()) else { return nil }
+            data = try? await URLSession.shared.data(from: url).0
+        } else {
+            data = try? await client.pageMediaPreview(pageId: pageId, path: src)
+        }
+        guard let data, let image = UIImage(data: data) else { return nil }
+        pagePictures[key] = image
+        return image
+    }
+
+    /// Opens a picture or video a page shows: a video plays as it comes, a picture opens in Quick Look.
+    func openPageMedia(pageId: String, src: String, video: Bool) {
+        let name = Self.safeName((src.split(separator: "/").last.map(String.init) ?? "media").removingPercentEncoding ?? "media")
+        let mac = client
+        if let url = URL(string: src), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            if video {
+                VideoPlayback.play(file: url)
+            } else {
+                Task { [weak self] in
+                    guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                    try? data.write(to: file)
+                    self?.quickLookURL = file
+                }
+            }
+            return
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if video, ["mp4", "mov", "m4v"].contains(ext) {
+            let mime = ext == "mov" ? "video/quicktime" : ext == "m4v" ? "video/x-m4v" : "video/mp4"
+            VideoPlayback.play(name: name, mimeType: mime) { offset in
+                try await mac.pageMediaChunk(pageId: pageId, path: src, offset: offset)
+            }
+            return
+        }
+        let destination = Self.attachmentCache.appendingPathComponent(Self.safeName("page-" + pageId), isDirectory: true)
+            .appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            quickLookURL = destination
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await mac.downloadPageMedia(pageId: pageId, path: src, to: destination) { _ in }
+                self?.quickLookURL = destination
+            } catch is CancellationError {
+            } catch {
+                self?.notice = "Couldn’t open \(name) from your Mac."
+            }
+        }
+    }
+
+    /// One path component, whatever the Mac named it.
+    private static func safeName(_ name: String) -> String {
+        let cleaned = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        return cleaned.isEmpty || cleaned.hasPrefix(".") ? "_" + cleaned : cleaned
+    }
+
     // MARK: Navigation
 
     func openHome() {
+        tab = .home
+        listUnderPush = false
         drawerOpen = false
         path = []
         screen = .home
@@ -282,6 +514,8 @@ final class AppModel {
     }
 
     func open(session id: String) {
+        tab = .home
+        listUnderPush = false
         drawerOpen = false
         path = []
         if let owner = owner(ofSession: id) { activate(owner) }
@@ -291,8 +525,36 @@ final class AppModel {
     }
 
     func push(_ route: Route) {
+        // Macs, projects and settings live under More; a page that is already there opens over it.
+        switch route {
+        case .projects, .settings, .devices:
+            tab = .more
+        default:
+            break
+        }
+        if tab == .more {
+            if morePath.last != route { morePath.append(route) }
+            return
+        }
+        if !wideLayout && drawerOpen { listUnderPush = true }
         drawerOpen = false
         path.append(route)
+    }
+
+    /// My Tasks, in place of whatever was pushed over the page.
+    func openTasks() {
+        tab = .home
+        if !wideLayout && drawerOpen { listUnderPush = true }
+        drawerOpen = false
+        if path != [.tasks] { path = [.tasks] }
+    }
+
+    /// The sidebar is in view: docked beside the page, or open over it.
+    var sidebarShown: Bool { wideLayout ? !sidebarHidden || foldSplit : drawerOpen }
+
+    /// Brings the sidebar into view: docked beside the page when there is room, else over it.
+    func showSidebar() {
+        if wideLayout { sidebarHidden = false } else { drawerOpen = true }
     }
 
     /// Opens a workflow member's session over the chat, so Back returns to the board.
@@ -346,7 +608,8 @@ final class AppModel {
     }
 
     func newTask(in project: String? = nil) {
-        if let project { projectId = project }
+        // A conversation's own folder (a bot's, the Aegis conversation's) is no project: keep the last one.
+        if let project, projects.contains(where: { $0.id == project }) { projectId = project }
         openHome()
     }
 
