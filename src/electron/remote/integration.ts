@@ -394,6 +394,7 @@ export function setupRemoteIPC(
     keepsSettings: keptSettings(s.provider),
     ...(taskStates.has(s.id) ? { state: taskStates.get(s.id) } : {}),
     ...(typeof s.task_number === "number" ? { number: s.task_number } : {}),
+    changeRoots: [s.cwd, s.agent_worktree_path].filter((root): root is string => !!root),
   });
   // The window says where each task stands whenever that changes (RemoteTaskStates.tsx).
   ipcMainHandle("remote-task-states", async (_event, value: unknown) => {

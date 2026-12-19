@@ -23,6 +23,7 @@ public final class CoreScript: @unchecked Sendable {
         let approvals: [String: Int]
         let role: String?
         let cards: [String]
+        let roots: [String]?
     }
 
     public init(source: String? = nil) {
@@ -96,6 +97,7 @@ public final class CoreScript: @unchecked Sendable {
         let approvals: [String: Int]
         let role: String?
         let cards: [String]
+        let roots: [String]?
     }
 
     /// The session render model for committed `messages`, named by `history` (it must
@@ -103,17 +105,18 @@ public final class CoreScript: @unchecked Sendable {
     /// changes, the messages stay in the JS context instead of crossing the bridge again.
     /// `workflows` are the ones this chat started; `approvals` count pending requests per session.
     public func renderSession(history: String, messages: [RemoteMessage], live: String?, running: Bool, status: String,
-                              workflows: [JSONValue] = [], approvals: [String: Int] = [:], role: String? = nil, cards: [String] = []) async -> SessionModel {
-        let key = RenderKey(history: history, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards)
+                              workflows: [JSONValue] = [], approvals: [String: Int] = [:], role: String? = nil, cards: [String] = [],
+                              roots: [String]? = nil) async -> SessionModel {
+        let key = RenderKey(history: history, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards, roots: roots)
         do {
             return try await run {
                 if let last = self.lastKeyed, last.key == key { return last.model }
                 let resend = self.sentHistory != history
                 let model: SessionModel
                 do {
-                    model = try self.call("renderSession", KeyedInput(key: history, messages: resend ? messages : nil, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards), as: SessionModel.self)
+                    model = try self.call("renderSession", KeyedInput(key: history, messages: resend ? messages : nil, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards, roots: roots), as: SessionModel.self)
                 } catch AegisError.message("STALE_HISTORY") where !resend {
-                    model = try self.call("renderSession", KeyedInput(key: history, messages: messages, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards), as: SessionModel.self)
+                    model = try self.call("renderSession", KeyedInput(key: history, messages: messages, live: live, running: running, status: status, workflows: workflows, approvals: approvals, role: role, cards: cards, roots: roots), as: SessionModel.self)
                 }
                 self.sentHistory = history
                 self.lastKeyed = (key, model)
