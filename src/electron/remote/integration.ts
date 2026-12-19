@@ -18,7 +18,8 @@ import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
 import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
-import { getPageStore } from "../libs/pages";
+import { getPageStore, pageFilesRoot } from "../libs/pages";
+import { pageMediaFile } from "./page-media";
 import { getDesignRepository, previewDesign } from "../design/service";
 import { remoteComment, remoteDesign } from "../../shared/remote/designs";
 import type { SessionRow } from "../types";
@@ -458,6 +459,7 @@ export function setupRemoteIPC(
         return { pages: store.list(), previews: store.previews() };
       },
       page: (id) => getPageStore().read(id),
+      pageMedia: (pageId, path) => pageMediaFile(pageFilesRoot(), pageId, path),
       attachmentReadable: attachmentCopy,
       imageReadable: savedPicture,
       computerUseFrame: (sessionId, sha256) => {

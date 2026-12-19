@@ -1,6 +1,6 @@
 // Deterministic transport/UI fixture. No provider calls or user project data.
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { crc32, deflateSync } from "node:zlib";
@@ -18,6 +18,7 @@ const {
 const {
   RemoteJournal,
 } = require("../../dist-electron/electron/remote/journal.js");
+const { pageMediaFile } = require("../../dist-electron/electron/remote/page-media.js");
 const root = mkdtempSync(join(tmpdir(), "aegis-ios-fixture-"));
 const token = randomBytes(32).toString("hex");
 const fixturePort = Number(process.env.AEGIS_FIXTURE_PORT || 8788);
@@ -385,7 +386,7 @@ const fixturePages = [
   },
   {
     id: "pg-duo", title: "iPhone Duo layout rules", parentId: null, pinned: false, revision: 9, editedBy: "claude", reviewing: true, createdAt: pageAt(120), updatedAt: pageAt(5),
-    content: "# iPhone Duo layout rules\n\nOne layout tree for every pose; the strip on the outer display holds the toolbar and the tabs.\n\n1. Never offset a view whose toolbar items sit in the strip.\n2. Scroll bars run at the screen’s edge, past the strip.\n3. The fold is a band, not a line: nothing interactive crosses it.\n",
+    content: "# iPhone Duo layout rules\n\nOne layout tree for every pose; the strip on the outer display holds the toolbar and the tabs.\n\n![The strip beside the page](<pg-duo.assets/strip shot.png>)\n\n1. Never offset a view whose toolbar items sit in the strip.\n2. Scroll bars run at the screen’s edge, past the strip.\n3. The fold is a band, not a line: nothing interactive crosses it.\n\nOpening the phone, recorded on the Mac:\n\n<video src=\"pg-duo.assets/opening.mp4\" controls></video>\n",
   },
   {
     id: "pg-strip", title: "What goes in the strip", parentId: "pg-duo", pinned: false, revision: 2, editedBy: null, reviewing: false, createdAt: pageAt(100), updatedAt: pageAt(26),
@@ -396,6 +397,15 @@ const fixturePages = [
     content: "# Relay costs\n\n| Item | Per month |\n| --- | --- |\n| Fly machine | $5.70 |\n| Bandwidth | $2.10 |\n| Push | $0 |\n",
   },
 ];
+// A page's own pictures and videos, in its media folder as the Pages editor keeps them.
+const pagesRoot = join(root, "pages");
+mkdirSync(join(pagesRoot, "pg-duo.assets"), { recursive: true });
+writeFileSync(join(pagesRoot, "pg-duo.assets", "strip shot.png"), png(932, 620, (x, y) => {
+  if (x > 760) return y > 470 && y < 600 && x > 790 && x < 900 ? [204, 125, 94] : [236, 236, 240];
+  if (y < 70) return [250, 250, 252];
+  return y % 60 < 18 && x > 40 && x < 40 + ((y * 7) % 600) ? [200, 200, 208] : [255, 255, 255];
+}));
+if (existsSync(join(root, "clip.mp4"))) copyFileSync(join(root, "clip.mp4"), join(pagesRoot, "pg-duo.assets", "opening.mp4"));
 // The Mac's designs: boards drawn as pictures, and comment threads the phone can add to.
 function boardPicture(width, height, accent, rows) {
   return png(width, height, (x, y) => {
@@ -546,6 +556,7 @@ const runtime = {
     return page ? { ...page, review: page.reviewing ? { content: "", by: page.editedBy } : null } : null;
   },
   attachmentPreview: async (path) => fixturePreview(path),
+  pageMedia: (pageId, path) => pageMediaFile(pagesRoot, pageId, path),
   history: (id) => history[id] || [],
   workflows: () => workflows.views(),
   memberSession: workflows.memberSession,

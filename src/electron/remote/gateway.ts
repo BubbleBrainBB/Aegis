@@ -145,6 +145,8 @@ export interface RemoteRuntime {
   /** The Mac's Pages and their openings; null where Pages aren't set up. */
   pages?(): { pages: PageInfo[]; previews: PagePreview[] } | null;
   page?(id: string): PageDocument | null;
+  /** A file in a page's own media folder, by the path its Markdown names; null for anything else. */
+  pageMedia?(pageId: string, path: string): { path: string; mimeType: string } | null;
   /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
   attachmentReadable?(path: string): boolean;
   /** Whether `path`, which a tool result of the session names, is a picture a phone may read. */
@@ -1087,6 +1089,36 @@ export class RemoteGateway {
         if (!this.runtime.designComment) throw new Error("UNSUPPORTED");
         const { documentId, boardId, commentId, messageId, text } = request;
         return { type: "response", id: request.id, result: this.runtime.designComment({ documentId, boardId, commentId, messageId, text }) };
+      }
+      if (request.method === "page.media") {
+        const media = this.runtime.pageMedia?.(request.pageId, request.path);
+        if (!media) throw new Error("NOT_FOUND");
+        if (request.size === "thumb") {
+          let preview = this.previews.get("page:" + media.path);
+          if (!preview) {
+            const jpeg = await this.runtime.attachmentPreview?.(media.path).catch(() => null);
+            preview = jpeg && jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES ? { mimeType: "image/jpeg", data: jpeg.toString("base64") } : { mimeType: null, data: null };
+            this.previews.set("page:" + media.path, preview);
+            if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
+          }
+          return { type: "response", id: request.id, result: preview satisfies RemoteAttachmentPreview };
+        }
+        let chunk: RemoteAttachmentChunk;
+        try {
+          const file = await open(media.path, "r");
+          try {
+            const { size } = await file.stat();
+            if (request.offset > size) throw new Error("NOT_FOUND");
+            const buffer = Buffer.alloc(Math.min(ATTACHMENT_CHUNK_BYTES, size - request.offset));
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, request.offset);
+            chunk = { data: buffer.subarray(0, bytesRead).toString("base64"), size, mimeType: media.mimeType, done: request.offset + bytesRead >= size };
+          } finally {
+            await file.close();
+          }
+        } catch {
+          throw new Error("FILE_UNAVAILABLE");
+        }
+        return { type: "response", id: request.id, result: chunk };
       }
       if (request.method === "pages.list" || request.method === "page.read") {
         const all = this.runtime.pages?.();

@@ -431,6 +431,70 @@ final class AppModel {
         }
     }
 
+    // MARK: A page's pictures and videos
+
+    @ObservationIgnored private var pagePictures: [String: UIImage] = [:]
+
+    /// A picture of what a page's Markdown names: drawn by the Mac for its own files, fetched
+    /// directly for a web address.
+    func pagePicture(pageId: String, src: String) async -> UIImage? {
+        let key = pageId + "\n" + src
+        if let known = pagePictures[key] { return known }
+        var data: Data?
+        if let url = URL(string: src), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            // A web video would come down whole just for its picture.
+            guard !["mp4", "mov", "m4v", "webm"].contains(url.pathExtension.lowercased()) else { return nil }
+            data = try? await URLSession.shared.data(from: url).0
+        } else {
+            data = try? await client.pageMediaPreview(pageId: pageId, path: src)
+        }
+        guard let data, let image = UIImage(data: data) else { return nil }
+        pagePictures[key] = image
+        return image
+    }
+
+    /// Opens a picture or video a page shows: a video plays as it comes, a picture opens in Quick Look.
+    func openPageMedia(pageId: String, src: String, video: Bool) {
+        let name = Self.safeName((src.split(separator: "/").last.map(String.init) ?? "media").removingPercentEncoding ?? "media")
+        let mac = client
+        if let url = URL(string: src), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            if video {
+                VideoPlayback.play(file: url)
+            } else {
+                Task { [weak self] in
+                    guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                    try? data.write(to: file)
+                    self?.quickLookURL = file
+                }
+            }
+            return
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if video, ["mp4", "mov", "m4v"].contains(ext) {
+            let mime = ext == "mov" ? "video/quicktime" : ext == "m4v" ? "video/x-m4v" : "video/mp4"
+            VideoPlayback.play(name: name, mimeType: mime) { offset in
+                try await mac.pageMediaChunk(pageId: pageId, path: src, offset: offset)
+            }
+            return
+        }
+        let destination = Self.attachmentCache.appendingPathComponent(Self.safeName("page-" + pageId), isDirectory: true)
+            .appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            quickLookURL = destination
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await mac.downloadPageMedia(pageId: pageId, path: src, to: destination) { _ in }
+                self?.quickLookURL = destination
+            } catch is CancellationError {
+            } catch {
+                self?.notice = "Couldn’t open \(name) from your Mac."
+            }
+        }
+    }
+
     /// One path component, whatever the Mac named it.
     private static func safeName(_ name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")

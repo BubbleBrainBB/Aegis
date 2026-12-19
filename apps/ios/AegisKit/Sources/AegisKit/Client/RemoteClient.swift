@@ -1162,17 +1162,48 @@ public final class RemoteClient {
     public static let attachmentWindow = 4
 
     /// Fetches a file attached to a message in `sessionId` into `destination`, reporting how
-    /// much has arrived (0–1). The first chunk says how large the file is; the rest come
-    /// several at a time. Cancelling the task stops it and leaves nothing behind.
+    /// much has arrived (0–1).
     public func downloadAttachment(sessionId: String, attachmentId: String, to destination: URL,
                                    progress: (Double) -> Void) async throws {
+        try await download(to: destination, progress: progress) { offset in
+            try await self.attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: offset)
+        }
+    }
+
+    /// A small JPEG of a picture or video a page shows; nil when the Mac draws none.
+    public func pageMediaPreview(pageId: String, path: String) async throws -> Data? {
+        let reply = try await request(["method": "page.media", "pageId": .string(pageId), "path": .string(path), "size": "thumb", "offset": 0],
+                                      as: RemoteAttachmentPreview.self, timeout: 30)
+        return reply.data.flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// One chunk of a picture or video a page shows, from `offset`, and the file's size.
+    public func pageMediaChunk(pageId: String, path: String, offset: Int) async throws -> (data: Data, size: Int, done: Bool) {
+        let chunk = try await request(["method": "page.media", "pageId": .string(pageId), "path": .string(path), "size": "full",
+                                       "offset": .number(Double(offset))], as: RemoteAttachmentChunk.self, timeout: 30)
+        guard let data = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+        return (data, chunk.size, chunk.done)
+    }
+
+    /// Fetches a picture or video a page shows into `destination`.
+    public func downloadPageMedia(pageId: String, path: String, to destination: URL, progress: (Double) -> Void) async throws {
+        try await download(to: destination, progress: progress) { offset in
+            try await self.pageMediaChunk(pageId: pageId, path: path, offset: offset)
+        }
+    }
+
+    /// A file fetched chunk by chunk into `destination`, reporting how much has arrived (0–1).
+    /// The first chunk says how large it is; the rest are asked for several at a time and
+    /// written in place. Cancelling the task stops it and leaves nothing behind.
+    private func download(to destination: URL, progress: (Double) -> Void,
+                          fetch: @escaping @Sendable (Int) async throws -> (data: Data, size: Int, done: Bool)) async throws {
         let partial = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).part")
         try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: partial.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: partial) }
         let handle = try FileHandle(forWritingTo: partial)
         do {
-            let first = try await attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: 0)
+            let first = try await fetch(0)
             try handle.write(contentsOf: first.data)
             let size = first.size
             let step = first.data.count
@@ -1189,7 +1220,7 @@ public final class RemoteClient {
                             next += 1
                             group.addTask {
                                 try Task.checkCancellation()
-                                let chunk = try await self.attachmentChunk(sessionId: sessionId, attachmentId: attachmentId, offset: offset)
+                                let chunk = try await fetch(offset)
                                 guard chunk.data.count == min(step, size - offset) else { throw URLError(.cannotDecodeContentData) }
                                 return (offset, chunk.data)
                             }

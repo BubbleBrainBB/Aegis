@@ -120,6 +120,11 @@ struct PageView: View {
             }
         }
         .edgeScrollBar()
+        // Its pictures and videos come from the page's own media on the Mac.
+        .environment(\.markdownMedia, MarkdownMedia(
+            picture: { [model, pageId] src in await model.pagePicture(pageId: pageId, src: src) },
+            open: { [model, pageId] src, video in model.openPageMedia(pageId: pageId, src: src, video: video) }
+        ))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task(id: pageId) { await load() }

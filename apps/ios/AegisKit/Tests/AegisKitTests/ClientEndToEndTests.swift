@@ -134,6 +134,15 @@ import Testing
         let page = try await client.page("pg-duo")
         #expect(page.reviewing && page.editedBy == "claude")
         #expect(page.markdown.hasPrefix("# iPhone Duo layout rules") && page.markdown.contains("3. The fold is a band"))
+        // Its picture, drawn by the Mac, and the picture itself; another page's media is refused.
+        let shotThumb = try await client.pageMediaPreview(pageId: "pg-duo", path: "<pg-duo.assets/strip shot.png>")
+        #expect(shotThumb?.starts(with: [0xff, 0xd8]) == true)
+        let shot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try await client.downloadPageMedia(pageId: "pg-duo", path: "pg-duo.assets/strip%20shot.png", to: shot) { _ in }
+        #expect(try Data(contentsOf: shot).starts(with: [0x89, 0x50, 0x4e, 0x47]))
+        await #expect(throws: (any Error).self) {
+            try await client.pageMediaPreview(pageId: "pg-release", path: "pg-duo.assets/strip shot.png")
+        }
 
         // Designs: the list, a design's boards and threads, a board drawn by the Mac, and a reply.
         let designs = try await client.designs()

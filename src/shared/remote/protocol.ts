@@ -187,6 +187,10 @@ export const requestSchema = z.discriminatedUnion("method", [
   // The Mac's Pages, to read: the list, and one page's Markdown from an offset.
   z.object({ id, method: z.literal("pages.list") }).strict(),
   z.object({ id, method: z.literal("page.read"), pageId: id, offset: z.number().int().nonnegative() }).strict(),
+  // A picture or video a page shows, by the path its Markdown names (`<page id>.assets/…`).
+  z
+    .object({ id, method: z.literal("page.media"), pageId: id, path: z.string().min(1).max(1024), size: z.enum(["thumb", "full"]), offset: z.number().int().nonnegative() })
+    .strict(),
   // The Mac's designs in the projects the phone may see: the list, one design with its comments,
   // a board as a picture (a thumbnail in one piece, the full board from an offset), and comments.
   z.object({ id, method: z.literal("designs.list") }).strict(),

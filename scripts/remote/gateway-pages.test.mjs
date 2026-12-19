@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { RemoteGateway } = require("../../dist-electron/electron/remote/gateway.js");
 const { RemoteJournal } = require("../../dist-electron/electron/remote/journal.js");
 const { PAGE_CHUNK_CHARS } = require("../../dist-electron/shared/remote/pages.js");
+const { ATTACHMENT_CHUNK_BYTES: ATTACH } = require("../../dist-electron/shared/remote/protocol.js");
 
 const info = (id, extra = {}) => ({ id, title: id, parentId: null, pinned: false, revision: 1, editedBy: null, reviewing: false, createdAt: 1, updatedAt: 1, ...extra });
 // A long page whose first chunk would end in the middle of an emoji.
@@ -68,6 +69,46 @@ assert.ok((await ask({ method: "page.read", pageId: "gone", offset: 0 })).error,
 assert.equal((await ask({ method: "pages.list" }, "attacker")).error, "UNAUTHORIZED");
 pages = null;
 assert.ok((await ask({ method: "pages.list" })).error, "a Mac without Pages says so");
+
+
+// A page's pictures and videos: only files in its own media folder.
+{
+  const { mkdirSync, writeFileSync, symlinkSync, realpathSync } = await import("node:fs");
+  const { pageMediaFile } = require("../../dist-electron/electron/remote/page-media.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "aegis-page-media-")));
+  mkdirSync(join(root, "pg1.assets"));
+  mkdirSync(join(root, "pg2.assets"));
+  writeFileSync(join(root, "pg1.assets", "shot one.png"), "png");
+  writeFileSync(join(root, "pg1.assets", "clip.mp4"), Buffer.alloc(ATTACH + 5, 1));
+  writeFileSync(join(root, "pg2.assets", "other.png"), "png");
+  writeFileSync(join(root, "secret.png"), "png");
+  symlinkSync(join(root, "secret.png"), join(root, "pg1.assets", "link.png"));
+  assert.deepEqual(pageMediaFile(root, "pg1", "<pg1.assets/shot one.png>"), { path: join(root, "pg1.assets", "shot one.png"), mimeType: "image/png" });
+  assert.equal(pageMediaFile(root, "pg1", "pg1.assets/shot%20one.png")?.mimeType, "image/png");
+  assert.equal(pageMediaFile(root, "pg1", "./pg1.assets/clip.mp4")?.mimeType, "video/mp4");
+  assert.equal(pageMediaFile(root, "pg1", "pg2.assets/other.png"), null, "another page's media");
+  assert.equal(pageMediaFile(root, "pg1", "pg1.assets/../secret.png"), null, "out of the folder");
+  assert.equal(pageMediaFile(root, "pg1", "pg1.assets/link.png"), null, "a link out of the folder");
+  assert.equal(pageMediaFile(root, "pg1", "pg1.assets/missing.png"), null);
+  assert.equal(pageMediaFile(root, "pg1", "pg1.md"), null, "not a picture or video");
+
+  pages = { pages: [], previews: [] };
+  runtime.pageMedia = (pageId, path) => pageMediaFile(root, pageId, path);
+  runtime.attachmentPreview = async () => Buffer.from("jpeg");
+  const thumb = (await ask({ method: "page.media", pageId: "pg1", path: "pg1.assets/shot one.png", size: "thumb", offset: 0 })).result;
+  assert.equal(Buffer.from(thumb.data, "base64").toString(), "jpeg");
+  let size = 0;
+  for (let offset = 0; ; ) {
+    const r = (await ask({ method: "page.media", pageId: "pg1", path: "pg1.assets/clip.mp4", size: "full", offset })).result;
+    assert.equal(r.mimeType, "video/mp4");
+    const piece = Buffer.from(r.data, "base64");
+    offset += piece.length;
+    size = r.size;
+    if (r.done) { assert.equal(offset, size); break; }
+  }
+  assert.equal(size, ATTACH + 5);
+  assert.ok((await ask({ method: "page.media", pageId: "pg1", path: "pg2.assets/other.png", size: "full", offset: 0 })).error);
+}
 
 gateway.close();
 console.log("gateway-pages: ok");

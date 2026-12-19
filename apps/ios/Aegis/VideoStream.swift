@@ -110,8 +110,12 @@ enum VideoPlayback {
     }
 
     static func play(_ attachment: Attachment, fetch: @escaping (Int) async throws -> (data: Data, size: Int, done: Bool)) {
-        let source = AttachmentStream(mimeType: attachment.mimeType ?? "video/mp4", fetch: fetch)
-        let ext = (attachment.name as NSString).pathExtension
+        play(name: attachment.name, mimeType: attachment.mimeType ?? "video/mp4", fetch: fetch)
+    }
+
+    static func play(name: String, mimeType: String, fetch: @escaping (Int) async throws -> (data: Data, size: Int, done: Bool)) {
+        let source = AttachmentStream(mimeType: mimeType, fetch: fetch)
+        let ext = (name as NSString).pathExtension
         var url = URLComponents()
         url.scheme = AttachmentStream.scheme
         url.host = "attachment"

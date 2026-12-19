@@ -41,6 +41,8 @@ indirect enum MarkdownBlock {
     case quote([MarkdownBlock])
     case table(header: [AttributedString], rows: [[AttributedString]])
     case rule
+    /// A picture on a line of its own, or a `<video>` block: what `src` names, loaded by the view's `markdownMedia`.
+    case media(src: String, alt: String, video: Bool)
 }
 
 enum MarkdownBlocks {
@@ -71,6 +73,93 @@ enum MarkdownBlocks {
         let hit = cache[text]
         lock.unlock()
         if let hit { return hit }
+        var blocks: [MarkdownBlock] = []
+        for segment in mediaSegments(text) {
+            switch segment {
+            case .text(let markdown): blocks += parseText(markdown)
+            case .media(let src, let alt, let video): blocks.append(.media(src: src, alt: alt, video: video))
+            }
+        }
+        lock.lock()
+        if cache[text] == nil {
+            cache[text] = blocks
+            order.append(text)
+            if order.count > limit {
+                let old = order.prefix(limit / 4)
+                for key in old { cache[key] = nil }
+                order.removeFirst(old.count)
+            }
+        }
+        lock.unlock()
+        return blocks
+    }
+
+    private enum Segment { case text(String), media(String, String, Bool) }
+
+    /// The text split around pictures on lines of their own and `<video>` blocks, as the
+    /// desktop's Pages editor writes them; none are looked for inside fenced code.
+    private static func mediaSegments(_ text: String) -> [Segment] {
+        guard text.contains("![") || text.contains("<video") else { return [.text(text)] }
+        var segments: [Segment] = []
+        var pending: [Substring] = []
+        var fenced = false
+        var video: [Substring]?
+        func flush() {
+            if !pending.isEmpty { segments.append(.text(pending.joined(separator: "\n"))) }
+            pending = []
+        }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if var open = video {
+                open.append(line)
+                if trimmed.contains("</video") {
+                    if let src = videoSource(open.joined(separator: " ")) { segments.append(.media(src, "", true)) }
+                    video = nil
+                } else {
+                    video = open
+                }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fenced.toggle() }
+            if !fenced, trimmed.hasPrefix("<video") {
+                flush()
+                if trimmed.contains("</video") || trimmed.hasSuffix("/>") {
+                    if let src = videoSource(trimmed) { segments.append(.media(src, "", true)) }
+                } else {
+                    video = [line]
+                }
+                continue
+            }
+            if !fenced, let (alt, src) = imageLine(trimmed) {
+                flush()
+                let ext = (src.split(separator: "?").first.map(String.init) ?? src).lowercased()
+                let isVideo = [".mp4", ".mov", ".m4v", ".webm"].contains { ext.hasSuffix($0) }
+                segments.append(.media(src, alt, isVideo))
+                continue
+            }
+            pending.append(line)
+        }
+        if let open = video { pending += open }
+        flush()
+        return segments
+    }
+
+    /// `![alt](src)` or `![alt](<src with spaces>)`, alone on its line.
+    private static func imageLine(_ line: String) -> (String, String)? {
+        guard line.hasPrefix("!["), line.hasSuffix(")"),
+              let match = line.firstMatch(of: /^!\[([^\]]*)\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)$/) else { return nil }
+        var src = String(match.2)
+        if src.hasPrefix("<") { src = String(src.dropFirst().dropLast()) }
+        return (String(match.1), src)
+    }
+
+    /// The `src` of a `<video>` element or of its first `<source>`.
+    private static func videoSource(_ html: String) -> String? {
+        guard let match = html.firstMatch(of: /\ssrc\s*=\s*["']([^"']+)["']/) else { return nil }
+        return String(match.1)
+    }
+
+    private static func parseText(_ text: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .full,
@@ -90,19 +179,7 @@ enum MarkdownBlocks {
                 runs.append((path, piece))
             }
         }
-        let blocks = build(runs.map { ($0.path.reversed(), $0.text) })
-        lock.lock()
-        if cache[text] == nil {
-            cache[text] = blocks
-            order.append(text)
-            if order.count > limit {
-                let old = order.prefix(limit / 4)
-                for key in old { cache[key] = nil }
-                order.removeFirst(old.count)
-            }
-        }
-        lock.unlock()
-        return blocks
+        return build(runs.map { ($0.path.reversed(), $0.text) })
     }
 
     /// Builds blocks from runs whose paths are outermost-first.
@@ -268,6 +345,8 @@ private struct BlockView: View {
             }
         case .rule:
             Rectangle().fill(Color.hair).frame(height: 0.5).padding(.vertical, 6)
+        case .media(let src, let alt, let video):
+            MarkdownMediaView(src: src, alt: alt, video: video)
         }
     }
 
@@ -335,5 +414,66 @@ private struct BlockView: View {
             }
         }
         return text
+    }
+}
+
+/// How a Markdown view gets the pictures and videos its text names: their pictures, and opening
+/// one to look at or play. Without it they show as a line naming them.
+struct MarkdownMedia {
+    let picture: @MainActor (String) async -> UIImage?
+    let open: @MainActor (String, Bool) -> Void
+}
+
+struct MarkdownMediaKey: EnvironmentKey { static let defaultValue: MarkdownMedia? = nil }
+extension EnvironmentValues {
+    var markdownMedia: MarkdownMedia? {
+        get { self[MarkdownMediaKey.self] }
+        set { self[MarkdownMediaKey.self] = newValue }
+    }
+}
+
+/// A picture as wide as the text (a video's with a play button); tapping opens it.
+private struct MarkdownMediaView: View {
+    @Environment(\.markdownMedia) private var media
+    let src: String
+    let alt: String
+    let video: Bool
+    @State private var picture: UIImage?
+    @State private var looked = false
+
+    var body: some View {
+        if let media {
+            Button { media.open(src, video) } label: {
+                ZStack {
+                    if let picture {
+                        Image(uiImage: picture).resizable().scaledToFit()
+                    } else {
+                        Color.fill2.frame(height: 180)
+                            .overlay {
+                                if looked { Image(systemName: video ? "film" : "photo").font(.app(24)).foregroundStyle(Color.text3) }
+                                else { ProgressView() }
+                            }
+                    }
+                    if video {
+                        Image(systemName: "play.fill").font(.app(18)).foregroundStyle(.white)
+                            .frame(width: 48, height: 48).background(.black.opacity(0.45), in: .circle)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: 420)
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hair, lineWidth: 0.5))
+                .contentShape(.rect(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(alt.isEmpty ? (video ? "Video" : "Picture") : alt)
+            .accessibilityHint(video ? "Plays the video" : "Opens the picture")
+            .task(id: src) {
+                picture = await media.picture(src)
+                looked = true
+            }
+        } else {
+            Label(alt.isEmpty ? (video ? "Video" : "Picture") : alt, systemImage: video ? "film" : "photo")
+                .font(.app(14)).foregroundStyle(Color.text2)
+        }
     }
 }
