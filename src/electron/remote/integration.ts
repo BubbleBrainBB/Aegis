@@ -15,7 +15,6 @@ import { parseTurnReport } from "../../shared/turn-report";
 import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import { parseAccent, sameAccent } from "../../shared/remote/accent";
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
 import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
 import { getPageStore, pageFilesRoot } from "../libs/pages";
@@ -35,6 +34,7 @@ import { getMimoModelConfig } from "../libs/mimo-cli";
 import { getMinimaxModelConfig, getMinimaxThinkingEfforts } from "../libs/minimax-cli";
 import { getAntigravityModelConfig, getAntigravityThoughtLevels } from "../libs/antigravity-cli";
 import { importAttachmentBytes } from "../libs/file-attachments";
+import { attachmentPreview, fittedJpeg } from "./attachment-preview";
 import { composerCapabilities } from "./capabilities";
 import { isRemoteSessionId, RemoteHostBridge, type SavedHosts } from "./host-bridge";
 export { codexReferences } from "./capabilities";
@@ -212,28 +212,6 @@ function savedPicture(path: string): boolean {
   }
 }
 
-/**
- * A JPEG of an attachment small enough for one message: macOS draws pictures, a video's
- * frame and a document's first page. Elsewhere only pictures have one.
- */
-async function attachmentPreview(path: string): Promise<Buffer | null> {
-  const size = { width: ATTACHMENT_PREVIEW_PIXELS, height: ATTACHMENT_PREVIEW_PIXELS };
-  // Quick Look can stall on a file it struggles with; the phone then shows the file's name.
-  const stalled = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000).unref());
-  let image = await Promise.race([nativeImage.createThumbnailFromPath(path, size).catch(() => null), stalled]);
-  if (!image || image.isEmpty()) {
-    const full = nativeImage.createFromPath(path);
-    if (full.isEmpty()) return null;
-    const { width, height } = full.getSize();
-    const scale = Math.min(1, ATTACHMENT_PREVIEW_PIXELS / Math.max(width, height));
-    image = full.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
-  }
-  for (const quality of [80, 65, 50]) {
-    const jpeg = image.toJPEG(quality);
-    if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) return jpeg;
-  }
-  return null;
-}
 export function closeRemoteGateway() {
   gateway?.close();
   hostBridge?.close();
@@ -379,12 +357,9 @@ export function setupRemoteIPC(
     let image: { mimeType: string; bytes: Buffer } = { mimeType: "image/png", bytes: png };
     if (!full) {
       // A thumbnail in one message: a JPEG, smaller until it fits.
-      const picture = nativeImage.createFromBuffer(png);
-      for (const quality of [80, 65, 50]) {
-        const jpeg = picture.toJPEG(quality);
-        image = { mimeType: "image/jpeg", bytes: jpeg };
-        if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) break;
-      }
+      const jpeg = fittedJpeg(nativeImage.createFromBuffer(png));
+      if (!jpeg) return null;
+      image = { mimeType: "image/jpeg", bytes: jpeg };
     }
     drawn.set(key, image);
     if (drawn.size > 48) drawn.delete(drawn.keys().next().value!);
