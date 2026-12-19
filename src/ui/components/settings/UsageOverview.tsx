@@ -155,9 +155,6 @@ function DailyCost({ overview, logoFor }: { overview: UsageOverview; logoFor(pro
         </div>
         <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="relative h-[170px] border-b border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)]" onMouseLeave={() => setHovered(null)}>
-            {ticks.map((tick) => (
-              <span key={tick} className="absolute inset-x-0 border-t border-[var(--border)]" style={{ bottom: `${(tick / top) * 100}%` }} aria-hidden="true" />
-            ))}
             {/* Stretched to the plot; strokes keep their width. Drawn back to front, so the agent that costs most is on top. */}
             <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
               {[...lines].reverse().map((line) => {
