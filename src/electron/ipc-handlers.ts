@@ -20,6 +20,7 @@ import { setFollowUpSessionCheck } from './libs/follow-up/registry';
 import { setFollowUpToolEntry } from './libs/follow-up/tool';
 import { setTurnReportEntry } from './libs/turn-report-tool';
 import { parseTurnReport, type TurnReport } from '../shared/turn-report';
+import { hasLiveWidgetBlock } from '../shared/live-widget';
 import { setShortcutCaptureActive } from './libs/keyboard-shortcuts';
 import { getSystemFonts, getSystemFontFamilies } from './libs/system-fonts';
 import { getAppPreferences, setAppPreferences, getTerminalShellOptions, trackTaskPowerState } from './libs/app-preferences';
@@ -1950,21 +1951,16 @@ const LIVE_WIDGET_PREVIEW_INTENT_PATTERN =
 const LIVE_WIDGET_FOLLOWUP_PATTERN =
   /(?:continue|iterate|refine|tweak|adjust|improve|polish|update|modify|继续|接着|再改|优化|调整|微调|完善).*(?:widget|preview|component|demo|card|这个预览|这个组件|这个卡片)|(?:widget|preview|component|demo|card|这个预览|这个组件|这个卡片).*(?:continue|iterate|refine|tweak|adjust|improve|polish|update|modify|继续|接着|再改|优化|调整|微调|完善)/i;
 
+// A conversation has a live preview once a message holds a finished block.
+// The tag's name alone is not one: a reply that explains the feature, or a
+// tool result that read its source, would otherwise count as history.
 function streamMessageContainsLiveWidget(message: StreamMessage): boolean {
   if (message.type === 'user_prompt') {
-    return message.prompt.includes('<aegis-widget');
+    return hasLiveWidgetBlock(message.prompt);
   }
 
   if (message.type === 'assistant' || message.type === 'user') {
-    return message.message.content.some((block) => {
-      if (block.type === 'text') {
-        return block.text.includes('<aegis-widget');
-      }
-      if (block.type === 'tool_result') {
-        return block.content.includes('<aegis-widget');
-      }
-      return false;
-    });
+    return message.message.content.some((block) => block.type === 'text' && hasLiveWidgetBlock(block.text));
   }
 
   return false;
