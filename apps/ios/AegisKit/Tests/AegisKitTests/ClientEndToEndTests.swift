@@ -135,6 +135,16 @@ import Testing
         #expect(page.reviewing && page.editedBy == "claude")
         #expect(page.markdown.hasPrefix("# iPhone Duo layout rules") && page.markdown.contains("3. The fold is a band"))
 
+        // Designs: the list, a design's boards and threads, a board drawn by the Mac, and a reply.
+        let designs = try await client.designs()
+        #expect(designs.first?.id == "des-duo" && designs.first?.coverBoardId == "b-home")
+        let design = try await client.design("des-duo")
+        #expect(design.boards.map(\.id) == ["b-home", "b-pages", "b-wide"] && design.pages.count == 2)
+        let picture = try await client.designImage(documentId: "des-duo", boardId: "b-home", full: true)
+        #expect(picture.starts(with: [0x89, 0x50, 0x4e, 0x47]))
+        let thread = try await client.designComment(documentId: "des-duo", boardId: "b-home", commentId: "dc-1", text: "Looks right now")
+        #expect(thread.messages.last?.text == "Looks right now" && thread.messages.count == 3)
+
         // A file of several chunks, fetched a few at a time and put back in order.
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("aegis-e2e-\(port)-build.log")
         try await client.downloadAttachment(sessionId: "media", attachmentId: "att-build.log", to: log) { _ in }

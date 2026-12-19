@@ -1096,6 +1096,37 @@ public final class RemoteClient {
         return reply.data.flatMap { Data(base64Encoded: $0) }
     }
 
+    /// Designs in the projects this phone may see, newest first.
+    public func designs() async throws -> [RemoteDesignSummary] {
+        try await request(["method": "designs.list"], as: [RemoteDesignSummary].self, timeout: 60)
+    }
+
+    public func design(_ id: String) async throws -> RemoteDesign {
+        try await request(["method": "design.read", "documentId": .string(id)], as: RemoteDesign.self, timeout: 30)
+    }
+
+    /// A board drawn by the Mac: a JPEG thumbnail, or the whole board as a PNG, piece by piece.
+    public func designImage(documentId: String, boardId: String, full: Bool) async throws -> Data {
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            let chunk = try await request(["method": "design.image", "documentId": .string(documentId), "boardId": .string(boardId),
+                                           "size": .string(full ? "full" : "thumb"), "offset": .number(Double(data.count))],
+                                          as: RemoteAttachmentChunk.self, timeout: 60)
+            guard let piece = Data(base64Encoded: chunk.data) else { throw URLError(.cannotDecodeContentData) }
+            data.append(piece)
+            if chunk.done || piece.isEmpty { return data }
+        }
+    }
+
+    /// The person's comment on a board, or a reply in a thread when `commentId` is given.
+    public func designComment(documentId: String, boardId: String, commentId: String?, text: String) async throws -> RemoteDesignComment {
+        var payload: [String: JSONValue] = ["method": "design.comment", "documentId": .string(documentId), "boardId": .string(boardId),
+                                            "messageId": .string(UUID().uuidString.lowercased()), "text": .string(text)]
+        if let commentId { payload["commentId"] = .string(commentId) }
+        return try await request(payload, as: RemoteDesignComment.self, timeout: 30)
+    }
+
     /// The Mac's Pages, pinned first, then the ones changed last.
     public func pages() async throws -> [RemotePageSummary] {
         try await request(["method": "pages.list"], as: [RemotePageSummary].self, timeout: 30)

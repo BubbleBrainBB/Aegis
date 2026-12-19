@@ -328,6 +328,56 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public let members: [RemoteSession]?
 }
 
+/// A design in `designs.list`, newest first.
+public struct RemoteDesignSummary: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let updatedAt: Double
+    public let boardCount: Int
+    public let openComments: Int
+    public let project: String?
+    public let coverBoardId: String?
+}
+
+public struct RemoteDesignMessage: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let author: String
+    public let fromAgent: Bool
+    public let text: String
+    public let createdAt: Double
+}
+
+public struct RemoteDesignComment: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let boardId: String
+    /// open, working (an agent is on it) or resolved.
+    public let status: String
+    public let messages: [RemoteDesignMessage]
+    public let updatedAt: Double
+}
+
+/// `design.read`: a design's pages and boards, and its comments.
+public struct RemoteDesign: Decodable, Equatable, Sendable, Identifiable {
+    public struct Page: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+    public struct Board: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        public let width: Double
+        public let height: Double
+        public let pageId: String?
+        public let contentRevision: Int
+    }
+    public let id: String
+    public let title: String
+    public let updatedAt: Double
+    public let pages: [Page]
+    public let boards: [Board]
+    public var comments: [RemoteDesignComment]
+}
+
 /// A page in `pages.list`: pinned first, then the ones changed last.
 public struct RemotePageSummary: Decodable, Equatable, Sendable, Identifiable {
     public let id: String

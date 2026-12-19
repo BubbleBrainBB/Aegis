@@ -30,6 +30,9 @@ import {
   type RemoteProject,
   type RemoteState,
   type RemoteAccent,
+  type RemoteDesign,
+  type RemoteDesignComment,
+  type RemoteDesignSummary,
   type RemoteAttachmentChunk,
   type RemoteAttachmentPreview,
   type CommandResult,
@@ -131,6 +134,14 @@ export interface RemoteRuntime {
   bots?(): RemoteBotSources | null;
   /** The theme's accent; null until the window has said. */
   accent?(): RemoteAccent | null;
+  /** Designs in the projects the phone may see, newest first; null where Design isn't set up. */
+  designs?(): RemoteDesignSummary[] | null;
+  /** A design the phone may see, or null. */
+  design?(documentId: string): RemoteDesign | null;
+  /** A board as a picture: a JPEG thumbnail, or the full board as a PNG; null for a board the phone may not see. */
+  designImage?(documentId: string, boardId: string, size: "thumb" | "full"): Promise<{ mimeType: string; bytes: Buffer } | null>;
+  /** The person's comment on a board, or reply in a thread, from the phone. */
+  designComment?(input: { documentId: string; boardId: string; commentId?: string; messageId: string; text: string }): RemoteDesignComment;
   /** The Mac's Pages and their openings; null where Pages aren't set up. */
   pages?(): { pages: PageInfo[]; previews: PagePreview[] } | null;
   page?(id: string): PageDocument | null;
@@ -1050,6 +1061,32 @@ export class RemoteGateway {
           throw new Error(/^[A-Z_]+$/.test(code) ? code : "FILE_UNAVAILABLE");
         }
         return { type: "response", id: request.id, result };
+      }
+      if (request.method === "designs.list") {
+        const designs = this.runtime.designs?.();
+        if (!designs) throw new Error("UNSUPPORTED");
+        return { type: "response", id: request.id, result: designs };
+      }
+      if (request.method === "design.read") {
+        const design = this.runtime.design?.(request.documentId);
+        if (!design) throw new Error("NOT_FOUND");
+        return { type: "response", id: request.id, result: design };
+      }
+      if (request.method === "design.image") {
+        const image = await this.runtime.designImage?.(request.documentId, request.boardId, request.size);
+        if (!image) throw new Error("NOT_FOUND");
+        if (request.offset > image.bytes.length) throw new Error("NOT_FOUND");
+        const piece = image.bytes.subarray(request.offset, request.offset + ATTACHMENT_CHUNK_BYTES);
+        return {
+          type: "response",
+          id: request.id,
+          result: { data: piece.toString("base64"), size: image.bytes.length, mimeType: image.mimeType, done: request.offset + piece.length >= image.bytes.length },
+        };
+      }
+      if (request.method === "design.comment") {
+        if (!this.runtime.designComment) throw new Error("UNSUPPORTED");
+        const { documentId, boardId, commentId, messageId, text } = request;
+        return { type: "response", id: request.id, result: this.runtime.designComment({ documentId, boardId, commentId, messageId, text }) };
       }
       if (request.method === "pages.list" || request.method === "page.read") {
         const all = this.runtime.pages?.();

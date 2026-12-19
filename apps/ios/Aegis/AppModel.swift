@@ -63,6 +63,14 @@ final class AppModel {
     /// The pages opened in Pages, by id, and the list they came from.
     var pagesPath: [String] = []
     var pageList: [RemotePageSummary]?
+    /// Where Design is: a design, then one of its boards.
+    enum DesignRoute: Hashable { case design(String), board(design: String, board: String) }
+    var designPath: [DesignRoute] = []
+    var designList: [RemoteDesignSummary]?
+    /// Designs opened, by id, kept so a board's page and its comments share one copy.
+    var openDesigns: [String: RemoteDesign] = [:]
+    /// Boards the Mac drew, by design, board, content revision and size.
+    @ObservationIgnored var boardPictures: [String: UIImage] = [:]
     /// A page was pushed while the full-screen list was open.
     @ObservationIgnored private var listUnderPush = false
     /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.

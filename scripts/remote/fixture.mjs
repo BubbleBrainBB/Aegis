@@ -396,6 +396,40 @@ const fixturePages = [
     content: "# Relay costs\n\n| Item | Per month |\n| --- | --- |\n| Fly machine | $5.70 |\n| Bandwidth | $2.10 |\n| Push | $0 |\n",
   },
 ];
+// The Mac's designs: boards drawn as pictures, and comment threads the phone can add to.
+function boardPicture(width, height, accent, rows) {
+  return png(width, height, (x, y) => {
+    if (x > width - 70) return x > width - 56 && x < width - 14 && (y - 30) % 60 < 40 && y > 30 && y < 30 + 60 * 3 ? [236, 236, 240] : [248, 248, 250];
+    if (y < 70) return x > 24 && x < 24 + width * 0.3 && y > 26 && y < 48 ? [20, 20, 22] : [255, 255, 255];
+    const row = Math.floor((y - 70) / 44);
+    if (row < rows && (y - 70) % 44 > 10 && (y - 70) % 44 < 34) {
+      if (x > 24 && x < 44) return accent;
+      if (x > 56 && x < 56 + (width - 170) * (0.45 + ((row * 37) % 40) / 100)) return [205, 205, 212];
+    }
+    return [255, 255, 255];
+  });
+}
+const designNow = Date.now();
+const fixtureDesign = {
+  id: "des-duo",
+  title: "Aegis iOS · iPhone Duo",
+  updatedAt: designNow - 3600_000,
+  pages: [{ id: "page-1", name: "Outer display" }, { id: "page-2", name: "Inner display" }],
+  boards: [
+    { id: "b-home", name: "Home tab", width: 466, height: 678, pageId: "page-1", contentRevision: 3, picture: boardPicture(466, 678, [178, 74, 6], 9) },
+    { id: "b-pages", name: "Pages tab", width: 466, height: 678, pageId: "page-1", contentRevision: 2, picture: boardPicture(466, 678, [79, 70, 229], 6) },
+    { id: "b-wide", name: "Open, sidebar docked", width: 951, height: 669, pageId: "page-2", contentRevision: 1, picture: boardPicture(951, 669, [19, 120, 74], 8) },
+  ],
+};
+const designComments = [
+  {
+    id: "dc-1", boardId: "b-home", status: "open", updatedAt: designNow - 2 * 3600_000,
+    messages: [
+      { id: "dm-1", author: "You", fromAgent: false, text: "The tabs should sit at the bottom of the strip, under the page's own buttons.", createdAt: designNow - 3 * 3600_000 },
+      { id: "dm-2", author: "Claude", fromAgent: true, text: "Moved them down; the back button stays at the top.", createdAt: designNow - 2 * 3600_000 },
+    ],
+  },
+];
 // A picture of an attachment, as the Mac's Quick Look would draw one: a video's frame,
 // a PDF's page, a picture made smaller. (qlmanage itself can hang without a window server.)
 function fixturePreview(path) {
@@ -483,6 +517,26 @@ const runtime = {
   accent: () => ({ light: "#cc7d5e", dark: "#cc7d5e" }),
   attachmentReadable: (path) => path.startsWith(attachmentDir + "/"),
   imageReadable: (path) => path.startsWith(root + "/") && path.endsWith(".png"),
+  designs: () => [{
+    id: fixtureDesign.id, title: fixtureDesign.title, updatedAt: fixtureDesign.updatedAt, boardCount: fixtureDesign.boards.length,
+    openComments: designComments.filter((c) => c.status !== "resolved").length, project: null, coverBoardId: "b-home",
+  }],
+  design: (id) => id === fixtureDesign.id ? {
+    id: fixtureDesign.id, title: fixtureDesign.title, updatedAt: fixtureDesign.updatedAt, pages: fixtureDesign.pages,
+    boards: fixtureDesign.boards.map(({ picture, ...board }) => board), comments: designComments,
+  } : null,
+  designImage: async (id, boardId) => {
+    const board = id === fixtureDesign.id && fixtureDesign.boards.find((b) => b.id === boardId);
+    return board ? { mimeType: "image/png", bytes: board.picture } : null;
+  },
+  designComment: ({ boardId, commentId, messageId, text }) => {
+    const message = { id: messageId, author: "You", fromAgent: false, text, createdAt: Date.now() };
+    let thread = designComments.find((c) => c.id === commentId);
+    if (!thread) designComments.push((thread = { id: messageId, boardId, status: "open", updatedAt: Date.now(), messages: [] }));
+    if (!thread.messages.some((m) => m.id === messageId)) thread.messages.push(message);
+    thread.updatedAt = Date.now();
+    return thread;
+  },
   pages: () => ({
     pages: fixturePages.map(({ content, ...info }) => info),
     previews: fixturePages.map((p) => ({ id: p.id, opening: p.content.slice(0, 1200) })),

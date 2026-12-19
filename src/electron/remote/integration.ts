@@ -12,13 +12,15 @@ import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
-import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
+import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_PREVIEW_PIXELS } from "../../shared/remote/protocol";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
 import { resolveComputerUseArtifact } from "../libs/codex-computer-use";
 import { getPageStore } from "../libs/pages";
+import { getDesignRepository, previewDesign } from "../design/service";
+import { remoteComment, remoteDesign } from "../../shared/remote/designs";
 import type { SessionRow } from "../types";
 import type { WorkflowAction, WorkflowActionResult, WorkflowRunView } from "../../shared/workflow";
 import type { ClientEvent, ServerEvent } from "../../shared/types";
@@ -315,6 +317,92 @@ export function setupRemoteIPC(
       ...(projects.has(path) ? {} : { chat: true }),
     }));
   };
+  // Designs in the projects the phone lists (not a chat's own folder): the list, one design,
+  // its boards as pictures, and the person's comments. A design is read and drawn through the
+  // chat that made it, which may always read it.
+  const designProjects = () =>
+    new Map(listProjects().filter((p) => !p.chat).map((p) => [p.path.replace(/[\\/]+$/, ""), p.name]));
+  // Every design's summary reads the design: kept half a minute, as a board's picture comes in many requests.
+  let designList: { at: number; list: ReturnType<ReturnType<typeof getDesignRepository>["listAll"]> } | null = null;
+  const allDesigns = () => {
+    if (!designList || Date.now() - designList.at > 30_000) designList = { at: Date.now(), list: getDesignRepository().listAll(1000) };
+    return designList.list;
+  };
+  const designHead = (documentId: string) => {
+    const summary = allDesigns().find((d) => d.id === documentId);
+    if (!summary || summary.kind === "project" || !summary.project || !designProjects().has(summary.project)) return null;
+    return summary;
+  };
+  const designs = (): RemoteDesignSummary[] => {
+    const repo = getDesignRepository();
+    const projects = designProjects();
+    const several = projects.size > 1;
+    designList = null;
+    return allDesigns()
+      .slice(0, 200)
+      .filter((d) => d.kind !== "project" && d.project && projects.has(d.project))
+      .map((d) => {
+        const doc = repo.read(d.sessionId, d.id);
+        const cover = [...doc.boards].sort((a, b) => a.y - b.y || a.x - b.x)[0];
+        return {
+          id: d.id,
+          title: d.title,
+          updatedAt: d.updatedAt,
+          boardCount: d.boardCount,
+          openComments: repo.comments(d.sessionId, d.id).filter((c) => c.status !== "resolved").length,
+          project: several ? (projects.get(d.project!) ?? null) : null,
+          coverBoardId: cover?.id ?? null,
+        };
+      });
+  };
+  const design = (documentId: string): RemoteDesign | null => {
+    const head = designHead(documentId);
+    if (!head) return null;
+    const repo = getDesignRepository();
+    return remoteDesign(repo.read(head.sessionId, documentId), repo.comments(head.sessionId, documentId));
+  };
+  // A drawn board is kept until it changes: the key holds its content revision.
+  const drawn = new Map<string, { mimeType: string; bytes: Buffer }>();
+  const designImage = async (documentId: string, boardId: string, size: "thumb" | "full") => {
+    const head = designHead(documentId);
+    if (!head) return null;
+    const doc = getDesignRepository().read(head.sessionId, documentId);
+    const board = doc.boards.find((b) => b.id === boardId);
+    if (!board) return null;
+    const key = `${documentId}:${boardId}:${board.contentRevision}:${size}`;
+    const known = drawn.get(key);
+    if (known) return known;
+    const full = size === "full";
+    const preview = await previewDesign(head.sessionId, documentId, boardId, doc.revision, undefined, full ? 2400 : 640, full ? 2 : 1, false);
+    const png = Buffer.from(preview.dataUrl.split(",")[1] ?? "", "base64");
+    let image: { mimeType: string; bytes: Buffer } = { mimeType: "image/png", bytes: png };
+    if (!full) {
+      // A thumbnail in one message: a JPEG, smaller until it fits.
+      const picture = nativeImage.createFromBuffer(png);
+      for (const quality of [80, 65, 50]) {
+        const jpeg = picture.toJPEG(quality);
+        image = { mimeType: "image/jpeg", bytes: jpeg };
+        if (jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES) break;
+      }
+    }
+    drawn.set(key, image);
+    if (drawn.size > 48) drawn.delete(drawn.keys().next().value!);
+    return image;
+  };
+  const designComment = (input: { documentId: string; boardId: string; commentId?: string; messageId: string; text: string }): RemoteDesignComment => {
+    const head = designHead(input.documentId);
+    if (!head) throw new Error("NOT_FOUND");
+    const repo = getDesignRepository();
+    const author = { kind: "user" as const };
+    if (input.commentId)
+      return remoteComment(repo.reply(head.sessionId, { documentId: input.documentId, commentId: input.commentId, id: input.messageId, text: input.text, author }));
+    const doc = repo.read(head.sessionId, input.documentId);
+    const board = doc.boards.find((b) => b.id === input.boardId);
+    if (!board) throw new Error("NOT_FOUND");
+    return remoteComment(
+      repo.comment(head.sessionId, { documentId: input.documentId, boardId: board.id, contentRevision: board.contentRevision, text: input.text, anchor: {}, id: input.messageId, author }),
+    );
+  };
   const toRemoteSession = (s: SessionRow): RemoteSession => ({
     id: s.id,
     projectId: projectId(s.project_cwd || s.cwd!),
@@ -361,6 +449,10 @@ export function setupRemoteIPC(
       ...(process.env.AEGIS_REMOTE_LAN === "0" ? { lan: false as const } : {}),
       projects: listProjects,
       accent: () => accent,
+      designs,
+      design,
+      designImage,
+      designComment,
       pages: () => {
         const store = getPageStore();
         return { pages: store.list(), previews: store.previews() };

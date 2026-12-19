@@ -49,6 +49,43 @@ export interface RemoteAttachmentPreview {
   mimeType: string | null;
   data: string | null;
 }
+/** A design in `designs.list`, newest first. */
+export interface RemoteDesignSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+  boardCount: number;
+  /** Threads not resolved yet. */
+  openComments: number;
+  /** The project's name, when the phone lists several. */
+  project: string | null;
+  /** The board its card shows. */
+  coverBoardId: string | null;
+}
+export interface RemoteDesignMessage {
+  id: string;
+  /** "You" for the person, else the agent's name. */
+  author: string;
+  fromAgent: boolean;
+  text: string;
+  createdAt: number;
+}
+export interface RemoteDesignComment {
+  id: string;
+  boardId: string;
+  status: "open" | "working" | "resolved";
+  messages: RemoteDesignMessage[];
+  updatedAt: number;
+}
+/** What `design.read` answers: the design's pages and boards (no markup), and its comments. */
+export interface RemoteDesign {
+  id: string;
+  title: string;
+  updatedAt: number;
+  pages: Array<{ id: string; name: string }>;
+  boards: Array<{ id: string; name: string; width: number; height: number; pageId: string | null; contentRevision: number }>;
+  comments: RemoteDesignComment[];
+}
 /** A page in `pages.list`: what the list shows, newest change first. */
 export interface RemotePageSummary {
   id: string;
@@ -150,6 +187,26 @@ export const requestSchema = z.discriminatedUnion("method", [
   // The Mac's Pages, to read: the list, and one page's Markdown from an offset.
   z.object({ id, method: z.literal("pages.list") }).strict(),
   z.object({ id, method: z.literal("page.read"), pageId: id, offset: z.number().int().nonnegative() }).strict(),
+  // The Mac's designs in the projects the phone may see: the list, one design with its comments,
+  // a board as a picture (a thumbnail in one piece, the full board from an offset), and comments.
+  z.object({ id, method: z.literal("designs.list") }).strict(),
+  z.object({ id, method: z.literal("design.read"), documentId: id }).strict(),
+  z
+    .object({ id, method: z.literal("design.image"), documentId: id, boardId: id, size: z.enum(["thumb", "full"]), offset: z.number().int().nonnegative() })
+    .strict(),
+  z
+    .object({
+      id,
+      method: z.literal("design.comment"),
+      documentId: id,
+      boardId: id,
+      /** Replies to this thread; without it the comment starts a thread on the board. */
+      commentId: id.optional(),
+      /** The phone's id for the message, so a retry doesn't post it twice. */
+      messageId: id,
+      text: z.string().trim().min(1).max(4000),
+    })
+    .strict(),
   // A file attached to a message in a session the phone may read: a small picture of it, or its bytes.
   z
     .object({ id, method: z.literal("attachment.preview"), sessionId: id, attachmentId: id })

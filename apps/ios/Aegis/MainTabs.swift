@@ -85,14 +85,3 @@ struct MoreTab: View {
         }
     }
 }
-
-/// The Mac's designs: boards to look at and comment on.
-struct DesignTab: View {
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView("Design", systemImage: "paintpalette")
-                .navigationTitle("Design")
-                .toolbarTitleDisplayMode(.inlineLarge)
-        }
-    }
-}
