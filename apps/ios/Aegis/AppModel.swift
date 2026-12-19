@@ -55,6 +55,11 @@ final class AppModel {
     }
     /// Narrow, the list is open: on a phone it is the page under everything, not a drawer.
     var drawerOpen = false
+    /// The app's sections, as the desktop's rail has them: tasks, Pages, Design, and the rest.
+    enum MainTab: Hashable { case home, pages, design, more }
+    var tab: MainTab = .home
+    /// What More has open: Macs, projects, settings.
+    var morePath: [Route] = []
     /// A page was pushed while the full-screen list was open.
     @ObservationIgnored private var listUnderPush = false
     /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.
@@ -424,6 +429,7 @@ final class AppModel {
     // MARK: Navigation
 
     func openHome() {
+        tab = .home
         listUnderPush = false
         drawerOpen = false
         path = []
@@ -433,6 +439,7 @@ final class AppModel {
     }
 
     func open(session id: String) {
+        tab = .home
         listUnderPush = false
         drawerOpen = false
         path = []
@@ -443,6 +450,17 @@ final class AppModel {
     }
 
     func push(_ route: Route) {
+        // Macs, projects and settings live under More; a page that is already there opens over it.
+        switch route {
+        case .projects, .settings, .devices:
+            tab = .more
+        default:
+            break
+        }
+        if tab == .more {
+            if morePath.last != route { morePath.append(route) }
+            return
+        }
         if !wideLayout && drawerOpen { listUnderPush = true }
         drawerOpen = false
         path.append(route)
@@ -450,6 +468,7 @@ final class AppModel {
 
     /// My Tasks, in place of whatever was pushed over the page.
     func openTasks() {
+        tab = .home
         if !wideLayout && drawerOpen { listUnderPush = true }
         drawerOpen = false
         if path != [.tasks] { path = [.tasks] }

@@ -38,7 +38,7 @@ struct RootView: View {
             if model.confirming {
                 ConfirmOnMacView()
             } else if model.paired {
-                MainShell()
+                MainTabs()
             } else {
                 WelcomeView()
                     .overlay(alignment: .top) { Banners().padding(.top, 8) }
@@ -131,7 +131,7 @@ private func foldBand(in geo: GeometryProxy) -> CGRect? {
 /// geometry changes between these, so opening or closing the device keeps the
 /// page as it was: the task, where it was read to, the draft, the keyboard and
 /// anything open over it.
-private struct MainShell: View {
+struct MainShell: View {
     @Environment(AppModel.self) private var model
     @GestureState private var drag: CGFloat = 0
 
@@ -203,8 +203,6 @@ private struct MainShell: View {
         .onChange(of: model.drawerOpen) { _, open in
             if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
-        .sheet(item: Bindable(model).approval) { ApprovalSheet(permission: $0) }
-        .sheet(item: Bindable(model).diffReview) { DiffSheet(review: $0) }
     }
 
     static let slide = Animation.interpolatingSpring(duration: 0.32, bounce: 0)
@@ -234,6 +232,9 @@ private struct PageStack: View {
         NavigationStack(path: $model.path) {
             content
                 .navigationBarTitleDisplayMode(.inline)
+                // Under the full-screen list its buttons would show in an iPhone Duo's strip,
+                // where the list (with no buttons of its own) leaves room for them.
+                .toolbarVisibility(!model.wideLayout && model.drawerOpen ? .hidden : .automatic, for: .navigationBar)
                 .overlay(alignment: .top) { Banners().padding(.top, 4) }
                 .navigationDestination(for: AppModel.Route.self) { route in
                     switch route {

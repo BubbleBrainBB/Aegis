@@ -84,15 +84,13 @@ struct DrawerView: View {
 
     var body: some View {
         if fullScreen {
-            // A page of its own, with the system's bar: its "•••" is a toolbar button, which an
-            // iPhone Duo's outer display lays out in the trailing strip like every other page's.
+            // A page of its own, with the system's bar. Macs, projects and settings, which its
+            // "•••" used to hold, are under the More tab now.
             NavigationStack {
                 list
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) { moreMenu }
-                    }
-                    // The title stays at the top left, large, as Codex's list has it.
-                    .navigationTitle("Aegis")
+                    // The title stays at the top left, large, as Codex's list has it; Home, as
+                    // the desktop's rail calls this section.
+                    .navigationTitle("Home")
                     .toolbarTitleDisplayMode(.inlineLarge)
             }
         } else {
@@ -383,20 +381,6 @@ struct DrawerView: View {
     }
 
     /// "•••": the Mac and the app's settings, where the docked sidebar has the Mac row.
-    private var moreMenu: some View {
-        Menu {
-            if model.severalMacs {
-                Button("Devices", systemImage: "laptopcomputer") { model.push(.devices) }
-            } else {
-                Button(model.macName, systemImage: "laptopcomputer") { model.push(.settings) }
-            }
-            Button("Projects", systemImage: "folder") { model.push(.projects) }
-            Button("Settings", systemImage: "gearshape") { model.push(.settings) }
-        } label: {
-            Label("More", systemImage: "ellipsis")
-        }
-    }
-
     /// The composer's resting look at the foot of the list: tapping it opens a new task with the keyboard up.
     private var newTaskBar: some View {
         Button {
