@@ -52,6 +52,7 @@ import { ProjectChip, TaskProjectFilter } from './TaskProjectFilter';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../utils/task-state';
 import { SessionHandoffProviderRoute } from './SessionHandoffIndicator';
 import { TaskTitleLoading, useTaskTitleReveal } from './TaskTitleLoading';
+import { taskNumberLabel } from '../utils/task-mentions';
 
 /**
  * Session title that stays truncated until hovered, then scrolls left/right
@@ -419,7 +420,8 @@ export function TasksView() {
         </h1>
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col" data-tasks-view>
+      {/* A list to pick from, as the sidebar is: dragging across it or ⌘A selects no text. */}
+      <div className="flex min-h-0 flex-1 select-none flex-col" data-tasks-view>
         <div className="flex h-12 flex-shrink-0 items-center justify-between gap-2 px-2">
           <div className="flex min-w-0 items-center gap-1.5">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto" role="group" aria-label="Filter tasks">
@@ -673,6 +675,7 @@ const SessionItem = memo(function SessionItem({
   );
   const date = properties.includes('date') ? formatTaskDate(sessionSortTime(session, sortBy)) : null;
   const titleReveal = useTaskTitleReveal(session.titlePending);
+  const numberLabel = taskNumberLabel(session);
 
   return (
     <SessionHoverCard
@@ -742,6 +745,12 @@ const SessionItem = memo(function SessionItem({
                   <TaskTitleLoading />
                 ) : (
                   <ScrollingTitle title={session.title} className={`min-w-0 text-[13px] font-normal leading-[1.3] ${titleReveal}`} />
+                )}
+                {numberLabel && (
+                  // As the sidebar draws it (all its text is 13px): 4px after the title, which gives way so the number stays whole.
+                  <span data-task-row-number className="-ml-1 shrink-0 text-[13px] font-normal tabular-nums text-[var(--text-muted)]">
+                    {numberLabel}
+                  </span>
                 )}
                 {nest ? (
                   <button

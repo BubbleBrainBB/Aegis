@@ -2,11 +2,12 @@
 // and the task's number after it, fall back to original link text when
 // missing or untitled, and leave other links and conversations untouched.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MAIN_BOT_INSTRUCTIONS } from '../../src/shared/main-bot';
-import { parseSessionLink } from '../../src/shared/session-links';
+import { createSessionLink, createTaskLink, extractSessionLinks, parseSessionLink, parseSessionReference, parseTaskLink, parseTaskReferenceLink } from '../../src/shared/session-links';
 import { MarkdownSessionLink } from '../../src/ui/components/main-bot/MainBotTaskChip';
 import { useAppStore } from '../../src/ui/store/useAppStore';
 
@@ -15,7 +16,9 @@ const TASK_488 = 'c8c09875-2a50-4c5f-94ab-ddcc5f93ba43';
 const TASK_487 = '3d4498ef-26e8-458a-8eae-ece28fd3165a';
 const TASK_UNTITLED = '11111111-1111-4111-8111-111111111111';
 const TASK_MISSING = '99999999-9999-4999-8999-999999999999';
-const TASK_REMOTE = '22222222-2222-4222-8222-222222222222';
+// A task on another Mac, by the id this Mac keeps for it: `rh-<host key>-<its id there>`.
+const TASK_REMOTE = 'rh-aaaaaaaaaaaa-22222222-2222-4222-8222-222222222222';
+const TASK_REMOTE_GONE = 'rh-aaaaaaaaaaaa-99999999-9999-4999-8999-999999999999';
 const NUMBER_488 = '<span class="flex-shrink-0 font-normal tabular-nums text-[var(--text-muted)]" data-main-bot-task-number="true">#488</span>';
 
 // In Node SSR (renderToStaticMarkup), React calls useSyncExternalStore's
@@ -112,10 +115,10 @@ useAppStore.setState({
 const renderInSession = (chatSessionId: string | null, content: string) =>
   renderToStaticMarkup(
     <ReactMarkdown
-      urlTransform={(url) => (parseSessionLink(url) ? url : defaultUrlTransform(url))}
+      urlTransform={(url) => (parseTaskLink(url) ? url : defaultUrlTransform(url))}
       components={{
         a: ({ href, children }) => {
-          const linkedSessionId = href ? parseSessionLink(href) : null;
+          const linkedSessionId = href ? parseTaskLink(href) : null;
           if (href && linkedSessionId) {
             return (
               <MarkdownSessionLink href={href} sessionId={linkedSessionId} chatSessionId={chatSessionId}>
@@ -173,6 +176,55 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.ok(remoteHtml.includes(`data-main-bot-task-link="${TASK_REMOTE}"`), remoteHtml);
   assert.ok(remoteHtml.includes('<span class="md-link-label">Run the nightly regression</span></a>'), remoteHtml);
   assert.ok(!remoteHtml.includes('data-main-bot-task-number'), remoteHtml);
+  // Its link keeps its target and carries the state the sidebar shows for it.
+  assert.ok(remoteHtml.includes(`href="aegis://sessions/${TASK_REMOTE}"`), remoteHtml);
+  assert.ok(remoteHtml.includes('class="md-task-link-icon"'), remoteHtml);
+  assert.ok(remoteHtml.includes('aria-label="Completed"'), remoteHtml);
+}
+
+// 1b. Which links name a task: a session here, or one on another Mac by the
+// id this Mac keeps for it. The public session link stays this Mac's only.
+{
+  assert.equal(parseTaskLink(`aegis://sessions/${TASK_488}`), TASK_488);
+  assert.equal(parseTaskLink(`aegis://sessions/${TASK_REMOTE}`), TASK_REMOTE);
+  assert.equal(parseTaskLink(`aegis://sessions/${TASK_REMOTE.toUpperCase().replace('RH-', 'rh-')}`), TASK_REMOTE);
+  assert.equal(parseSessionLink(`aegis://sessions/${TASK_REMOTE}`), null, 'not a link another app or read_session can follow');
+  for (const bad of [
+    'aegis://sessions/rh-aaaaaaaaaaaa-s1',
+    'aegis://sessions/rh-aaaaaaaaaaa-22222222-2222-4222-8222-222222222222',
+    `aegis://sessions/${TASK_REMOTE}/more`,
+    `aegis://sessions/${TASK_REMOTE}?x=1`,
+    `aegis://user@sessions/${TASK_REMOTE}`,
+    `https://example.com/aegis://sessions/${TASK_REMOTE}`,
+    `javascript:aegis://sessions/${TASK_REMOTE}`,
+  ]) assert.equal(parseTaskLink(bad), null, bad);
+  // The link the bot is given for a task is one this reads back; an id of another shape gets none.
+  assert.equal(createTaskLink(TASK_488), `aegis://sessions/${TASK_488}`);
+  assert.equal(createTaskLink(TASK_REMOTE), `aegis://sessions/${TASK_REMOTE}`);
+  assert.equal(parseTaskLink(createTaskLink(TASK_REMOTE)!), TASK_REMOTE);
+  for (const none of ['rh-aaaaaaaaaaaa-s1', 'bot-chat-1', '', `${TASK_REMOTE}/x`, `x${TASK_488}`]) assert.equal(createTaskLink(none), null, none);
+  assert.equal(parseTaskReferenceLink(`[[server] Deploy](aegis://sessions/${TASK_REMOTE})`), TASK_REMOTE);
+  assert.equal(parseTaskReferenceLink(`<aegis://sessions/${TASK_REMOTE}>`), TASK_REMOTE);
+  // What other apps, the composer and read_session go by stays this Mac's sessions only.
+  assert.throws(() => createSessionLink(TASK_REMOTE), /Invalid conversation ID/);
+  assert.equal(parseSessionReference(`[Deploy](aegis://sessions/${TASK_REMOTE})`), null);
+  assert.deepEqual(extractSessionLinks(`see aegis://sessions/${TASK_REMOTE} for it`), []);
+  const linksIpc = readFileSync(new URL('../../src/electron/ipc/session-links.ts', import.meta.url), 'utf8');
+  assert.ok(!/parseTaskLink|createTaskLink|parseTaskReferenceLink/.test(linksIpc), 'the link another app opens is not read as a task link');
+  assert.match(linksIpc, /export function queueSessionLink\(url: string\): boolean \{\n  if \(!parseSessionLink\(url\)\) return false;/);
+  assert.match(linksIpc, /export function openSessionLink\(url: string\): boolean \{\n  const sessionId = parseSessionLink\(url\);/);
+  // The window never goes to an aegis: address: a link kept for the chat's own click is dropped when anything else follows it.
+  const mainProcess = readFileSync(new URL('../../src/electron/main.ts', import.meta.url), 'utf8');
+  assert.ok(mainProcess.includes("if (/^aegis:/i.test(url)) { event.preventDefault(); queueSessionLink(url); return; }"), 'will-navigate cancels every aegis: address');
+  assert.ok(mainProcess.includes("if (queueSessionLink(url)) return { action: 'deny' };") && mainProcess.includes("return { action: 'deny' };\n  });"), 'no window opens for one');
+  const reference = readFileSync(new URL('../../src/electron/libs/session-reference.ts', import.meta.url), 'utf8');
+  assert.ok(!/parseTaskLink|parseTaskReferenceLink/.test(reference), 'read_session takes no task on another Mac');
+  // The chat's Markdown goes by the same reading, for the link and for keeping its target.
+  const markdown = readFileSync(new URL('../../src/ui/render/markdown.tsx', import.meta.url), 'utf8');
+  assert.match(markdown, /urlTransform=\{url => parseTaskLink\(url\) \|\|/);
+  assert.match(markdown, /const linkedSessionId = href \? parseTaskLink\(href\) : null;/);
+  // Without it the target is dropped as unsafe, and the link is one that goes nowhere.
+  assert.equal(defaultUrlTransform(`aegis://sessions/${TASK_REMOTE}`), '');
 }
 
 // 2. Live session rename notifies MarkdownSessionLink's store subscription and
@@ -322,6 +374,49 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.equal(useAppStore.getState().activeRightUtilityTab, null);
   assert.deepEqual(externalOpened, [`aegis://sessions/${TASK_MISSING}`]);
 
+  // A link to a task on another Mac opens it beside the chat, as its chip does.
+  useAppStore.setState({ activeSessionId: MAIN_ID, rightUtilityPanelHidden: true, activeRightUtilityTab: null, rightUtilityTabs: [], rightPanelBySessionId: {} });
+  const remoteLink = captureAnchor({
+    href: `aegis://sessions/${TASK_REMOTE}`,
+    sessionId: TASK_REMOTE,
+    chatSessionId: MAIN_ID,
+    children: 'Run the nightly regression',
+  });
+  remoteLink.props.onClick!({ preventDefault: () => {}, metaKey: false, ctrlKey: false });
+  assert.equal(useAppStore.getState().activeSessionId, MAIN_ID);
+  assert.equal(useAppStore.getState().rightUtilityPanelHidden, false);
+  assert.equal(useAppStore.getState().activeRightUtilityTab, `task:${TASK_REMOTE}`);
+
+  // One that is not listed here now (that Mac is away, or the task is gone there) is not handed to the main process, which has no session of that id.
+  useAppStore.setState({ activeSessionId: MAIN_ID, rightUtilityPanelHidden: true, activeRightUtilityTab: null, rightUtilityTabs: [], rightPanelBySessionId: {} });
+  const goneHtml = renderInSession(MAIN_ID, `[the old run](aegis://sessions/${TASK_REMOTE_GONE}) 已完成。`);
+  assert.ok(!goneHtml.includes('data-main-bot-task-link'), goneHtml);
+  assert.ok(goneHtml.includes('<span class="md-link-label">the old run</span>'), goneHtml);
+  const goneLink = captureAnchor({
+    href: `aegis://sessions/${TASK_REMOTE_GONE}`,
+    sessionId: TASK_REMOTE_GONE,
+    chatSessionId: MAIN_ID,
+    children: 'the old run',
+  });
+  let gonePrevented = false;
+  goneLink.props.onClick!({ preventDefault: () => { gonePrevented = true; }, metaKey: false, ctrlKey: false });
+  assert.equal(gonePrevented, true);
+  assert.equal(useAppStore.getState().activeRightUtilityTab, null);
+  assert.equal(useAppStore.getState().activeSessionId, MAIN_ID);
+  assert.deepEqual(externalOpened, [`aegis://sessions/${TASK_MISSING}`]);
+
+  // In another conversation it opens as the task itself, as a link to a task here does.
+  const remoteElsewhere = captureAnchor({
+    href: `aegis://sessions/${TASK_REMOTE}`,
+    sessionId: TASK_REMOTE,
+    chatSessionId: TASK_487,
+    children: 'Run the nightly regression',
+  });
+  remoteElsewhere.props.onClick!({ preventDefault: () => {}, metaKey: false, ctrlKey: false });
+  assert.equal(useAppStore.getState().activeSessionId, TASK_REMOTE);
+  assert.deepEqual(externalOpened, [`aegis://sessions/${TASK_MISSING}`]);
+  useAppStore.setState({ activeSessionId: MAIN_ID });
+
   // Non-main-bot chat session link falls back to openExternalUrl.
   const nonMainLink = captureAnchor({
     href: `aegis://sessions/${TASK_488}`,
@@ -341,6 +436,9 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
   assert.match(MAIN_BOT_INSTRUCTIONS, /natural sentence/i);
   assert.match(MAIN_BOT_INSTRUCTIONS, /Never use a shorthand, nickname or verb phrase/i);
   assert.match(MAIN_BOT_INSTRUCTIONS, /\[exact title\]\(aegis:\/\/sessions\/<id>\)/);
+  // The link is the one a result gives, also for a task on another Mac, and is not made up from an id.
+  assert.match(MAIN_BOT_INSTRUCTIONS, /a task on another Mac has one too/);
+  assert.match(MAIN_BOT_INSTRUCTIONS, /never make a link up from an id/);
 }
 
 console.log('main-bot-task-link: live title, task number, rename sync, clickability, fallbacks and prompt rules ok');

@@ -620,7 +620,9 @@ function createWindow(): void {
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (queueSessionLink(url)) { event.preventDefault(); return; }
+    // An aegis: address is never a page to go to. A link to a session here opens it; any other, such as
+    // the link of a task on another Mac that a chat keeps for its own click, is dropped.
+    if (/^aegis:/i.test(url)) { event.preventDefault(); queueSessionLink(url); return; }
     // Keep the SPA shell in place; dragged/中键 links go to the system browser.
     if (/^https?:/i.test(url) && !(isDev() && url.startsWith(DEV_SERVER_URL))) {
       event.preventDefault();

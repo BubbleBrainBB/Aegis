@@ -1,7 +1,7 @@
 import { ImageStudioSessionContext, openImageStudio } from '../lib/image-studio';
 import { isValidElement, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
-import { parseSessionLink } from '../../shared/session-links';
+import { parseTaskLink } from '../../shared/session-links';
 import { parseDesignLink } from '../../shared/design-links';
 import { parsePageLink } from '../../shared/pages';
 import { openPageLink } from '../utils/page-actions';
@@ -510,7 +510,7 @@ function MarkdownAnchor({
     openProjectFile(projectFile);
   };
 
-  const linkedSessionId = href ? parseSessionLink(href) : null;
+  const linkedSessionId = href ? parseTaskLink(href) : null;
   if (href && linkedSessionId) {
     return (
       <MarkdownSessionLink href={href} sessionId={linkedSessionId} chatSessionId={chatSessionId}>
@@ -949,7 +949,7 @@ function MDContentImpl({ content, className = '', allowHtml = false }: MDContent
     <div className={`markdown-content ${className}`}>
       <ErrorBoundary fallback={fallback} resetKey={renderedContent}>
         <ReactMarkdown
-          urlTransform={url => parseSessionLink(url) || parseDesignLink(url) || parsePageLink(url) || isLocalFileUrl(url) ? url : defaultUrlTransform(url)}
+          urlTransform={url => parseTaskLink(url) || parseDesignLink(url) || parsePageLink(url) || isLocalFileUrl(url) ? url : defaultUrlTransform(url)}
           remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
           disallowedElements={disallowedElements}

@@ -829,6 +829,10 @@ async function main() {
     assert.match(text, /A wait you set is over\./);
     assert.match(text, /In this turn Aegis lets you start no task and no workflow\./);
     assert.match(text, /neither send its task more work nor make it again/);
+    // The task a wait belongs to is named by the link its results give: one on another Mac too, an id of another shape by its title alone.
+    const remote = 'rh-aaaaaaaaaaaa-11111111-1111-4111-8111-000000000001';
+    assert.match(waitOverText([{ ...store.wait(1)!, taskId: remote, taskTitle: 'Deploy' }], now()), new RegExp(`It belongs to the task "Deploy" \\(aegis://sessions/${remote}\\)\\.`));
+    assert.match(waitOverText([{ ...store.wait(1)!, taskId: 'rh-aaaaaaaaaaaa-x', taskTitle: 'Odd one' }], now()), /It belongs to the task "Odd one"\./);
   }
 
   // --- Told is not taken: a turn that failed, or that the app closed on, is told again, a few times at most ---

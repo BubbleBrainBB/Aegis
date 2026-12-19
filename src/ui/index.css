@@ -4782,6 +4782,8 @@ button.aegis-mdx-metadata-key:hover {
   background-size: 300% 100%;
   animation: task-title-loading 1.6s ease-in-out infinite;
 }
+/* In a My Tasks row the placeholder gives way to the task's number, as a title does. */
+[data-task-list] .task-title-loading { flex-shrink: 1; min-width: 0; }
 @keyframes task-title-loading {
   0% { background-position: 100% 0; }
   100% { background-position: 0 0; }

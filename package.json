@@ -149,7 +149,7 @@
     "verify:new-thread-landing": "node scripts/tests/new-thread-landing-electron.test.mjs",
     "verify:project-switcher": "node scripts/tests/project-switcher-electron.test.mjs",
     "verify:session-links": "npm run transpile:electron && node scripts/tests/session-links-electron.test.mjs",
-    "verify:task-numbers": "npm run transpile:electron && npx tsx scripts/tests/task-mentions.test.ts && node scripts/tests/task-numbers.test.cjs",
+    "verify:task-numbers": "npm run transpile:electron && npx tsx scripts/tests/task-mentions.test.ts && npx tsx scripts/tests/my-tasks-row-number.test.tsx && node scripts/tests/task-numbers.test.cjs",
     "verify:task-numbers-ui": "node scripts/tests/task-numbers-electron.test.mjs",
     "verify:qoder-context-ring": "npm run transpile:electron && node scripts/tests/qoder-context-ring-electron.test.mjs",
     "verify:sidebar-active": "npx tsx scripts/tests/sidebar-active-section.test.tsx",

@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react';
 import { toast } from 'sonner';
 import { parseMainBotTaskResult } from '../../../shared/main-bot';
+import { isRemoteSessionId } from '../../../shared/session-links';
 import { useTaskStanding } from '../../hooks/useTaskStanding';
 import { useAppStore } from '../../store/useAppStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -14,7 +15,7 @@ import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
 import { taskTab } from '../../utils/right-utility-tabs';
 import { taskNumberLabel } from '../../utils/task-mentions';
-import { openTaskBeside } from '../../utils/task-state';
+import { openTask, openTaskBeside } from '../../utils/task-state';
 import { Loader2 } from '../icons';
 import { TaskStateIcon } from '../TaskStatusMenu';
 
@@ -51,7 +52,8 @@ export function MainBotTaskNumber({ label }: { label: string | null }) {
 }
 
 /**
- * A Markdown `aegis://sessions/<id>` link. In the main bot's conversation a
+ * A Markdown `aegis://sessions/<id>` link, the id being a session here or the
+ * `rh-…` one this Mac keeps for a task on another Mac. In the main bot's conversation a
  * recognized task link carries the task's state icon, displays its live
  * `session.title` (falling back to `children` when empty) so labels stay in
  * sync with the sidebar and renames, then the task's number, and opens the
@@ -104,6 +106,12 @@ export function MarkdownSessionLink({
       className="md-app-link"
       onClick={(event) => {
         event.preventDefault();
+        // A task on another Mac is listed in this window only: the main process has no session of that id to open.
+        if (isRemoteSessionId(sessionId)) {
+          if (useAppStore.getState().sessions[sessionId]) openTask(sessionId);
+          else toast.error('This task is not available from this Mac right now.');
+          return;
+        }
         void window.electron.openExternalUrl(href).then((result) => {
           if (!result.ok) toast.error(result.message || 'Could not open conversation');
         }).catch(() => toast.error('Could not open conversation'));

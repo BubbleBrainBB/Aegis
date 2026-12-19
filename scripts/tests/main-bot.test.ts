@@ -4,6 +4,7 @@
 // Against an in-memory SQLite database, a fake host and a temporary folder.
 // Run: npx tsx scripts/tests/main-bot.test.ts
 import assert from 'node:assert/strict';
+import { createSessionLink, extractSessionLinks, parseSessionLink, parseTaskLink } from '../../src/shared/session-links';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +39,8 @@ import { codexLevelHere, remoteTaskPayload } from '../../src/electron/remote/tas
 /** The notes listed in full: with the message that opens a context, and now and then after. */
 const NOTES_IN_FULL = /Your notes(?:: none yet| \(read_memory shows one in full)/;
 const LOCAL_ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+// A task on another Mac, by the id this Mac keeps for it: `rh-<host key>-<its id there>`.
+const REMOTE_ID = (n: number) => `rh-aaaaaaaaaaaa-11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
 
 function setup(prepare?: (db: MainBotDb) => void) {
   let clock = 1_000_000;
@@ -123,7 +126,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
       if (world.startRefused) return { error: world.startRefused };
       world.starts.push(input);
       const local = input.device.id === null;
-      const id = local ? LOCAL_ID(world.nextLocal++) : `rh-aaaaaaaaaaaa-s${world.starts.length}`;
+      const id = local ? LOCAL_ID(world.nextLocal++) : REMOTE_ID(world.starts.length);
       world.tasks.push({
         id,
         ...(local ? { number: 100 + world.starts.length } : {}),
@@ -558,6 +561,10 @@ async function main() {
     // Task links use the exact full title in a natural sentence, never a shorthand or verb phrase.
     assert.match(MAIN_BOT_INSTRUCTIONS, /exact full title.*natural sentence/i);
     assert.match(MAIN_BOT_INSTRUCTIONS, /Never use a shorthand, nickname or verb phrase as a task link label/i);
+    // The link is the one a result gives, for a task on another Mac too, and is never made up from an id.
+    assert.match(MAIN_BOT_INSTRUCTIONS, /as the link the task's result gives you.*a task on another Mac has one too/);
+    assert.match(MAIN_BOT_INSTRUCTIONS, /never make a link up from an id/);
+    assert.doesNotMatch(MAIN_BOT_INSTRUCTIONS, /For a task on this Mac, write/);
   }
 
   // --- Where a task runs ---
@@ -574,7 +581,9 @@ async function main() {
     const there = ok(await bot.startTask({ title: 'Deploy', prompt: 'Deploy it', project: 'server' }));
     assert.equal(there.device, 'Mac mini', 'a project on one Mac only needs no device');
     assert.equal(world.starts[1].worktree, false, 'not a repository there: no worktree');
-    assert.equal(there.link, undefined, 'a session on another Mac has no link');
+    // A task on another Mac has a link too, of the id this Mac keeps for it: the person opens it from the bot's reply.
+    assert.equal(there.sessionId, REMOTE_ID(2));
+    assert.equal(there.link, `aegis://sessions/${REMOTE_ID(2)}`);
     const plain = ok(await bot.startTask({ title: 'Notes', prompt: 'Summarise', project: '/code/notes' }));
     assert.equal(plain.where, 'the project folder');
     const chat = ok(await bot.startTask({ title: 'Research', prompt: 'Look this up' }));
@@ -751,6 +760,143 @@ async function main() {
     assert.match(error(await bot.messageTask({ task: `aegis://sessions/${sid}/extra`, message: 'nope' })), /no task/);
   }
 
+  // --- Task references on another Mac: the link a result gives is the one the tools take back ---
+  {
+    const handedOut = (from: typeof bot) => ok(from.listHandedOut()).goals.flatMap((group: { tasks: Array<{ title: string; state: string; link?: string }> }) => group.tasks);
+    const { bot, world } = setup();
+    const started = ok(await bot.startTask({ title: 'Deploy', prompt: 'Deploy it', project: 'server' }));
+    const rid = started.sessionId as string;
+    assert.equal(rid, REMOTE_ID(1));
+    assert.equal(started.id, rid, 'no number of this Mac for it');
+    assert.equal(started.link, `aegis://sessions/${rid}`);
+    // The link the chat's Markdown reads back, and no public session link.
+    assert.equal(parseTaskLink(started.link as string), rid);
+    assert.equal(parseSessionLink(started.link as string), null);
+    assert.throws(() => createSessionLink(rid), /Invalid conversation ID/);
+    assert.deepEqual(extractSessionLinks(`see ${started.link} for it`), [], 'nothing a composer or read_session takes for a conversation here');
+    const upper = `rh-aaaaaaaaaaaa-${rid.slice('rh-aaaaaaaaaaaa-'.length).toUpperCase()}`;
+    for (const ref of [
+      rid,
+      `aegis://sessions/${rid}`,
+      `aegis://sessions/${upper}`,
+      `<aegis://sessions/${rid}>`,
+      `[Deploy](aegis://sessions/${rid})`,
+      `[[server] Deploy](aegis://sessions/${upper})`,
+    ]) {
+      const got = ok(await bot.getTask({ task: ref }));
+      assert.equal(got.id, rid, `get_task resolves ${ref}`);
+      assert.equal(got.link, `aegis://sessions/${rid}`, `get_task link for ${ref}`);
+    }
+    assert.equal((ok(await bot.listTasks({ include_idle: true })).tasks as Array<{ id: string; link?: string }>).find((task) => task.id === rid)?.link, `aegis://sessions/${rid}`);
+    // Its report names it by the same link, with no number.
+    await bot.checkRemote();
+    world.replies.set(rid, { asked: 'Deploy it', reply: 'Deployed.' });
+    finish(world.tasks.find((task) => task.id === rid));
+    await bot.checkRemote();
+    assert.equal(world.told.length, 1);
+    assert.match(world.told[0].text, new RegExp(`\\[Report from "Deploy" on Mac mini\\] \\(aegis://sessions/${rid}\\) Its reply`));
+    const sent = ok(await bot.messageTask({ task: `[Deploy](aegis://sessions/${rid})`, message: 'Also restart it' }));
+    assert.equal(sent.sessionId, rid);
+    assert.equal(sent.link, `aegis://sessions/${rid}`);
+    // Malformed and foreign shapes name no task, and nothing is done for them while the task is there and working.
+    for (const bad of [`aegis://sessions/${rid}?x=1`, `aegis://sessions/${rid}/extra`, `aegis://sessions/${rid}#x`, `aegis://sessions/x${rid}`, `aegis://sessions/${rid.replace('rh-', 'rh-a')}`, 'aegis://sessions/rh-aaaaaaaaaaaa-x', `https://example.com/aegis://sessions/${rid}`]) {
+      assert.match(error(await bot.getTask({ task: bad })), /no task/, bad);
+      assert.match(error(await bot.stopTask({ task: bad })), /no task/, bad);
+      assert.match(error(await bot.messageTask({ task: bad, message: 'nope' })), /no task/, bad);
+    }
+    assert.deepEqual(world.stops, []);
+    assert.deepEqual(world.sends.map((sent) => sent.prompt.includes('nope')), [false]);
+    // Its status is set on that Mac, and no workflow of it is answered from here: by its link as by its id.
+    assert.match(error(await bot.setTaskStatus({ task: `aegis://sessions/${rid}`, status: 'completed' })), /is on Mac mini: its status is set there/);
+    assert.match(error(await bot.confirmWorkflow({ task: `[Deploy](aegis://sessions/${rid})`, decision: 'start' })), /No workflow of "Deploy" waits for the person/);
+    assert.deepEqual([world.statuses, world.workflowDecisions], [[], []]);
+    // Stopped by its link; the result names it by the link again, also when there was nothing to stop.
+    const stopped = ok(await bot.stopTask({ task: `aegis://sessions/${rid}` }));
+    assert.deepEqual([stopped.sessionId, stopped.link, world.stops], [rid, `aegis://sessions/${rid}`, [rid]]);
+    finish(world.tasks.find((task) => task.id === rid));
+    const idle = ok(await bot.stopTask({ task: `aegis://sessions/${rid}` }));
+    assert.match(idle.note as string, /nothing to stop/);
+    assert.equal(idle.link, `aegis://sessions/${rid}`);
+    // What it has handed out: the link while that Mac lists the task, none once it does not.
+    const handed = handedOut(bot).find((entry) => entry.title === 'Deploy');
+    assert.equal(handed?.link, `aegis://sessions/${rid}`);
+    world.tasks = world.tasks.filter((task) => task.id !== rid);
+    const away = handedOut(bot).find((entry) => entry.title === 'Deploy');
+    assert.equal(away?.state, 'unreachable');
+    assert.equal(away?.link, undefined, 'nothing to open while that Mac does not list it');
+    // A link whose task is not listed names nothing: not another task whose title reads as that link.
+    world.tasks.push({ id: LOCAL_ID(90), number: 190, title: `aegis://sessions/${rid}`, deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'working', updatedAt: 1_000_000 });
+    for (const stale of [`aegis://sessions/${rid}`, `<aegis://sessions/${rid}>`, `[Deploy](aegis://sessions/${rid})`]) {
+      assert.match(error(await bot.stopTask({ task: stale })), /There is no task/, stale);
+      assert.match(error(await bot.messageTask({ task: stale, message: 'nope' })), /There is no task/, stale);
+    }
+    assert.deepEqual(world.stops, [rid], 'the task with that title was left alone');
+    // A title that is no link is still a way to name a task.
+    assert.equal(ok(await bot.getTask({ task: '#190' })).title, `aegis://sessions/${rid}`);
+    // An id of another shape gets no link: nothing would read it back.
+    world.tasks.push({ id: 'rh-aaaaaaaaaaaa-x', title: 'Odd one', deviceId: 'mini', device: 'Mac mini', project: 'server', agent: 'Codex', state: 'working', updatedAt: 1_000_000 });
+    assert.equal(ok(await bot.getTask({ task: 'rh-aaaaaaaaaaaa-x' })).link, undefined);
+  }
+
+  // --- stop_task when no word of the person's began the turn: only a task the bot has taken on ---
+  {
+    const { bot, world, now } = setup();
+    const refusal = (title: string) => new RegExp(`The person did not ask for "${title}" to be stopped, and it is not a task you started or were asked to write to`);
+    // Two the bot started (here, and on another Mac), one it was asked to write to, and two it has nothing to do with.
+    const mine = ok(await bot.startTask({ title: 'Mine here', prompt: 'do it', project: 'notes' })).sessionId as string;
+    const mineAway = ok(await bot.startTask({ title: 'Mine away', prompt: 'do it', project: 'server' })).sessionId as string;
+    assert.equal(mineAway, REMOTE_ID(2));
+    const theirs = LOCAL_ID(70);
+    const theirsAway = REMOTE_ID(71);
+    const written = LOCAL_ID(72);
+    world.tasks.push(
+      { id: theirs, number: 170, title: 'Their own task', deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'working', updatedAt: now() },
+      { id: theirsAway, title: 'Their task away', deviceId: 'mini', device: 'Mac mini', project: 'server', agent: 'Codex', state: 'working', updatedAt: now() },
+      { id: written, number: 172, title: 'Written to', deviceId: null, device: 'MacBook', project: 'notes', agent: 'Claude', state: 'idle', updatedAt: now() },
+    );
+    ok(await bot.messageTask({ task: '#172', message: 'Carry on' }));
+    assert.equal(world.tasks.find((task) => task.id === written)?.state, 'working');
+
+    // A report came in: that is not the person asking.
+    world.main.turn = { startedAt: now(), typed: false };
+    for (const ref of ['#170', theirs, 'Their own task', `aegis://sessions/${theirs}`, `[Their own task](aegis://sessions/${theirs})`]) {
+      assert.match(error(await bot.stopTask({ task: ref })), refusal('Their own task'), ref);
+    }
+    for (const ref of [theirsAway, 'Their task away', `aegis://sessions/${theirsAway}`, `<aegis://sessions/${theirsAway}>`, `[Their task away](aegis://sessions/${theirsAway})`]) {
+      assert.match(error(await bot.stopTask({ task: ref })), refusal('Their task away'), ref);
+    }
+    assert.deepEqual(world.stops, [], 'nothing was stopped for it');
+    // What it has taken on it may stop: started by it here or on another Mac, or written to at the person's word.
+    assert.match(ok(await bot.stopTask({ task: `aegis://sessions/${mine}` })).note as string, /^Stopped\./);
+    const away = ok(await bot.stopTask({ task: `[Mine away](aegis://sessions/${mineAway})` }));
+    assert.deepEqual([away.sessionId, away.link], [mineAway, `aegis://sessions/${mineAway}`]);
+    assert.match(ok(await bot.stopTask({ task: '#172' })).note as string, /^Stopped\./);
+    assert.deepEqual(world.stops, [mine, mineAway, written]);
+    // The other checks stand as they were: a workflow is not stopped from here, and a task at rest has nothing to stop.
+    const own = world.tasks.find((task) => task.id === mine)!;
+    own.runsWorkflow = true;
+    assert.match(error(await bot.stopTask({ task: mine })), /is running a workflow, which cannot be stopped from here/);
+    own.runsWorkflow = false;
+    finish(own);
+    assert.match(ok(await bot.stopTask({ task: mine })).note as string, /nothing to stop/);
+    assert.deepEqual(world.stops, [mine, mineAway, written]);
+    // No turn at all is no word of the person's either.
+    world.main.turn = null;
+    assert.match(error(await bot.stopTask({ task: '#170' })), refusal('Their own task'));
+
+    // The person asks: any task is stopped, as before, by whatever names it.
+    world.main.turn = { startedAt: now() + 1, typed: true };
+    assert.match(ok(await bot.stopTask({ task: '#170' })).note as string, /^Stopped\./);
+    const asked = ok(await bot.stopTask({ task: `aegis://sessions/${theirsAway}` }));
+    assert.deepEqual([asked.sessionId, asked.link], [theirsAway, `aegis://sessions/${theirsAway}`]);
+    assert.deepEqual(world.stops, [mine, mineAway, written, theirs, theirsAway]);
+    // Stopping one at the person's word does not make it the bot's: the next report turn stops it no more than before.
+    world.main.turn = { startedAt: now() + 2, typed: false };
+    assert.match(error(await bot.stopTask({ task: '#170' })), refusal('Their own task'));
+    assert.match(error(await bot.messageTask({ task: '#170', message: 'nope' })), /did not ask for a message to "Their own task"/);
+    assert.equal(world.stops.length, 5);
+  }
+
   // --- UI retry convergence: superseded failed task calls in the same turn are hidden ---
   {
     const sid = LOCAL_ID(55);
@@ -878,6 +1024,13 @@ async function main() {
       },
     ]);
     assert.deepEqual([...hidden].sort(), ['c1', 'c3', 'c5', 'm1']);
+    // A task on another Mac named by its link, then by its id: the same task, so the failed call is hidden too.
+    const rid = REMOTE_ID(7);
+    const remoteHidden = supersededMainBotFailedIds([
+      { toolUseId: 'r1', toolName: 'message_task', stepKey: 'r1', input: { task: `[Deploy](aegis://sessions/${rid})`, message: 'Restart it' }, resultText: 'Mac mini is offline, so nothing can be sent there now.', failed: true },
+      { toolUseId: 'r2', toolName: 'message_task', stepKey: 'r2', input: { task: rid, message: 'Restart it, please' }, resultText: JSON.stringify({ id: rid, sessionId: rid, title: 'Deploy' }), failed: false },
+    ]);
+    assert.deepEqual([...remoteHidden], ['r1']);
   }
 
   // --- stop_task: the bot stopped it, so no report follows ---
@@ -949,7 +1102,7 @@ async function main() {
     finish(world.tasks.find((task) => task.id === id));
     await bot.checkRemote();
     assert.equal(world.told.length, 1);
-    assert.match(world.told[0].text, /\[Report from "Deploy" on Mac mini\] Its reply/);
+    assert.match(world.told[0].text, new RegExp(`\\[Report from "Deploy" on Mac mini\\] \\(aegis://sessions/${id}\\) Its reply`));
     assert.equal(bot.waitsOnRemote(), false);
     // One that never showed as working gets a moment before it counts as done.
     ok(await bot.messageTask({ task: id, message: 'again' }));

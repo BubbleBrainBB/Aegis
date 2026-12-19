@@ -232,6 +232,11 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-session-id=done] [role=img]").getAttribute("aria-label")'),'Completed');
   assert.equal(await js('!!document.querySelector("[data-session-id=done] [data-task-project]")'),false,'rows leave the project to the hover card');
   assert.equal(await js('document.querySelector("[data-session-id=running] [data-task-date]").textContent'),'1m');
+  // The page is a list to pick from, as the sidebar is: its words do not join a text selection.
+  assert.deepEqual(await js('["[data-tasks-view]","[data-task-list] [data-session-id=review] .marquee-title-inner","[data-task-list] [data-session-id=running] [data-task-date]","[aria-label=\\"Filter tasks\\"] button"].map(s=>getComputedStyle(document.querySelector(s)).userSelect)'),['none','none','none','none']);
+  await js('document.execCommand("selectAll")');
+  assert.equal(await js('getSelection().toString().includes("Rewrite the sidebar as a task page")'),false,'Select All takes none of the page\'s text');
+  await js('getSelection().removeAllRanges()');
   await shot('page');
   await pending('review',true);await until('!!document.querySelector("[data-task-list] [data-session-id=review] [data-title-loading]")');
   await shot('page-title-loading');
@@ -283,6 +288,50 @@ app.whenReady().then(async()=>{
   assert.equal(await title(),'coworker');
   await pickProject(null);await until('document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
   assert.equal(await title(),'My Tasks');
+  // A row names its task as the sidebar does: the muted number right after the title, on a task that has one here.
+  const pageRow=id=>'document.querySelector("[data-task-list] [data-session-id='+id+']")',pageNumber=id=>pageRow(id)+'.querySelector("[data-task-row-number]")';
+  const numbered=()=>js('[...document.querySelectorAll("[data-task-list] [data-task-row-number]")].map(e=>e.closest("[data-session-id]").dataset.sessionId+e.textContent)');
+  const numberLook=s=>js('(()=>{const c=getComputedStyle('+s+');return [c.color,c.fontSize,c.fontWeight].join()})()');
+  // Where the number stands in its row: after the title, whole, clear of what follows; and where the state and the date are.
+  const numberPlace=id=>js('(()=>{const row='+pageRow(id)+',num='+pageNumber(id)+',box=e=>e.getBoundingClientRect(),r=box(row),n=box(num),inner=row.querySelector(".marquee-title-inner");return {gap:Math.round(n.left-box(row.querySelector(".marquee-title-outer")).right),whole:num.scrollWidth<=num.clientWidth&&n.left>=r.left,clear:n.right<=box(row.lastElementChild).left,cut:inner.scrollWidth>inner.clientWidth,state:Math.round(box(row.firstElementChild).left-r.left),date:Math.round(r.right-box(row.querySelector("[data-task-date]")).right)}})()');
+  const retitle=text=>js('qa.store.setState(s=>({sessions:{...s.sessions,review:{...s.sessions.review,title:'+JSON.stringify(text)+'}}}));0');
+  const renumber=numbers=>js('qa.store.setState(s=>({sessions:{...s.sessions,'+Object.entries(numbers).map(([id,n])=>id+':{...s.sessions.'+id+',number:'+n+'}').join(',')+'}}));0');
+  assert.deepEqual(await numbered(),['review#128'],'only the task that has a number shows one');
+  assert.equal(await numberLook(pageNumber('review')),await numberLook('document.querySelector("[data-active-tasks] [data-session-id=review] [data-sidebar-task-number]")'),'drawn as the sidebar draws it');
+  const shortPlace=await numberPlace('review');
+  assert.deepEqual({gap:shortPlace.gap,whole:shortPlace.whole,clear:shortPlace.clear,cut:shortPlace.cut},{gap:4,whole:true,clear:true,cut:false},'right after the title: '+JSON.stringify(shortPlace));
+  // A long title is the part cut short: the number stays whole, and the state and the date stay where they were.
+  await retitle('Move Search below New Task and keep every other row of the page exactly where it was. '.repeat(4).trim());
+  await until(pageRow('review')+'.querySelector(".marquee-title-inner").textContent.length>300');
+  const longPlace=await numberPlace('review');
+  assert.deepEqual(longPlace,{...shortPlace,cut:true},'a long title gives way to the number');
+  // Grouped by state, every group's rows carry their own numbers; a task without one shows none.
+  await renumber({failed:131,running:130,done:7});
+  await js('qa.view.getState().setOption("groupBy","state");0');await until('document.querySelectorAll("[data-task-list] [data-task-group] [data-task-row-number]").length===4');
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-task-list] [data-task-group]")].map(g=>g.dataset.taskGroup+" "+[...g.querySelectorAll("[data-task-row-number]")].map(e=>e.textContent))'),
+   ['state:needs-input #131','state:running #130','state:review #128','state:completed #7'],'a number in every state group');
+  assert.equal(await js('document.querySelectorAll("[data-task-list] [data-session-id=waiting] [data-task-row-number],[data-task-list] [data-session-id=seen] [data-task-row-number]").length'),0,'none on a task without a number');
+  assert.deepEqual(await numberPlace('review'),longPlace,'the same in its group');
+  await js(pageRow('review')+'.scrollIntoView({block:"center"})');await shot('page-task-numbers');
+  // In a narrow window too.
+  const [fullWidth,fullHeight]=win.getSize(),fullInner=await js('innerWidth');
+  win.setSize(760,fullHeight);await until('innerWidth<'+fullInner);
+  assert.deepEqual(await numberPlace('review'),longPlace,'a narrow window cuts the title, not the number: '+JSON.stringify({width:await js('innerWidth')}));
+  await js(pageRow('review')+'.scrollIntoView({block:"center"})');await shot('page-task-numbers-narrow');
+  win.setSize(fullWidth,fullHeight);await until('innerWidth==='+fullInner);
+  // The number is part of the row: a click on it opens the task.
+  await js(pageRow('review')+'.scrollIntoView({block:"center"})');await delay(80);
+  const numberAt=await js('(()=>{const r='+pageNumber('review')+'.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
+  assert.equal(await js('document.elementFromPoint('+numberAt.x+','+numberAt.y+')==='+pageNumber('review')),true,'nothing lies over the number');
+  win.webContents.sendInputEvent({type:'mouseMove',...numberAt});
+  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...numberAt,button:'left',clickCount:1});
+  await until('!!document.querySelector("[data-chat-stub]")');
+  assert.equal(await js('qa.store.getState().activeSessionId'),'review','a click on the number opens its task');
+  win.webContents.sendInputEvent({type:'mouseMove',x:600,y:4});
+  await js('qa.store.getState().setActiveWorkspace("tasks");0');await until('!!'+pageRow('review'));
+  await retitle('Move Search below New Task');await renumber({failed:'undefined',running:'undefined',done:'undefined'});
+  await js('qa.view.getState().setOption("groupBy","none");0');await until('!document.querySelector("[data-task-list] [data-task-group]")');
+  assert.deepEqual(await numbered(),['review#128']);
   await js('document.querySelector("[data-session-id=review]").click()');await until('!!document.querySelector("[data-chat-stub]")');
   assert.equal(await js('qa.store.getState().activeSessionId'),'review');
   assert.equal(await js('qa.store.getState().activeWorkspace'),'chat');
@@ -454,7 +503,7 @@ app.whenReady().then(async()=>{
   await scrollTo(0);
   // Dark.
   await js('qa.store.getState().setTheme("dark")');await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');await shot('page-dark');
-  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the one scroller, the Active list and its Show more, Change status, the Project filter, the My Tasks page and its breadcrumb');app.exit(0);
+  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the one scroller, the Active list and its Show more, Change status, the Project filter, the My Tasks page, its task numbers and its breadcrumb');app.exit(0);
  }catch(e){console.error(e,errors);await shot('failure');app.exit(1)}
 });
 `;
