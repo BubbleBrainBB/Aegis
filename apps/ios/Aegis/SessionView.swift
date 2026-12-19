@@ -50,7 +50,7 @@ struct SessionView: View {
     }
     private var renderKey: RenderKey {
         RenderKey(history: historyKey, live: history?.live, running: running, status: session?.status ?? "",
-                  workflows: workflows, approvals: approvals, role: role, cards: cards)
+                  workflows: workflows, approvals: approvals, role: role, cards: cards, roots: session?.changeRoots)
     }
     private var history: SessionHistory? { model.client.messagesBySession[sessionId] }
     private var messages: [RemoteMessage] { history?.messages ?? [] }
@@ -69,6 +69,8 @@ struct SessionView: View {
         let approvals: [String: Int]
         var role: String? = nil
         var cards: [String] = []
+        /// The folders a turn's changes card keeps to.
+        var roots: [String]? = nil
     }
 
     /// Sends not yet in the loaded history, shown with their delivery state. A delivered
@@ -243,7 +245,7 @@ struct SessionView: View {
             let committed = messages
             let before = history?.before
             let next = await model.core.renderSession(history: key.history, messages: committed, live: key.live, running: key.running,
-                                                      status: key.status, workflows: key.workflows, approvals: key.approvals, role: key.role, cards: key.cards)
+                                                      status: key.status, workflows: key.workflows, approvals: key.approvals, role: key.role, cards: key.cards, roots: key.roots)
             await Task.detached(priority: .userInitiated) { MarkdownBlocks.warm(next.items) }.value
             guard !Task.isCancelled else { return }
             // An older page goes in above what's on screen.

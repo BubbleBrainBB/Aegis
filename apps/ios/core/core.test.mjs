@@ -126,6 +126,21 @@ test("a finished turn with edits gets the desktop's files-changed card", () => {
   assert.deepEqual(files[0].lines.map((l) => l.type), ["hunk", "ctx", "del", "add"]);
 });
 
+test("a turn's card keeps to the task's folders, as the desktop's does", () => {
+  const changes = { "/repo/a.ts": { type: "update", unified_diff: "@@ -1,2 +1,2 @@\n x\n-old\n+new\n" } };
+  const edit = { id: "a1", role: "assistant", text: "", raw: { type: "assistant", uuid: "a1", createdAt: 2, message: { content: [{ type: "tool_use", id: "e1", name: "Edit", input: JSON.stringify({ changes }) }] } } };
+  const outside = [prompt("p1", "open the PR", 1), toolUse("b1", "s1", "cat > /tmp/pr-body.md <<'EOF'\nbody\nEOF", 2), toolResult("r1", "s1", "", 3), answer("a2", "Opened.", 4)];
+  const kinds = (input) => call("renderSession", input).items.map((i) => i.kind);
+  // A note written outside the project: no card, as on the desktop; an older Mac sends no folders.
+  assert.ok(!kinds({ messages: outside, running: false, status: "idle", roots: ["/repo"] }).includes("changes"));
+  assert.ok(kinds({ messages: outside, running: false, status: "idle" }).includes("changes"));
+  // Both: only the project's file is listed.
+  const both = [prompt("p1", "fix", 1), edit, toolResult("r1", "e1", JSON.stringify({ output: "Done", changes }), 3),
+    toolUse("b1", "s1", "cat > /tmp/pr-body.md <<'EOF'\nbody\nEOF", 4), toolResult("r2", "s1", "", 5), answer("a2", "Fixed.", 6)];
+  const card = call("renderSession", { messages: both, running: false, status: "idle", roots: ["/repo", null] }).items.find((i) => i.kind === "changes");
+  assert.deepEqual(card.files.map((f) => f.path), ["/repo/a.ts"]);
+});
+
 test("keyed history: streamed text renders without resending or rebuilding the history", () => {
   const history = [prompt("p1", "Explain", 1000), toolUse("a1", "t1", "ls", 2000), toolResult("r1", "t1", "ok", 3000)];
   const plain = call("renderSession", { messages: [...history, { id: "s:live", role: "assistant", text: "Partial", streaming: true }], running: true, status: "running" });

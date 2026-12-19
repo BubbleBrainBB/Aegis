@@ -460,6 +460,12 @@ export interface RemoteSession {
   state?: RemoteTaskState;
   /** Newer Macs: the task's number on that Mac (`#128`), the handle the person and the bots name it by. */
   number?: number;
+  /**
+   * Newer Macs: the folders whose files a turn's changes card lists (the task's own and the
+   * worktree its agent moved its work into), as the desktop's card does. Without them a
+   * device lists every file the turn touched.
+   */
+  changeRoots?: string[];
   /** Newer Macs: who gave a bot this task, when Aegis or an automation did ("Aegis", the automation's name). */
   giver?: string;
   /** The session's current agent settings, used as follow-up defaults. */

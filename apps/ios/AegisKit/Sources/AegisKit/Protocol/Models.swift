@@ -78,6 +78,8 @@ public struct RemoteSession: Codable, Equatable, Hashable, Identifiable, Sendabl
     public let settings: RemoteTaskSettings?
     /// Pinned in the desktop sidebar.
     public let pinned: Bool?
+    /// The folders whose files a turn's changes card lists; nil from an older Mac (every file).
+    public let changeRoots: [String]?
 
     public var isPinned: Bool { pinned == true }
     public var isRunning: Bool { runId != nil || status == "running" || status == "stopping" }

@@ -82,11 +82,13 @@ interface RenderInput {
   role?: "main" | "bot" | null;
   /** Tasks whose workflow waits to be started (the Aegis conversation's cards). */
   cards?: string[];
+  /** The folders whose files a turn's changes card lists; none lists every file. */
+  roots?: string[] | null;
 }
 
 function render(input: RenderInput) {
   const context = { workflows: input.workflows ?? [], approvals: input.approvals ?? {} };
-  if (input.key === undefined) return renderSession(input.messages ?? [], input.running, input.status, undefined, context, input.role ?? null, input.cards ?? []);
+  if (input.key === undefined) return renderSession(input.messages ?? [], input.running, input.status, undefined, context, input.role ?? null, input.cards ?? [], input.roots ?? null);
   if (input.messages) history = { key: input.key, messages: input.messages };
   if (!history || history.key !== input.key) return { error: STALE_HISTORY };
   if (!history.transcript || history.running !== input.running) {
@@ -97,7 +99,7 @@ function render(input: RenderInput) {
   const messages: RemoteMessage[] = live
     ? [...history.messages, { id: "live", role: "assistant", text: live, streaming: true }]
     : history.messages;
-  return renderSession(messages, input.running, input.status, { ...history.transcript, partialText: live }, context, input.role ?? null, input.cards ?? []);
+  return renderSession(messages, input.running, input.status, { ...history.transcript, partialText: live }, context, input.role ?? null, input.cards ?? [], input.roots ?? null);
 }
 const api = {
   renderSession: guard(render),

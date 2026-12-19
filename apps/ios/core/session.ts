@@ -36,7 +36,7 @@ import {
   parseMainBotTaskResult,
   parseMainBotWaitResult,
 } from "../../../src/shared/main-bot";
-import { buildTurnChangeContext, type TurnChangeSummary } from "../../../src/ui/utils/turn-change-records";
+import { buildTurnChangeContext, type TurnChangeRoots, type TurnChangeSummary } from "../../../src/ui/utils/turn-change-records";
 import { buildTranscript, type Transcript } from "./transcript";
 import { isStartWorkflowToolName, WORKFLOW_REPORT_SUFFIX } from "../../../src/shared/workflow";
 import { splitWorkflowResult } from "../../../src/ui/utils/workflow-result";
@@ -619,6 +619,8 @@ export function renderSession(
   role: "main" | "bot" | null = null,
   /** Tasks whose workflow waits to be started; the Aegis conversation shows a card for each under its last answer. */
   cards: string[] = [],
+  /** The task's folder and its agent's worktree: as on the desktop, a turn's card lists only their files. */
+  roots: TurnChangeRoots = null,
 ): SessionModel {
   const items: SessionItem[] = [];
   const used = new Set<string>();
@@ -631,7 +633,7 @@ export function renderSession(
   const working = { kind: "working" as const, id: "working", label: status === "stopping" ? "Stopping…" : "Working" };
 
   if (transcript.structured) {
-    const changeContext = buildTurnChangeContext(transcript.messages);
+    const changeContext = buildTurnChangeContext(transcript.messages, roots);
     const records = changeContext.changeRecordsByToolUseId;
     const cards = turnCardsByTimelineIndex(transcript, changeContext.turns, running);
     const pushCard = (index: number) => {
