@@ -16,6 +16,9 @@ struct MainTabs: View {
                 Tab(value: AppModel.MainTab.design) { DesignTab() } label: { TabIcon(title: "Design", symbol: "paintpalette", selected: model.tab == .design) }
                 Tab(value: AppModel.MainTab.more) { MoreTab() } label: { TabIcon(title: "More", symbol: "ellipsis", selected: model.tab == .more) }
             }
+            // Inside a tab view the system draws the top edge hard: a frosted band with a line
+            // under the header. Pages fade under it, as they did before the tabs.
+            .scrollEdgeEffectStyle(.soft, for: .top)
             // How wide an iPhone Duo's strip is, for pages whose scroll bar runs at the screen's edge.
             .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
         }
