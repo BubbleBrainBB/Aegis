@@ -183,6 +183,12 @@ struct MainShell: View {
                             .opacity(wide ? 0 : 1).allowsHitTesting(false)
                     }
                     .padding(.leading, pageLeading)
+                    // Narrow, the page is as wide as the screen wherever it has slid, running under an
+                    // iPhone Duo's strip. Left to itself it reached under the strip only while it sat
+                    // still; slid, it shrank to the column, UIKit still took the strip out of what was
+                    // left, and the text reflowed on every frame of the slide (and jumped to older
+                    // messages as the rows above grew). At one width it moves as one piece.
+                    .frame(width: wide ? nil : geo.size.width + geo.safeAreaInsets.trailing, alignment: .leading)
                     .offset(x: slide)
                     .simultaneousGesture(!wide && model.path.isEmpty ? drawerGesture : nil)
             }
