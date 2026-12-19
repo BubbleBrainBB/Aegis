@@ -16,6 +16,7 @@ struct SessionView: View {
     private static let bottomID = "session-bottom"
     @State private var scroller = ScrollHandle()
     @State private var atBottom = true
+    @Environment(\.scenePhase) private var scenePhase
     @State private var copied = false
     @State private var loadingOlder = false
     /// The last automatic load failed; a button retries instead of looping on it.
@@ -220,6 +221,9 @@ struct SessionView: View {
         .onScrollGeometryChange(for: CGFloat.self) { geo in
             geo.contentSize.height - geo.visibleRect.maxY
         } action: { _, distance in
+            // Away from the screen the system lays the page out again (for the app switcher):
+            // where it was is what counts.
+            guard scenePhase == .active else { return }
             // Hysteresis: a boundary value must not flip the state back and forth.
             if atBottom, distance > 140 { atBottom = false }
             else if !atBottom, distance < 80 { atBottom = true }
@@ -268,6 +272,11 @@ struct SessionView: View {
         .onAppear { (model.owner(ofSession: sessionId) ?? model.client).select(sessionId) }
         .onChange(of: model.sendTick) {
             scrollToBottom(proxy, animated: true)
+        }
+        .onChange(of: atBottom, initial: true) { scroller.followsEnd = atBottom }
+        // Back in the app: still at the latest if that's where the reader left it.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, atBottom { scroller.scrollToBottom(animated: false) }
         }
         // Over the conversation, inside the composer's inset so it sits just above it.
         // It used to hang off the composer with an offset, outside its own frame, so
@@ -810,7 +819,39 @@ struct PillButtonStyle: ButtonStyle {
 /// The UIScrollView behind a SwiftUI ScrollView. Jumping to the end goes through it
 /// directly; SwiftUI's own scroll calls didn't move the list on some iOS versions.
 @MainActor final class ScrollHandle {
-    weak var scrollView: UIScrollView?
+    weak var scrollView: UIScrollView? {
+        didSet { if scrollView !== oldValue { watchEnd() } }
+    }
+
+    /// While set (the reader is at the latest), the end stays on screen when rows grow after
+    /// being placed, or the page changes size, as on coming back to the app.
+    var followsEnd = false {
+        didSet { if followsEnd != oldValue { watchEnd() } }
+    }
+    private var endWatch: [NSKeyValueObservation] = []
+
+    private func watchEnd() {
+        endWatch = []
+        guard followsEnd, let scroll = scrollView else { return }
+        let keep: @Sendable (UIScrollView) -> Void = { [weak self] scroll in
+            MainActor.assumeIsolated {
+                // Not while a finger moves the list, or while it coasts; nor while rows go in above.
+                guard let self, self.followsEnd, self.resize == nil, !scroll.isTracking, !scroll.isDecelerating else { return }
+                let insets = scroll.adjustedContentInset
+                let bottom = max(-insets.top, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+                if abs(scroll.contentOffset.y - bottom) > 0.5 { scroll.contentOffset.y = bottom }
+            }
+        }
+        endWatch = [
+            scroll.observe(\.contentSize, options: [.old, .new]) { scroll, change in
+                if change.oldValue != change.newValue { keep(scroll) }
+            },
+            // The bounds move with every scroll; only a new size matters.
+            scroll.observe(\.bounds, options: [.old, .new]) { scroll, change in
+                if change.oldValue?.size != change.newValue?.size { keep(scroll) }
+            },
+        ]
+    }
 
     func scrollToBottom(animated: Bool) {
         guard let scroll = scrollView else { return }
