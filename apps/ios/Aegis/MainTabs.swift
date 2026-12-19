@@ -11,10 +11,10 @@ struct MainTabs: View {
         @Bindable var model = model
         GeometryReader { geo in
             TabView(selection: $model.tab) {
-                Tab("Home", systemImage: "house", value: AppModel.MainTab.home) { MainShell() }
-                Tab("Pages", systemImage: "doc.text", value: AppModel.MainTab.pages) { PagesTab() }
-                Tab("Design", systemImage: "paintpalette", value: AppModel.MainTab.design) { DesignTab() }
-                Tab("More", systemImage: "ellipsis", value: AppModel.MainTab.more) { MoreTab() }
+                Tab(value: AppModel.MainTab.home) { MainShell() } label: { TabIcon(title: "Home", symbol: "house", selected: model.tab == .home) }
+                Tab(value: AppModel.MainTab.pages) { PagesTab() } label: { TabIcon(title: "Pages", symbol: "doc.text", selected: model.tab == .pages) }
+                Tab(value: AppModel.MainTab.design) { DesignTab() } label: { TabIcon(title: "Design", symbol: "paintpalette", selected: model.tab == .design) }
+                Tab(value: AppModel.MainTab.more) { MoreTab() } label: { TabIcon(title: "More", symbol: "ellipsis", selected: model.tab == .more) }
             }
             // How wide an iPhone Duo's strip is, for pages whose scroll bar runs at the screen's edge.
             .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
@@ -83,5 +83,27 @@ struct MoreTab: View {
                 }
             }
         }
+    }
+}
+
+/// A tab's symbol: filled when it is the current tab, outlined otherwise, at the size of a
+/// body line. The system's tab bar fills every symbol and draws them larger, which made the
+/// strip heavy; a symbol image of a set size, with no variant applied, keeps both as given.
+private struct TabIcon: View {
+    let title: String
+    let symbol: String
+    let selected: Bool
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(uiImage: Self.image(selected && UIImage(systemName: symbol + ".fill") != nil ? symbol + ".fill" : symbol))
+                .environment(\.symbolVariants, .none)
+        }
+    }
+
+    private static func image(_ name: String) -> UIImage {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)) ?? UIImage()
     }
 }
