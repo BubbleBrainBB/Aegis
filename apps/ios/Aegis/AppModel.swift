@@ -73,7 +73,7 @@ final class AppModel {
     @ObservationIgnored var boardPictures: [String: UIImage] = [:]
     /// A page was pushed while the full-screen list was open.
     @ObservationIgnored private var listUnderPush = false
-    /// Something asked the composer to take the keyboard (the list's "New task" bar); the composer clears it.
+    /// Something asked the composer to take the keyboard (the full-screen list's New Task); the composer clears it.
     var wantsComposerFocus = false
     /// Wide layout (an unfolded iPhone Duo): the sidebar is docked beside the page.
     var wideLayout = false

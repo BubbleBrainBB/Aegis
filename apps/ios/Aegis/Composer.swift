@@ -58,7 +58,7 @@ struct Composer: View {
                 .padding(.top, expanded ? 2 : 0)
                 .focused($focused)
                 .accessibilityLabel("Message")
-                // Asked to take the keyboard (the list's "New task" bar), whether this composer was
+                // Asked to take the keyboard (the full-screen list's New Task), whether this composer was
                 // on screen already or comes with the page; after the push settles.
                 .onAppear { takeFocusIfAsked() }
                 .onChange(of: model.wantsComposerFocus) { _, _ in takeFocusIfAsked() }
