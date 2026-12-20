@@ -188,16 +188,22 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   assert.equal(read().boards.length, 2);
   // Select the copied title and capture the inspector with the live element.
   // Color fields carry a picker; text layers edit in place on the canvas.
-  // The tree re-renders after the delete, so a click can land on a row that is
-  // being replaced: click again until the inspector shows the text color.
+  // A saved deletion can precede the React commit. The old and copied
+  // headings have the same title, so wait for the old row to disappear.
+  const copyRow = '.design-layer-tree [data-layer-id] .design-layer-name[title="Hero title"]';
+  const revision = board().contentRevision;
+  await until(() => js(`!document.querySelector('.design-layer-tree [data-layer-id="hero"]') &&
+    document.querySelectorAll('${copyRow}').length === 1`), "only the copied title remains");
+  const copiedId = await js(`document.querySelector('${copyRow}').closest('[data-layer-id]').dataset.layerId`);
+  const measured = () => js(`(() => {
+    const sel = qa.design.getState().selections[qa.a];
+    return sel?.nodeId === ${JSON.stringify(copiedId)} && sel.contentRevision === ${revision} &&
+      !!document.querySelector('[data-board-id="${boardId}"] .design-selection:not(.is-hover) [data-element-resize]');
+  })()`);
   const pickerShown = () =>
     js('!!document.querySelector(\'[aria-label="Color color picker"]\')');
-  for (let attempt = 0; attempt < 12 && !(await pickerShown()); attempt++) {
-    await js(
-      '[...document.querySelectorAll(".design-layer-name")].find(b=>b.title==="Hero title")?.click()',
-    );
-    for (let i = 0; i < 20 && !(await pickerShown()); i++) await delay(50);
-  }
+  await js(`document.querySelector('${copyRow}').click()`);
+  await until(async () => (await measured()) && (await pickerShown()), "copied title measured and editable");
   assert(
     await pickerShown(),
     "color picker beside the text color; layers: " +
@@ -211,15 +217,13 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   );
   // The tree lives in the Properties panel now: hide the panel to get it out of the way.
   await click('[aria-label="Hide inspector"]');
-  // Enter can be lost while the panel closes: press again until the editor opens.
   const editing = () => js('!!document.querySelector(".design-inline-text")');
-  for (let attempt = 0; attempt < 5 && !(await editing()); attempt++) {
-    w.focus();
-    await js('document.querySelector(".design-viewport").focus()');
-    w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
-    w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-    for (let i = 0; i < 20 && !(await editing()); i++) await delay(50);
-  }
+  await until(async () => !(await layersShown()) && (await measured()), "selection after inspector closes");
+  w.focus();
+  await js('document.querySelector(".design-viewport").focus()');
+  await until(() => js('document.activeElement.matches(".design-viewport")'), "viewport focus");
+  w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+  w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
   await until(editing, "Enter edits the selected text in place");
   assert.equal(
     await js('document.querySelector(".design-inline-text").textContent'),
