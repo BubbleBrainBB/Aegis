@@ -5,7 +5,7 @@ import { useEnvironmentPanelStore } from '../../store/useEnvironmentPanelStore';
 import { useSessionPullRequests } from './useSessionPullRequests';
 import { EnvironmentPullRequestsSection } from './EnvironmentPullRequestsSection';
 import './environment-summary.css';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   BrandGithubFilled,
@@ -300,18 +300,32 @@ export function EnvironmentHub({
   onOpenSources?: (path: string | null) => void;
 }) {
   const prs = useSessionPullRequests(context, git);
-  const overlayOpen = useEnvironmentPanelStore(s => context.sessionId ? s.overlayBySession[context.sessionId] ?? false : false);
+  const mainBotSessionId = useAppStore(s => s.mainBotSessionId === context.sessionId ? context.sessionId : null);
+  // Ignore the previous visit's state until both modes have been reset.
+  // In particular, a persisted overlay must not mount and refresh on entry.
+  const [readyMainBotId, setReadyMainBotId] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (mainBotSessionId) {
+      const panel = useEnvironmentPanelStore.getState();
+      if (panel.overlayBySession[mainBotSessionId]) panel.setOverlayOpen(mainBotSessionId, false);
+      if (panel.dockedClosedBySession[mainBotSessionId] === false) panel.setDockedOpen(mainBotSessionId, false);
+    }
+    setReadyMainBotId(mainBotSessionId);
+  }, [mainBotSessionId]);
+  // A restored split pane can have an ID before the session list arrives.
+  const enteringMainBot = mainBotSessionId !== null && mainBotSessionId !== readyMainBotId;
+  const panelSessionId = context.session && !enteringMainBot ? context.sessionId : null;
+  const overlayOpen = useEnvironmentPanelStore(s => !!panelSessionId && !!s.overlayBySession[panelSessionId]);
   const setOverlayOpen = useEnvironmentPanelStore(s => s.setOverlayOpen);
-  // Docked by default per session; an empty pane has nothing to dock and no
-  // session to remember a close against.
-  const dockedOpen = useEnvironmentPanelStore(s => !!context.sessionId && !s.dockedClosedBySession[context.sessionId]);
+  const dockedClosed = useEnvironmentPanelStore(s => panelSessionId ? s.dockedClosedBySession[panelSessionId] : undefined);
+  const dockedOpen = !!panelSessionId && !(dockedClosed ?? !!mainBotSessionId);
   const setDockedOpen = useEnvironmentPanelStore(s => s.setDockedOpen);
   const setOpen = (value: boolean) => {
     if (context.sessionId) setOverlayOpen(context.sessionId, value);
   };
   const layout = useEnvironmentPanelLayout();
   const pinnedMode = !!layout?.surface && layout.mode !== 'overlay';
-  const open = pinnedMode ? !!layout?.visible : overlayOpen;
+  const open = pinnedMode ? dockedOpen && !!layout?.visible : overlayOpen;
   const toggle = () => {
     if (!pinnedMode) { setOpen(!overlayOpen); return; }
     if (context.sessionId) setDockedOpen(context.sessionId, !open);
@@ -371,7 +385,7 @@ export function EnvironmentHub({
   const bot = useBotOfSession(context.sessionId);
   const available = Boolean(chatSession) || Boolean(bot) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
   const setRequested = layout?.setRequested;
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRequested?.(available && dockedOpen);
     return () => setRequested?.(false);
   }, [available, dockedOpen, setRequested]);
