@@ -20,6 +20,7 @@ import { existsSync, promises as fsPromises, readFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join, resolve } from 'path';
 import * as readline from 'readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   StreamMessage,
@@ -166,9 +167,9 @@ export class CodexRpcError extends Error {
     readonly method: string,
     readonly code: number | undefined,
     readonly data: unknown,
-    message: string
+    readonly rpcMessage: string
   ) {
-    super(`${method}: ${message}`);
+    super(`${method}: ${rpcMessage}`);
     this.name = 'CodexRpcError';
   }
 }
@@ -371,6 +372,9 @@ const REQUEST_TIMEOUT_MS = envTimeout('AEGIS_CODEX_REQUEST_TIMEOUT_MS', 30_000);
 // thread/start and thread/resume set up the whole thread before answering:
 // config, MCP servers, plugins, and Codex's own state under CODEX_HOME.
 const THREAD_START_TIMEOUT_MS = envTimeout('AEGIS_CODEX_THREAD_START_TIMEOUT_MS', 300_000);
+// A previous app-server (including one outside Aegis) may still be
+// releasing the rollout. Cover the normal SIGTERM/SIGKILL window.
+const WRITER_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 1_500];
 // plugin/install may download plugin content (git clone / remote fetch).
 const PLUGIN_INSTALL_TIMEOUT_MS = envTimeout('AEGIS_CODEX_PLUGIN_INSTALL_TIMEOUT_MS', 120_000);
 const TURN_TIMEOUT_MS = envTimeout('AEGIS_CODEX_TURN_TIMEOUT_MS', 300_000);
@@ -1042,7 +1046,7 @@ export class CodexAppServerManager extends EventEmitter {
     const gen = this.generation;
     if (gen > 0 && this.mcpNamesLearnedGeneration === gen) return;
     if (this.mcpNamesLearnPromise) {
-      await this.awaitWithAbort(this.mcpNamesLearnPromise, 'mcpServerStatus/list', signal);
+      await CodexAppServerManager.awaitWithAbort(this.mcpNamesLearnPromise, 'mcpServerStatus/list', signal);
       return;
     }
     const task = (async () => {
@@ -1083,7 +1087,7 @@ export class CodexAppServerManager extends EventEmitter {
     // Prevent unhandled rejection if the initiator aborts before the shared task settles.
     void task.catch(() => {});
     try {
-      await this.awaitWithAbort(task, 'mcpServerStatus/list', signal);
+      await CodexAppServerManager.awaitWithAbort(task, 'mcpServerStatus/list', signal);
     } finally {
       if (this.mcpNamesLearnPromise === task) {
         this.mcpNamesLearnPromise = null;
@@ -1091,7 +1095,8 @@ export class CodexAppServerManager extends EventEmitter {
     }
   }
 
-  private awaitWithAbort<T>(promise: Promise<T>, method: string, signal?: AbortSignal): Promise<T> {
+  /** Stop cancels this caller's wait without cancelling shared work or process cleanup. */
+  static awaitWithAbort<T>(promise: Promise<T>, method: string, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
     if (signal.aborted) {
       return Promise.reject(new CodexRpcTransportError('stopped', method));
@@ -1381,7 +1386,7 @@ export class CodexAppServerManager extends EventEmitter {
         this.normalizeCodexExecutionMode(options.codexExecutionMode)
       );
     }
-    await this.awaitWithAbort(this.ensureSpawned(cwd), 'initialize', signal);
+    await CodexAppServerManager.awaitWithAbort(this.ensureSpawned(cwd), 'initialize', signal);
     if (signal?.aborted) {
       throw new CodexRpcTransportError('stopped', resumeCursor ? 'thread/resume' : 'thread/start');
     }
@@ -1400,35 +1405,19 @@ export class CodexAppServerManager extends EventEmitter {
           throw new CodexThreadBindingError(resumeCursor, boundThreadId);
         }
 
-        // `thread/load` does not exist in 0.144.x — resume is the only path.
-        // On failure we do NOT silently continue: the caller surfaces a
-        // persistent notice before we fall back to a fresh thread, so the user
-        // sees the context break instead of an agent that quietly forgot
-        // everything. Auth errors are rethrown (auth recovery owns them).
-        try {
-          if (readOnlyThread) await this.learnMcpServerNames(signal);
-          response = (await this.sendRequest(
-            'thread/resume',
-            {
-              threadId: resumeCursor,
-              cwd,
-              ...(options.model ? { model: options.model } : {}),
-              ...this.buildThreadPermissionOptions(cwd, options.codexPermissionMode, options.codexExecutionMode, readOnlyThread),
-              ...(await this.resolveServiceTierParam(threadId, options.model, options.codexFastMode)),
-            },
-            THREAD_START_TIMEOUT_MS,
-            signal
-          )) as Record<string, unknown>;
-        } catch (error) {
-          if (!this.isResumeFallbackEligible(error)) {
-            throw error;
-          }
-          const reason = error instanceof Error ? error.message : String(error);
-          if (isDev()) {
-            console.log('[Codex AppServer] thread/resume failed, starting fresh thread:', reason);
-          }
-          resumeFallback = { reason };
+        if (readOnlyThread) await this.learnMcpServerNames(signal);
+        const resumed = await this.resumeThread({
+          threadId: resumeCursor,
+          cwd,
+          ...(options.model ? { model: options.model } : {}),
+          ...this.buildThreadPermissionOptions(cwd, options.codexPermissionMode, options.codexExecutionMode, readOnlyThread),
+          ...(await this.resolveServiceTierParam(threadId, options.model, options.codexFastMode)),
+        }, signal);
+        if ('missing' in resumed) {
+          resumeFallback = { reason: resumed.missing };
           response = await this.createNewThread(cwd, { ...options, workflowReadOnly: readOnlyThread }, signal);
+        } else {
+          response = resumed.response;
         }
       } else {
         response = await this.createNewThread(cwd, { ...options, workflowReadOnly: readOnlyThread }, signal);
@@ -1452,6 +1441,9 @@ export class CodexAppServerManager extends EventEmitter {
 
     if (!providerThreadId) {
       throw new Error('thread/start did not return a thread id');
+    }
+    if (resumeCursor && !resumeFallback && providerThreadId !== resumeCursor) {
+      throw new Error('Codex returned a different thread while resuming. Your message was not sent.');
     }
 
     // Guard the fresh binding too (covers fresh-start collisions).
@@ -1499,21 +1491,50 @@ export class CodexAppServerManager extends EventEmitter {
     };
   }
 
-  /**
-   * Resume failures that fall back to a fresh thread: RPC-level errors only
-   * (thread gone, method missing). Transport failures (timeout, process_exit,
-   * stopped) mean the server process itself is gone or wedged, so falling back
-   * to thread/start on the same process would either hang again or overwrite
-   * the structured transport error. Auth failures and binding conflicts are
-   * rethrown as well.
-   */
-  private isResumeFallbackEligible(error: unknown): boolean {
-    if (error instanceof CodexThreadBindingError) return false;
-    const message = error instanceof Error ? error.message : '';
-    if (/refresh_token_reused|refresh token has already been used|sign in again|401|unauthorized/i.test(message)) {
-      return false;
+  // Codex uses -32600 for BOTH a missing rollout and an occupied one.
+  // Only an explicit absence on the first attempt can replace the cursor.
+  // After any writer conflict we know the thread exists, even if a later
+  // lookup fails while the old process finishes writing it.
+  private async resumeThread(
+    params: Record<string, unknown> & { threadId: string },
+    signal?: AbortSignal
+  ): Promise<{ response: Record<string, unknown> } | { missing: string }> {
+    const generation = this.generation;
+    const deadline = Date.now() + THREAD_START_TIMEOUT_MS;
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted || !this.child || generation !== this.generation) {
+        throw new CodexRpcTransportError('stopped', 'thread/resume');
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new CodexRpcTransportError('timeout', 'thread/resume');
+      try {
+        const response = await this.sendRequest<Record<string, unknown>>('thread/resume', params, remaining, signal);
+        return { response };
+      } catch (error) {
+        if (!(error instanceof CodexRpcError) || error.method !== 'thread/resume') throw error;
+        const reason = error.rpcMessage.trim();
+        if (attempt === 0 && (
+          reason === `no rollout found for thread id ${params.threadId}` ||
+          /^thread not found$/i.test(reason)
+        )) {
+          return { missing: error.message };
+        }
+        if (!/\bactive writer\b/i.test(reason)) throw error;
+        const wait = WRITER_RETRY_DELAYS_MS[attempt];
+        if (wait === undefined || Date.now() + wait >= deadline) {
+          throw new Error(
+            'Another Codex process is still using this thread. Your message was not sent. Wait for it to finish, then resend your message.',
+            { cause: error }
+          );
+        }
+        try {
+          await delay(wait, undefined, { signal });
+        } catch (cause) {
+          if (signal?.aborted) throw new CodexRpcTransportError('stopped', 'thread/resume');
+          throw cause;
+        }
+      }
     }
-    return error instanceof CodexRpcError;
   }
 
   /**

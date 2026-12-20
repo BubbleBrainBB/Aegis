@@ -368,6 +368,8 @@ export class CodexAdapter implements ProviderAdapter {
   private activeLifecycleOperations = new Set<Promise<void>>();
   /** Processes removed from ownership but not yet confirmed exited. */
   private retiringManagers = new Map<CodexAppServerManager, Promise<void>>();
+  /** A detached app-server can still hold its thread's rollout write lock. */
+  private retiringByThread = new Map<string, Promise<void>>();
   /** Per-thread abort controllers for in-flight createSession calls (so Stop cancels immediately). */
   private inFlightStartAborts = new Map<string, AbortController>();
   /** Invalidates in-flight thread operations when all runtimes are reset. */
@@ -1139,10 +1141,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.events.emit('event', event);
   }
 
-  /**
-   * Persistent, user-visible notice in the transcript (assistant text shape —
-   * the reliable render/persist path for provider-side notices).
-   */
+  /** An ordinary progress note, folded into the assistant's activity. */
   private emitLocalNotice(threadId: string, text: string): void {
     const message: StreamMessage = {
       type: 'assistant',
@@ -1605,6 +1604,7 @@ export class CodexAdapter implements ProviderAdapter {
       rejectRetirement = reject;
     });
     this.retiringManagers.set(manager, retirement);
+    this.retiringByThread.set(threadId, retirement);
 
     let stopping: Promise<void>;
     try {
@@ -1620,10 +1620,13 @@ export class CodexAdapter implements ProviderAdapter {
     this.releaseThreadLifecycleEpochIfIdle(threadId);
 
     void stopping.then(resolveRetirement, rejectRetirement);
-    void retirement.then(
-      () => this.retiringManagers.delete(manager),
-      () => this.retiringManagers.delete(manager)
-    );
+    const finished = () => {
+      this.retiringManagers.delete(manager);
+      if (this.retiringByThread.get(threadId) === retirement) {
+        this.retiringByThread.delete(threadId);
+      }
+    };
+    void retirement.then(finished, finished);
     return retirement;
   }
 
@@ -1855,6 +1858,14 @@ export class CodexAdapter implements ProviderAdapter {
     const startAbort = new AbortController();
     this.inFlightStartAborts.set(input.threadId, startAbort);
     try {
+      // stop_settled and quiet dispose both detach the manager synchronously.
+      // Their process can still be shutting down after the lifecycle queue
+      // advances. Only this thread needs to wait for its writer to exit.
+      const retiring = this.retiringByThread.get(input.threadId);
+      if (retiring) {
+        await CodexAppServerManager.awaitWithAbort(retiring, 'initialize', startAbort.signal);
+        this.assertLifecycleCurrent(input.threadId, threadEpoch, adapterEpoch);
+      }
       manager = this.isSharedReadOnlySession(input)
         ? await this.acquireReadOnlyRuntimeManager(input.threadId)
         : await this.replaceRuntimeManager(input.threadId);
@@ -1862,7 +1873,7 @@ export class CodexAdapter implements ProviderAdapter {
       created = await manager.createSession(
         input.threadId,
         input.cwd,
-        input.resumeSessionId,
+        resumeCursor ?? undefined,
         {
           model: input.model,
           codexExecutionMode: input.codexExecutionMode,
@@ -1934,10 +1945,18 @@ export class CodexAdapter implements ProviderAdapter {
     // providerThreadId flows back via system_init, so the stale cursor is
     // replaced and later sends don't re-fail.
     if (resumeFallback) {
-      this.emitLocalNotice(
-        input.threadId,
-        `Could not restore the previous Codex thread (${resumeFallback.reason}). Continuing in a new thread without prior context.`
-      );
+      this.emit({
+        type: 'message',
+        threadId: input.threadId,
+        message: {
+          type: 'system',
+          subtype: 'codex_thread_reset',
+          uuid: uuidv4(),
+          session_id: input.threadId,
+          reason: resumeFallback.reason,
+          createdAt: Date.now(),
+        },
+      });
     }
 
     if (input.codexGoal) {

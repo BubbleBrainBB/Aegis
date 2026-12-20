@@ -12266,11 +12266,10 @@ async function handleSessionContinueImpl(
   // that failed meanwhile does not turn the Stop's `idle` into `error`.
   if (stoppedDispatches.has(sessionId)) return false;
 
-  // While a codex turn is still streaming, a follow-up send becomes a
-  // turn/steer injection into that turn. Composer config drift (model /
-  // effort / permission mode) must NOT abort the live runner then — that
-  // would kill the running turn instead of steering it. The manager records
-  // the new values on the session, so they apply from the next turn/start.
+  // Codex takes effort and Fast mode (serviceTier) on each turn/start.
+  // Changing either keeps the process and its thread. A turn/steer only
+  // adds input to the live turn; new settings apply on the next turn/start.
+  // Defer even process-bound changes while steering so we don't kill it.
   const codexMidTurn = nextProvider === 'codex' && session.status === 'running';
   // Same rule for kimi SERVER-runtime threads: the runtime takes `model` per
   // prompt, so a steered/queued send carries the new model natively — an
@@ -12314,8 +12313,6 @@ async function handleSessionContinueImpl(
       (((nextProvider === 'codex' && !codexMidTurn) || nextProvider === 'opencode' || (nextProvider === 'kimi' && !kimiMidTurn) || nextProvider === 'grok' || nextProvider === 'pi' || (nextProvider === 'bubble' && !bubbleMidTurn) || (nextProvider === 'deepseek' && !deepseekMidTurn)) && modelChanged) ||
       (nextProvider === 'codex' && !codexMidTurn && codexPermissionModeChanged) ||
       (nextProvider === 'codex' && !codexMidTurn && codexComputerUseProcessStale) ||
-      (nextProvider === 'codex' && !codexMidTurn && codexReasoningEffortChanged) ||
-      (nextProvider === 'codex' && !codexMidTurn && codexFastModeChanged) ||
       (nextProvider === 'grok' && grokReasoningEffortChanged) ||
       (!deepseekMidTurn && deepseekPermissionModeChanged) ||
       (!deepseekMidTurn && deepseekReasoningEffortChanged) ||

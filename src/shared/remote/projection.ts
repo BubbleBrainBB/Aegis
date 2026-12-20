@@ -2,6 +2,7 @@ import type { StreamMessage } from "../types";
 import type { WorkflowRunView } from "../workflow";
 import type { RemoteMessage, RemoteWorkflow } from "./protocol";
 import { markNarrationFromSignatures, narrationText } from "../narration-block";
+import { CODEX_THREAD_RESET_NOTICE, normalizeLegacyCodexReset } from "../codex-thread-reset";
 
 // The phone rebuilds the desktop trace (turns, work groups, stage summaries)
 // from the same stream messages the desktop renders, so it ships a bounded
@@ -58,6 +59,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
 
 function plainText(message: StreamMessage): string {
   if (message.type === "user_prompt") return message.prompt;
+  if (message.type === "system" && message.subtype === "codex_thread_reset") return CODEX_THREAD_RESET_NOTICE;
   if (message.type !== "assistant" && message.type !== "user") return "";
   const content = message.message.content;
   if (typeof content === "string") return content;
@@ -80,7 +82,7 @@ const roleOf = (message: StreamMessage): RemoteMessage["role"] =>
 export function projectMessages(messages: StreamMessage[]): RemoteMessage[] {
   const result: RemoteMessage[] = [];
   for (let index = 0; index < messages.length; index++) {
-    const message = messages[index];
+    const message = normalizeLegacyCodexReset(messages[index], messages[index - 1]);
     // Token deltas and provider bootstrap carry nothing the transcript shows.
     if (message.type === "stream_event") continue;
     if (message.type === "mcp_status" || message.type === "turn_started") continue;

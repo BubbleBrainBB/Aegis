@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { createBatchWorkstreamModel } from '../../src/ui/utils/workstream';
 import { normalizeToolResultBlock } from '../../src/ui/utils/message-content';
 import { deriveTranscriptTimelineItems } from '../../src/ui/utils/transcript-timeline';
+import { projectMessages } from '../../src/shared/remote/projection';
 import { getTurnActivity } from '../../src/ui/utils/live-trace';
 import { getWorkstreamDeniedActionIds, getWorkstreamIssues, summarizeWorkstreamEntries } from '../../src/ui/utils/workstream-stages';
 import type { StreamMessage, ContentBlock } from '../../src/shared/types';
@@ -126,6 +127,50 @@ for (const live of [true, false]) {
   ]);
 }
 console.log('workstream execution: streaming, timeline replay, shared actions, review routing and issue targets passed');
+
+// A context break must never become a progress note, even when replaying
+// a transcript written before Codex resets had their own system message.
+{
+  const init: StreamMessage = {
+    type: 'system', subtype: 'init', session_id: 'p2', model: 'gpt-test', cwd: '/tmp', permissionMode: '', tools: [],
+  };
+  const reason = 'thread/resume: thread p1 already has an active writer';
+  const legacy: StreamMessage = {
+    type: 'assistant', uuid: 'notice', message: { content: [{
+      type: 'text', text: `Could not restore the previous Codex thread (${reason}). Continuing in a new thread without prior context.`,
+    }] },
+  };
+  const reset: StreamMessage = {
+    type: 'system', subtype: 'codex_thread_reset', session_id: 't1', uuid: 'notice', reason: 'thread/resume: thread not found',
+  };
+  for (const notice of [reset, legacy]) {
+    // Sync omits init, the only record distinguishing a legacy reset from prose.
+    const projected = projectMessages([init, notice]);
+    assert.equal(projected.length, 1);
+    assert.equal(projected[0].role, 'system');
+    assert.equal(projected[0].id, notice.uuid);
+    assert.equal((projected[0].raw as StreamMessage & { subtype: string }).subtype, 'codex_thread_reset');
+    assert.match(projected[0].text, /new thread.*without/i);
+    for (const live of [true, false]) {
+      const transcript: StreamMessage[] = [
+        { type: 'user_prompt', prompt: 'Continue' }, init, notice,
+        { type: 'assistant', uuid: 'progress', streaming: live, phase: 'commentary', message: { content: [{ type: 'text', text: 'Checking' }] } },
+      ];
+      if (!live) transcript.push({ type: 'assistant', uuid: 'final', phase: 'final_answer', message: { content: [{ type: 'text', text: 'Done' }] } });
+      const timeline = deriveTranscriptTimelineItems(JSON.parse(JSON.stringify(transcript)), { sessionRunning: live, activeTurnStartIndex: 0 });
+      const warning = timeline.filter(item => item.type === 'message' && item.message.type === 'system' && item.message.subtype === 'codex_thread_reset');
+      assert.equal(warning.length, 1);
+      assert.equal(timeline.some(item => item.type === 'work' && item.group.messages.some(m => m.uuid === 'notice')), false);
+      const work = timeline.find(item => item.type === 'work');
+      assert.ok(work && timeline.indexOf(warning[0]) < timeline.indexOf(work));
+      assert.equal(work.defaultExpanded, live);
+    }
+  }
+  const quoted = deriveTranscriptTimelineItems([init, { ...legacy, phase: 'final_answer' }]);
+  assert.ok(quoted.some(item => item.type === 'message' && item.message.type === 'assistant'), 'never convert the agent’s own answer');
+  assert.equal(projectMessages([legacy])[0].role, 'assistant', 'require the preceding init');
+  assert.equal(projectMessages([init, { ...legacy, phase: 'final_answer' }])[0].role, 'assistant');
+}
 
 // Exercise the actual permission response path, with no process or transport.
 async function checkPermissionResponses() {

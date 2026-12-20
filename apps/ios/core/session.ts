@@ -25,6 +25,7 @@ import { isMainBotQuietWork } from "../../../src/ui/utils/follow-up-entries";
 import { conversationTimeLabel, timeStarts } from "../../../src/ui/utils/conversation-days";
 import { isDeliveredResultLabel } from "../../../src/shared/follow-up";
 import { BOT_CREATED_LABEL } from "../../../src/shared/bots";
+import { CODEX_THREAD_RESET_NOTICE } from "../../../src/shared/codex-thread-reset";
 import { parseSessionReference } from "../../../src/shared/session-links";
 import {
   MAIN_BOT_TASK_STATUS_LABELS,
@@ -150,8 +151,8 @@ export interface WorkBlock {
 export type SessionItem =
   | { kind: "user"; id: string; prompt: string; attachments: { id: string; name: string; image: boolean; size?: number; mimeType?: string }[] }
   | { kind: "answer"; id: string; markdown: string; streaming: boolean; result: string | null }
-  /** A step a workflow or follow-up drove in this chat: a notice, not the user's words. */
-  | { kind: "notice"; id: string; text: string; style: "center" | "chip" }
+  /** A workflow step, follow-up or runtime warning. */
+  | { kind: "notice"; id: string; text: string; style: "center" | "chip" | "warning" }
   /** Waits of the Aegis conversation that ended and brought it back: one line each. */
   | { kind: "waitOver"; id: string; labels: string[] }
   /** The day and time the rows below were written, in the Aegis and bot conversations. */
@@ -680,6 +681,8 @@ export function renderSession(
             ...(typeof a.mimeType === "string" ? { mimeType: a.mimeType } : {}),
           })),
         });
+      } else if (m.type === "system" && m.subtype === "codex_thread_reset") {
+        items.push({ kind: "notice", id, text: CODEX_THREAD_RESET_NOTICE, style: "warning" });
       } else if (m.type === "proposed_plan") {
         items.push({ kind: "plan", id, markdown: m.planMarkdown });
       } else if (m.type === "assistant") {
