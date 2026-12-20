@@ -1,6 +1,7 @@
 import { isCompactionMessage, type WorkstreamMessage } from './compaction';
 import { isBackgroundTaskEndedMessage } from './background-task-ended';
 import { getAssistantPhase } from '../../shared/assistant-phase';
+import { normalizeLegacyCodexReset } from '../../shared/codex-thread-reset';
 import { isProposeFollowUpToolName, isWithdrawFollowUpToolName } from '../../shared/follow-up';
 import { isReportStatusToolName } from '../../shared/turn-report';
 import { isNarrationBlock } from '../../shared/narration-block';
@@ -926,7 +927,7 @@ export function deriveTranscriptTimelineItems(
       : !message.parentToolUseId;
 
   for (let originalIndex = 0; originalIndex < messages.length; originalIndex += 1) {
-    const message = messages[originalIndex];
+    const message = normalizeLegacyCodexReset(messages[originalIndex], messages[originalIndex - 1]);
 
     if (message.type === 'stream_event' || message.type === 'goal_completed' || isToolResultOnlyMessage(message)) {
       continue;

@@ -497,7 +497,14 @@ private struct ItemView: View, Equatable {
                 if let result { Folded(title: "Result sent to workflow", text: result, mono: true) }
             }
         case .notice(_, let text, let style):
-            if style == "center" {
+            if style == "warning" {
+                Label {
+                    Text(text).foregroundStyle(Color.text2).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warn)
+                }
+                .font(.app(12.5))
+            } else if style == "center" {
                 Label(text, systemImage: "point.3.connected.trianglepath.dotted")
                     .font(.app(12.5)).foregroundStyle(Color.text3).lineLimit(2)
                     .frame(maxWidth: .infinity)
