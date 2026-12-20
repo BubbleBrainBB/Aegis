@@ -42,6 +42,24 @@ test("completed turn: prompt, collapsible work block, answer", () => {
   assert.equal(model.lastAnswerText, "All green.");
 });
 
+test("a Codex context reset stays visible outside the work trace and never becomes an answer", () => {
+  const reset = {
+    id: "reset", role: "system", text: "",
+    raw: { type: "system", subtype: "codex_thread_reset", uuid: "reset", session_id: "s", createdAt: 1500, reason: "thread/resume: thread not found" },
+  };
+  const messages = [prompt("p1", "Continue", 1000), reset, toolUse("a1", "t1", "pwd", 2000)];
+  for (const running of [true, false]) {
+    const model = call("renderSession", {
+      messages: running ? messages : [...messages, toolResult("r1", "t1", "/tmp", 3000), answer("a2", "Done.", 5000)],
+      running, status: running ? "running" : "idle",
+    });
+    assert.deepEqual(model.items.map(i => i.kind), running ? ["user", "notice", "work"] : ["user", "notice", "work", "answer"]);
+    assert.equal(model.items[1].style, "warning");
+    assert.match(model.items[1].text, /new thread.*without/i);
+    assert.equal(model.lastAnswerText, running ? "" : "Done.");
+  }
+});
+
 test("a step's pictures and screenshots, and the person's attachments, carry what the phone asks the Mac for", () => {
   const shot = "a".repeat(64);
   const seen = {

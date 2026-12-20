@@ -2214,6 +2214,15 @@ export type StreamMessage =
       /** 'auto': its context had filled up; absent or 'manual': the person asked. */
       trigger?: 'manual' | 'auto';
     })
+  // A failed Codex resume that actually switched threads. Keep this outside
+  // the assistant's work trace, including after the turn has finished.
+  | (StreamMessageBase & {
+      type: 'system';
+      subtype: 'codex_thread_reset';
+      uuid: string;
+      session_id: string;
+      reason: string;
+    })
   // Emitted when the runtime starts compacting (PreCompact hook), so the UI
   // can show a live "Compacting…" status. The matching compact_boundary marks
   // the end of the compaction.

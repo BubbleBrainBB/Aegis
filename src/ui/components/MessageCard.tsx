@@ -7,10 +7,11 @@ import { SubSessionBriefCard } from './follow-up/SubSessionPromptRows';
 import { isDeliveredResultLabel } from '../../shared/follow-up';
 import { BOT_CREATED_LABEL } from '../../shared/bots';
 import { mainBotHandoffTarget, mainBotWaitTitles } from '../../shared/main-bot';
+import { CODEX_THREAD_RESET_NOTICE } from '../../shared/codex-thread-reset';
 import { WaitOverRow } from './main-bot/MainBotWaits';
 import { DesignSelectionTag } from './design/DesignSelectionChip';
 import { useDesignStore } from '../store/useDesignStore';
-import { ChevronRight, Copy, Check, History, Lightbulb, Pencil, RotateCcw, TargetArrow, Workflow } from './icons';
+import { AlertTriangle, ChevronRight, Copy, Check, History, Lightbulb, Pencil, RotateCcw, TargetArrow, Workflow } from './icons';
 import { parseGoalInput, supportsGoalUI, isClaudeGoalClearObjective } from '../../shared/session-goal';
 import type { ThreadGoal } from '../../shared/session-goal';
 import { WORKFLOW_REPORT_SUFFIX } from '../../shared/workflow';
@@ -134,6 +135,14 @@ export function MessageCard({
       );
 
     case 'system':
+      if (message.subtype === 'codex_thread_reset') {
+        return (
+          <div role="status" title={message.reason} className="my-3 flex items-start gap-2 text-[13px] leading-5 text-[var(--text-secondary)]">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 flex-none text-[var(--warning)]" />
+            <span>{CODEX_THREAD_RESET_NOTICE}</span>
+          </div>
+        );
+      }
       if (message.subtype === 'background_task_ended') {
         return <BackgroundTaskEndedRow sessionId={sessionId} outcome={message.outcome} />;
       }
