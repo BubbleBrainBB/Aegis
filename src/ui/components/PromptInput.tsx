@@ -1041,8 +1041,9 @@ export function PromptInput({
         }))) return;
         setGoalSubmitting(true);
         try {
-          await sessionGoal.change({ type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments, directoryReferences) }, {
+          await sessionGoal.change({ type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments) }, {
             appendTranscript: true,
+            directoryReferences: directoryReferences.length ? directoryReferences : undefined,
             claudeAccessMode: agentSelection.claudePermissionMode, claudeReasoningEffort: agentSelection.claudeReasoningEffort || undefined,
             model: selectedModel || undefined, codexPermissionMode: agentSelection.codexPermissionMode,
             codexReasoningEffort: agentSelection.codexReasoningEffort || undefined, codexFastMode: agentSelection.codexFastMode,

@@ -1,6 +1,8 @@
 import { BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
 import type { ServerEvent } from '../../shared/types';
+import { REMOTE_DIRECTORY_ERROR, withDirectoryReferences } from '../../shared/directory-references';
+import { parseRemoteProjectPath } from '../../shared/remote/remote-path';
 import {
   validateGoalAction,
   type GoalAction,
@@ -9,6 +11,7 @@ import {
   type ThreadGoal,
 } from '../../shared/session-goal';
 import { ipcMainHandle } from '../util';
+import { validateDirectoryReferences } from '../libs/file-attachments';
 import { getProviderService } from '../libs/provider/service';
 import { CodexAdapter } from '../libs/provider/codex-adapter';
 import { CodexRpcError } from '../libs/provider/codex-app-server-manager';
@@ -223,10 +226,20 @@ export function setupSessionGoalIPC(deps: {
   });
   ipcMainHandle(
     'change-session-goal',
-    async (_, sessionId: string, rawAction: GoalAction, settings: GoalSettings = {}) => {
-      const action = validateGoalAction(rawAction);
+    async (_, sessionId: string, rawAction: GoalAction, { directoryReferences, ...settings }: GoalSettings = {}) => {
       return enqueueChange(sessionId, async () => {
         const session = getSession(sessionId);
+        // A queued change can outlive its original folder. Check it before
+        // any provider can stop a running turn, replace a goal or start work.
+        let input = rawAction;
+        if (directoryReferences?.length) {
+          if (parseRemoteProjectPath(session.cwd)) throw new Error(REMOTE_DIRECTORY_ERROR);
+          if (rawAction?.type !== 'set' || typeof rawAction.objective !== 'string')
+            throw new Error('Folder references require a goal objective.');
+          await validateDirectoryReferences(directoryReferences);
+          input = { ...rawAction, objective: withDirectoryReferences(rawAction.objective.trim(), directoryReferences) };
+        }
+        const action = validateGoalAction(input);
         if (session.provider === 'claude') {
           if (!deps.changeClaudeGoal) throw new Error('Claude Goal mode is not available.');
           await deps.changeClaudeGoal(sessionId, action, settings);

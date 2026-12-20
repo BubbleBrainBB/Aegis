@@ -28,6 +28,8 @@ export type GoalAction =
   | { type: 'clear' };
 export interface GoalSettings {
   appendTranscript?: boolean;
+  /** Composer input, checked and consumed in the main process before dispatch. */
+  directoryReferences?: DirectoryReference[];
   model?: string;
   claudeAccessMode?: import('./types').ClaudeAccessMode;
   claudeReasoningEffort?: import('./types').ClaudeReasoningEffort;
