@@ -291,10 +291,11 @@ async function main() {
   // you something the turn is still open (status running), and the row must say it waits on you.
   send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'idle', title: 'Aegis', cwd: '/projects/coworker', projectCwd: '/projects/coworker', background: true, createdAt: T0 } });
   const mainBot = () => mainBotActivity(session('aegisChat'), sources);
-  const mainRow = () => renderToStaticMarkup(createElement(MainBotRow, mainBot()));
+  const mainRow = (unread = false) => renderToStaticMarkup(createElement(MainBotRow, { ...mainBot(), unread }));
   // Its row stands above the Bots section and stays when that folds, so the folded heading has no face of it.
   assert.deepEqual(mainBot(), { running: 0, waiting: 0 });
   assert.match(mainRow(), /aria-label="Aegis, Manager"/);
+  assert.doesNotMatch(mainRow(), /data-main-bot-status/);
   assert.match(mainRow(), /data-bot-role="true">Manager</);
   assert.doesNotMatch(mainRow(), /bot-head-working|data-bot-face-waiting|Needs you/);
   assert.equal(mainBotRowLabel(mainBotActivity(null, sources)), 'Aegis, Manager', 'before its conversation is made');
@@ -303,6 +304,9 @@ async function main() {
   assert.deepEqual(mainBot(), { running: 1, waiting: 0 });
   assert.match(mainRow(), /aria-label="Aegis, Manager, working"/);
   assert.match(mainRow(), /data-bot-working=""/);
+  assert.match(mainRow(), /data-main-bot-status="working"/);
+  assert.match(mainRow(true), /animate-spin/, 'working takes priority over a previous unread reply');
+  assert.doesNotMatch(mainRow(true), /unread/i);
   assert.match(mainRow(), /bot-head-working/);
   assert.match(mainRow(), /data-bot-role="true">Manager</);
   assert.doesNotMatch(mainRow(), /Needs you|data-bot-face-waiting|>Working</);
@@ -312,6 +316,7 @@ async function main() {
   assert.deepEqual(mainBot(), { running: 0, waiting: 1 });
   assert.match(mainRow(), /aria-label="Aegis, Manager, needs you"/);
   assert.match(mainRow(), /data-bot-waiting=""/);
+  assert.doesNotMatch(mainRow(true), /data-main-bot-status|unread/i, 'Needs you owns the row');
   assert.match(mainRow(), /data-task-needs-you="true">Needs you</);
   assert.match(mainRow(), /data-bot-face-waiting/);
   assert.doesNotMatch(mainRow(), /data-bot-role|bot-head-working|data-bot-face-working|data-bot-working/, 'Manager gives way, and the head keeps still');
@@ -330,6 +335,14 @@ async function main() {
   assert.match(mainRow(), /data-task-needs-you="true">Needs you</);
   // The main bot's conversation is not a task in Active, whatever it waits for.
   assert.equal(listUnownedActiveFamilies({ ...ownership(), mainBotSessionId: 'aegisChat', ready: true }).some((family) => family.root.id === 'aegisChat'), false);
+
+  send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'running' } });
+  send({ type: 'session.status', payload: { sessionId: 'aegisChat', status: 'completed' } });
+  assert.match(mainRow(true), /aria-label="Aegis, Manager, unread reply"/);
+  assert.match(mainRow(true), /data-main-bot-status="unread"/);
+  assert.match(mainRow(true), /bg-\[var\(--accent\)\]/);
+  assert.doesNotMatch(mainRow(true), /animate-spin|bot-head-working/);
+  assert.doesNotMatch(mainRow(), /data-main-bot-status/, 'read replies leave no mark even with a runtime completion notice');
 
   console.log('sidebar task order from events: ok');
 }

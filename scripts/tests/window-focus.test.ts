@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import type { BrowserWindow } from 'electron';
 import { isWindowInFront, watchWindowFocus } from '../../src/electron/window-focus';
-import { WINDOW_INACTIVE_ATTRIBUTE, followWindowFocus, markWindowInFront } from '../../src/ui/utils/window-focus';
+import { WINDOW_INACTIVE_ATTRIBUTE, followWindowFocus, markWindowInFront, useWindowInFront } from '../../src/ui/utils/window-focus';
 
 async function main() {
   // --- the main process ---------------------------------------------------------
@@ -64,11 +64,14 @@ async function main() {
   };
   const push = (focused: boolean | undefined) => { for (const listener of listeners) listener({ rounded: true, fullScreen: false, focused }); };
   const stop = followWindowFocus();
+  assert.equal(useWindowInFront.getState(), false, 'do not acknowledge a reply before the initial focus state');
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual([...attributes], [WINDOW_INACTIVE_ATTRIBUTE], 'opened behind another window: marked from the first reading');
   push(true);
+  assert.equal(useWindowInFront.getState(), true);
   assert.deepEqual([...attributes], []);
   push(false);
+  assert.equal(useWindowInFront.getState(), false);
   assert.deepEqual([...attributes], [WINDOW_INACTIVE_ATTRIBUTE]);
   push(true);
   assert.deepEqual([...attributes], [], 'back in front, the mark goes');
@@ -77,6 +80,11 @@ async function main() {
   assert.equal(listeners.size, 0);
   push(false);
   assert.deepEqual([...attributes], [], 'stopped: later changes are not followed');
+  const stopAgain = followWindowFocus();
+  push(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(useWindowInFront.getState(), true, 'the initial response must not override a newer focus event');
+  stopAgain();
   // A main process that cannot answer leaves the page as in front.
   (globals.window as { electron: { getWindowShellState: () => Promise<never> } }).electron.getWindowShellState = async () => { throw new Error('no window'); };
   followWindowFocus()();

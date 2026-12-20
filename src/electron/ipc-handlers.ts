@@ -88,6 +88,7 @@ import { setupSessionTitleIPC } from './ipc/session-title';
 import { syncKimiSessionTitle } from './libs/kimi-title-sync';
 import { generateTaskTitle } from './libs/session-title-generator';
 import { generateSessionTitleLocally } from '../shared/session-title';
+import { getAssistantPhase } from '../shared/assistant-phase';
 import { setupAttachmentIPC } from './ipc/attachments';
 import { ATTACHMENT_MIME_TYPES, MAX_ATTACHMENT_BYTES, attachmentSizeLimit } from '../shared/attachment-policy';
 import { runCodexOneShot, runOpenCodeOneShot } from './libs/codex-runner';
@@ -12772,6 +12773,7 @@ function startRunner(
 
   let initMessage: Extract<StreamMessage, { type: 'system'; subtype: 'init' }> | null = null;
   let sawTurnOutput = false;
+  let sawMainBotReply = false;
   let localFailureMessage: string | null = null;
   const retryTracker = new StreamRetryTracker();
   const isSilentHandoffTurn = () => {
@@ -13161,13 +13163,16 @@ function startRunner(
           turnAgentId,
           turnAgentRunId
         );
-        // A subagent hitting an API error surfaces through its Task result;
-        // its narration must not mark the whole session as failed.
-        if (!attributedMessage.parentToolUseId) {
-          localFailureMessage =
-            localFailureMessage || detectLocalRunnerFailureMessage(extractAssistantText(attributedMessage));
-        }
         const shouldPersistMessage = shouldPersistProviderMessage(attributedMessage);
+        // Subagent output belongs to its Task result. It cannot fail the
+        // entire session or count as a reply from the main bot.
+        if (!attributedMessage.parentToolUseId) {
+          const text = extractAssistantText(attributedMessage);
+          localFailureMessage ||= detectLocalRunnerFailureMessage(text);
+          if (session.session_role === 'main' && !silentHandoff && shouldPersistMessage && text && getAssistantPhase(attributedMessage) !== 'commentary') {
+            sawMainBotReply = true;
+          }
+        }
         if (silentHandoff) {
           if (shouldPersistMessage) {
             noteMainBotHandoffMessage(session.id, attributedMessage);
@@ -13325,6 +13330,15 @@ function startRunner(
         const suppressStatusBroadcast = stopClassification.suppressStatusBroadcast;
         if (!suppressStatusBroadcast) {
           sessions.updateSessionStatus(session.id, status);
+          // Only a successful reply in Aegis's own chat. The window actually
+          // showing it clears unread, including when returning from My Tasks.
+          if (sawMainBotReply && status === 'completed' && !isSilentHandoffTurn()) {
+            try {
+              broadcastSessionOrganization(sessions.changeSessionOrganization({ kind: 'unread', sessionId: session.id, unread: true }));
+            } catch (error) {
+              console.warn('[main-bot] Could not mark the reply unread', error);
+            }
+          }
         }
 
         if (!suppressStatusBroadcast && !isSilentHandoffTurn()) broadcast(mainWindow, {
@@ -13462,6 +13476,7 @@ function startRunner(
         // localFailureMessage marks every later turn as failed).
         localFailureMessage = null;
         sawTurnOutput = false;
+        sawMainBotReply = false;
       }
     },
     onPromptsWithdrawn: (promptIds) => settleWithdrawnClaudePrompts(mainWindow, session.id, handle, promptIds),

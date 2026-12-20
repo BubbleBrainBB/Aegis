@@ -1,7 +1,10 @@
 import { memo, useEffect, useMemo } from 'react';
+import { toast } from 'sonner';
 import type { BotAvatarColor, BotAvatarShape, BotInfo, BotTaskInfo } from '../../../shared/bots';
 import { MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE } from '../../../shared/main-bot';
 import { useAppStore } from '../../store/useAppStore';
+import { changeSessionOrganization } from '../../store/useSessionOrganizationStore';
+import { useWindowInFront } from '../../utils/window-focus';
 import { ensureBotsLoaded, useBotStore } from '../../store/useBotStore';
 import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/useFollowUpStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
@@ -11,7 +14,7 @@ import type { SessionView } from '../../types';
 import { BotFace } from '../bots/BotAvatar';
 import { openCreateBotDialog } from '../bots/BotDialog';
 import '../bots/bot-face.css';
-import { ChevronRight, Plus } from '../icons';
+import { ChevronRight, Loader2, Plus } from '../icons';
 import { ActiveTaskRow, ShowMoreRow, useTaskStateSources } from './SidebarActiveTasks';
 
 const TREE_LINE = 'border-[color-mix(in_srgb,var(--text-primary)_16%,transparent)]';
@@ -124,8 +127,9 @@ export function mainBotActivity(session: SessionView | null | undefined, sources
 }
 
 /** The main bot's row as a screen reader says it: it has its conversation, and no tasks to count. */
-export function mainBotRowLabel({ running, waiting }: BotActivity): string {
-  return [MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE, running ? 'working' : null, waiting ? 'needs you' : null].filter(Boolean).join(', ');
+export function mainBotRowLabel({ running, waiting }: BotActivity, unread = false): string {
+  const status = waiting ? 'needs you' : running ? 'working' : unread ? 'unread reply' : null;
+  return [MAIN_BOT_NAME, MAIN_BOT_TEAM_ROLE, status].filter(Boolean).join(', ');
 }
 
 /** A bot with something going, as the folded Bots heading shows it. */
@@ -190,7 +194,7 @@ export function SidebarMainBot() {
   return (
     // The same inset as the lists it scrolls with: the right padding keeps its fill clear of the scroller's thumb.
     <div className="pl-2 pr-4 pt-2" data-sidebar-main-bot>
-      <MainBotRow running={mainBot.running} waiting={mainBot.waiting} />
+      <MainBotRow {...mainBot} unread={Boolean(mainBotSessionId && sources.organization.sessions[mainBotSessionId]?.unread)} />
     </div>
   );
 }
@@ -397,10 +401,19 @@ const ROW_OFF = 'text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)]
  * row says where that conversation stands the way a bot's row does: the head tilts while it works, and Needs you with the amber
  * dot takes over while it waits on you.
  */
-export const MainBotRow = memo(function MainBotRow({ running, waiting }: { running: number; waiting: number }) {
+export const MainBotRow = memo(function MainBotRow({ running, waiting, unread = false }: BotActivity & { unread?: boolean }) {
   const sessionId = useAppStore((s) => s.mainBotSessionId);
   const openMainBot = useAppStore((s) => s.openMainBot);
-  const selected = useAppStore((s) => Boolean(s.mainBotSessionId) && s.activeSessionId === s.mainBotSessionId && s.activeWorkspace === 'chat' && !s.showSettings && !s.showNewSession);
+  const selected = useAppStore((s) => Boolean(s.mainBotSessionId) && s.activeSessionId === s.mainBotSessionId &&
+    s.activeWorkspace === 'chat' && !s.showSettings && !s.showNewSession && (!s.rightPanelFullscreen || s.rightPanelFullscreenChat));
+  const hydrated = useAppStore((s) => Boolean(sessionId && s.sessions[sessionId]?.hydrated));
+  const inFront = useWindowInFront();
+  const reading = selected && inFront && hydrated;
+  useEffect(() => {
+    if (!sessionId || !unread || !reading) return;
+    void changeSessionOrganization({ kind: 'unread', sessionId, unread: false }).catch(error => toast.error(String(error)));
+  }, [sessionId, unread, reading]);
+  const showUnread = unread && !reading && !running && !waiting;
   return (
     <div
       role="button"
@@ -410,7 +423,7 @@ export const MainBotRow = memo(function MainBotRow({ running, waiting }: { runni
       data-bot-working={running > 0 ? '' : undefined}
       data-bot-waiting={waiting > 0 ? '' : undefined}
       aria-current={selected ? 'page' : undefined}
-      aria-label={mainBotRowLabel({ running, waiting })}
+      aria-label={mainBotRowLabel({ running, waiting }, showUnread)}
       title={`${MAIN_BOT_NAME} hands your tasks to the bots, and to agents.`}
       onClick={() => void openMainBot()}
       onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === 'Enter') void openMainBot(); }}
@@ -425,6 +438,16 @@ export const MainBotRow = memo(function MainBotRow({ running, waiting }: { runni
           <span className={`${SECOND_LINE} text-[var(--text-muted)]`} data-bot-role>{MAIN_BOT_TEAM_ROLE}</span>
         )}
       </span>
+      {!waiting && (running > 0 || showUnread) ? (
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden="true"
+          data-main-bot-status={running ? 'working' : 'unread'} title={running ? 'Working' : 'Unread reply'}>
+          {running ? (
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--text-secondary)]" />
+          ) : (
+            <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+          )}
+        </span>
+      ) : null}
     </div>
   );
 });
