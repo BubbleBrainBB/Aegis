@@ -54,7 +54,9 @@ final class AppModel {
         }
     }
     /// Narrow, the list is open: on a phone it is the page under everything, not a drawer.
-    var drawerOpen = false
+    /// A phone opens on it; set only once the shell appeared, the new task page showed first
+    /// and slid away.
+    var drawerOpen = true
     /// The app's sections, as the desktop's rail has them: tasks, Pages, Design, and the rest.
     enum MainTab: Hashable { case home, pages, design, more }
     var tab: MainTab = .home
@@ -118,6 +120,8 @@ final class AppModel {
         let slots = UserDefaults.standard.stringArray(forKey: "aegis-mac-slots") ?? [""]
         let macs = client.map { [$0] } ?? (slots.isEmpty ? [""] : slots).map { RemoteClient(environment: environment, slot: $0) }
         clients = macs
+        // Before the first frame, so a paired phone doesn't open on the welcome page.
+        if client == nil { for mac in macs { mac.restorePairing() } }
         let saved = UserDefaults.standard.string(forKey: "aegis-active-mac")
         activeSlot = macs.first { $0.slot == saved }?.slot ?? macs[0].slot
         provider = defaults.string(forKey: "aegis-provider") ?? "claude"

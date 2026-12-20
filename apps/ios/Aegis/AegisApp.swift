@@ -170,7 +170,7 @@ struct MainShell: View {
                     .allowsHitTesting(shown > 0)
                     .accessibilityHidden(shown == 0)
 
-                PageStack()
+                PageStack(listOpen: !wide && model.drawerOpen)
                     .environment(\.pageWidth, geo.size.width - pageLeading)
                     .environment(\.trailingStrip, geo.safeAreaInsets.trailing)
                     .accessibilityHidden(!wide && model.drawerOpen)
@@ -232,6 +232,9 @@ struct MainShell: View {
 /// The page with its navigation stack.
 private struct PageStack: View {
     @Environment(AppModel.self) private var model
+    /// The full-screen list is over the page (narrow, from this layout pass rather than
+    /// `model.wideLayout`, which is set once the shell has appeared).
+    let listOpen: Bool
 
     var body: some View {
         @Bindable var model = model
@@ -240,7 +243,7 @@ private struct PageStack: View {
                 .navigationBarTitleDisplayMode(.inline)
                 // Under the full-screen list its buttons would show in an iPhone Duo's strip,
                 // where the list (with no buttons of its own) leaves room for them.
-                .toolbarVisibility(!model.wideLayout && model.drawerOpen ? .hidden : .automatic, for: .navigationBar)
+                .toolbarVisibility(listOpen ? .hidden : .automatic, for: .navigationBar)
                 .overlay(alignment: .top) { Banners().padding(.top, 4) }
                 .navigationDestination(for: AppModel.Route.self) { route in
                     switch route {

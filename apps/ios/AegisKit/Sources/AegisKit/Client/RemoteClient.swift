@@ -164,6 +164,15 @@ public final class RemoteClient {
 
     // MARK: Lifecycle
 
+    /// The stored pairing, read at once: a paired phone's first frame is its tasks, not the
+    /// welcome page that `start()` (which also loads the cache and connects) would replace.
+    public func restorePairing() {
+        guard pairing == nil, let stored = try? secrets.get(pairingKey),
+              let pairing = try? JSONDecoder().decode(Pairing.self, from: Data(stored.utf8)),
+              (try? checkEnvironment(pairing)) != nil else { return }
+        self.pairing = pairing
+    }
+
     public func start() async {
         do {
             guard let stored = try secrets.get(pairingKey) else { return }
