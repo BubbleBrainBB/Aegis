@@ -1,3 +1,4 @@
+import type { DirectoryReference } from '../../shared/directory-references';
 import type { Attachment, StreamMessage } from '../types';
 
 /**
@@ -15,6 +16,7 @@ export interface PromptHistoryNav {
   index: number | null;
   draft: string | null;
   draftAttachments: Attachment[] | null;
+  draftDirectories?: DirectoryReference[];
   anchorId: string | null;
 }
 
@@ -152,6 +154,7 @@ export interface PromptHistoryStep {
    * Absent on mid-browse steps.
    */
   attachments?: Attachment[];
+  directoryReferences?: DirectoryReference[];
   /**
    * True when the browse hit the oldest entry and nothing changed: the caller
    * should swallow the key but must not re-apply the text or move the caret.
@@ -176,6 +179,7 @@ function exitStep(nav: PromptHistoryNav): PromptHistoryStep {
     nav: EMPTY_PROMPT_HISTORY_NAV,
     text: nav.draft ?? '',
     attachments: nav.draftAttachments ?? [],
+    ...(nav.draftDirectories ? { directoryReferences: nav.draftDirectories } : {}),
   };
 }
 
@@ -193,7 +197,8 @@ export function stepPromptHistory(
   nav: PromptHistoryNav,
   direction: 'prev' | 'next',
   currentText: string,
-  currentAttachments: Attachment[]
+  currentAttachments: Attachment[],
+  currentDirectories?: DirectoryReference[]
 ): PromptHistoryStep | null {
   if (direction === 'prev') {
     if (history.length === 0) {
@@ -204,7 +209,12 @@ export function stepPromptHistory(
       return {
         ...stepTo(
           history,
-          { ...nav, draft: currentText, draftAttachments: currentAttachments },
+          {
+            ...nav,
+            draft: currentText,
+            draftAttachments: currentAttachments,
+            ...(currentDirectories?.length ? { draftDirectories: currentDirectories } : {}),
+          },
           index
         ),
         attachments: [],

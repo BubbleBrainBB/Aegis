@@ -1,9 +1,12 @@
 import { dialog, ipcMain, type BrowserWindow } from 'electron';
 import { ATTACHMENT_MIME_TYPES } from '../../shared/attachment-policy';
-import { clipboardFilePaths, importAttachmentBytes, importAttachmentPaths } from '../libs/file-attachments';
+import { clipboardFilePaths, getComposerFolderSummary, importAttachmentBytes, importAttachmentPaths, readComposerDocumentThumbnail } from '../libs/file-attachments';
 import { ipcMainHandle, ipcMainOn } from '../util';
 
 export function setupAttachmentIPC(mainWindow: BrowserWindow): void {
+  ipcMainHandle('import-composer-paths', (_event, paths: string[]) => importAttachmentPaths(paths, true));
+  ipcMainHandle('get-composer-folder-summary', (_event, ref) => getComposerFolderSummary(ref));
+  ipcMainHandle('read-composer-document-thumbnail', (_event, id: string, name: string) => readComposerDocumentThumbnail(id, name));
   ipcMainHandle('import-attachments', (_event, paths: string[]) => importAttachmentPaths(paths));
   ipcMainHandle('create-file-attachment', (_event, name: string, data: Uint8Array) => importAttachmentBytes(name, data));
   ipcMain.removeAllListeners('clipboard-file-paths');

@@ -1,3 +1,4 @@
+import type { DirectoryReference } from '../../shared/directory-references';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { stripContentReferences } from '../utils/content-references';
 import { stripLeakedContextTags } from '../utils/leaked-context-tags';
@@ -68,7 +69,7 @@ interface MessageCardProps {
   userPromptActions?: {
     canEditAndRetry: boolean;
     isSessionRunning: boolean;
-    onResend: (prompt: string, attachments?: Attachment[]) => void;
+    onResend: (prompt: string, attachments?: Attachment[], directoryReferences?: DirectoryReference[]) => void;
     onRewind?: () => void;
   };
   /** Drawn under the user's own message, before its hover actions: the tasks the main bot started for it. */
@@ -122,6 +123,7 @@ export function MessageCard({
         <UserPromptCard
           prompt={message.prompt}
           attachments={message.attachments}
+          directoryReferences={message.directoryReferences}
           designSelection={message.designSelection}
           reviewComments={message.reviewComments}
           createdAt={message.createdAt}
@@ -233,6 +235,7 @@ function ProposedPlanCard({ planMarkdown }: { planMarkdown: string }) {
 function UserPromptCard({
   prompt,
   attachments,
+  directoryReferences,
   designSelection,
   reviewComments,
   createdAt,
@@ -242,13 +245,14 @@ function UserPromptCard({
 }: {
   prompt: string;
   attachments?: Attachment[];
+  directoryReferences?: DirectoryReference[];
   designSelection?: DesignSelectionRef;
   reviewComments?: ReviewComment[];
   createdAt?: number;
   actions?: {
     canEditAndRetry: boolean;
     isSessionRunning: boolean;
-    onResend: (prompt: string, attachments?: Attachment[]) => void;
+    onResend: (prompt: string, attachments?: Attachment[], directoryReferences?: DirectoryReference[]) => void;
     /** Claude + Bubble: rewind conversation/files back to before this message. */
     onRewind?: () => void;
   };
@@ -411,7 +415,7 @@ function UserPromptCard({
 
   const handleRetry = () => {
     if (!canEditAndRetry) return;
-    actions?.onResend(prompt, attachments);
+    actions?.onResend(prompt, attachments, directoryReferences);
   };
 
   const handleEdit = () => {
@@ -428,7 +432,7 @@ function UserPromptCard({
   const handleSaveAndRetry = () => {
     const nextPrompt = draft.trim();
     if (!nextPrompt) return;
-    actions?.onResend(nextPrompt, attachments);
+    actions?.onResend(nextPrompt, attachments, directoryReferences);
     setIsEditing(false);
   };
 
@@ -443,12 +447,12 @@ function UserPromptCard({
   return (
     <div className="flex justify-end my-3">
       <div className="max-w-[78%] flex flex-col items-end group">
-        {attachments && attachments.length > 0 && (
+        {(!!attachments?.length || !!directoryReferences?.length) && (
           <div className="w-full flex flex-col items-end gap-2 mb-1">
             <AttachmentPreviewGrid attachments={imageAttachments} />
-            {fileAttachments.length > 0 && (
+            {(fileAttachments.length > 0 || !!directoryReferences?.length) && (
               <div className="flex min-w-0 max-w-full justify-end">
-                <AttachmentChips attachments={fileAttachments} variant="message" onOpen={openAttachment} />
+                <AttachmentChips attachments={fileAttachments} directoryReferences={directoryReferences} variant="message" onOpen={openAttachment} />
               </div>
             )}
           </div>

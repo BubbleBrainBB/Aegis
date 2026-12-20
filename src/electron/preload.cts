@@ -1046,6 +1046,9 @@ contextBridge.exposeInMainWorld('electron', {
     const paths = ipcRenderer.sendSync('clipboard-file-paths');
     return Array.isArray(paths) ? paths : [];
   },
+  importComposerPaths: (paths: string[]) => ipcRenderer.invoke('import-composer-paths', paths),
+  getComposerFolderSummary: (ref: import('../shared/directory-references').DirectoryReference) => ipcRenderer.invoke('get-composer-folder-summary', ref),
+  readComposerDocumentThumbnail: (id: string, name: string) => ipcRenderer.invoke('read-composer-document-thumbnail', id, name),
   importAttachments: (paths: string[]) => ipcRenderer.invoke('import-attachments', paths),
   chooseAttachments: () => ipcRenderer.invoke('choose-attachments'),
   createFileAttachment: (name: string, data: Uint8Array) => ipcRenderer.invoke('create-file-attachment', name, data),

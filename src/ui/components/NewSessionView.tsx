@@ -1,3 +1,4 @@
+import { REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import { composerEnterAction } from '../../shared/app-preferences';
 import { useAppPreferences } from '../store/useAppPreferences';
 import { focusComposerFromSurface } from '../utils/composer-surface-focus';
@@ -86,6 +87,8 @@ export function NewSessionView() {
   } = useAppStore();
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>([]);
+  const hasAttachments = attachments.length > 0 || directoryReferences.length > 0;
   // 启动模式 pill：worktree = 提交时先建隔离 worktree
   const [startMode, setStartMode] = useState<'local' | 'worktree'>('local');
   // "No project" holds only while this page is open; New Task keeps the last project.
@@ -103,6 +106,7 @@ export function NewSessionView() {
       setPrompt(sent.prompt);
       setCursorIndex(sent.prompt.length);
       setAttachments(sent.attachments);
+      setDirectoryReferences(sent.directoryReferences ?? []);
       if (sent.goal) sessionGoal.setDraft(true);
       if (sent.destination) {
         setNoProject(!sent.destination.cwd);
@@ -114,10 +118,12 @@ export function NewSessionView() {
       setPrompt('');
       setCursorIndex(0);
       setAttachments([]);
+      setDirectoryReferences([]);
     },
   });
   const pendingStart = startPending || startLocked;
   const cwd = noProject ? '' : cwdOverride || projectCwd || '';
+  const remoteTarget = useRemoteTarget(cwd);
   const attachmentImport = useAttachmentImport(cwd, pendingStart, (created) => {
     setAttachments(previous => {
       const paths = new Set(previous.map(attachment => attachment.path));
@@ -126,9 +132,8 @@ export function NewSessionView() {
         paths.add(attachment.path); return true;
       })];
     });
-  });
+  }, !!remoteTarget, setDirectoryReferences);
   const hasSelectedCwd = cwd.trim().length > 0;
-  const remoteTarget = useRemoteTarget(cwd);
   const remoteSelection = useRemoteSelection(cwd, remoteTarget?.catalog ?? [], undefined);
   const agentSelection = useComposerAgentSelection({ selectionKey: '__new_session__' });
   const modelSetupRequired = Boolean(agentSelection.modelSetup);
@@ -220,14 +225,15 @@ export function NewSessionView() {
 
   const handleStart = async () => {
     if (isStartLocked(NEW_SESSION_COMPOSER)) return;
+    if (remoteTarget && directoryReferences.length) { toast.error(REMOTE_DIRECTORY_ERROR); return; }
     const goalInput = parseGoalInput(prompt, sessionGoal.drafting);
     const isGoal = supportsGoalUI(agentSelection.provider) && goalInput.isGoal;
-    if (isGoal && (agentSelection.provider === 'claude' || agentSelection.provider === 'kimi') && isClaudeGoalClearObjective(goalInput.objective) && attachments.length === 0) {
+    if (isGoal && (agentSelection.provider === 'claude' || agentSelection.provider === 'kimi') && isClaudeGoalClearObjective(goalInput.objective) && !hasAttachments) {
       sessionGoal.setDraft(false);
       setPrompt(''); setCursorIndex(0);
       return;
     }
-    if (isGoal && !goalInput.objective && attachments.length === 0) {
+    if (isGoal && !goalInput.objective && !hasAttachments) {
       sessionGoal.setDraft(true);
       if (agentSelection.provider === 'claude') agentSelection.setClaudeExecutionMode('execute');
       else if (agentSelection.provider === 'codex') agentSelection.setCodexExecutionMode('execute');
@@ -237,7 +243,7 @@ export function NewSessionView() {
     }
 
     if (attachmentImport.pending.current > 0) return;
-    if (!prompt.trim() && attachments.length === 0) return;
+    if (!prompt.trim() && !hasAttachments) return;
     if (agentSelection.provider === 'deepseek') {
       const imageError = deepseekImageInputError(attachments, agentSelection.model, agentSelection.deepseekModelConfig);
       if (imageError) { toast.error(imageError); return; }
@@ -260,6 +266,7 @@ export function NewSessionView() {
       {
         prompt,
         attachments,
+        directoryReferences,
         goal: isGoal && sessionGoal.drafting,
         destination: { cwd: dispatchCwd || null, startMode: dispatchCwd ? startMode : 'local' },
       },
@@ -305,7 +312,7 @@ export function NewSessionView() {
       payload: {
         startId,
         title: tempTitle,
-        codexGoal: isGoal && agentSelection.provider === 'codex' ? { type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments) } : undefined,
+        codexGoal: isGoal && agentSelection.provider === 'codex' ? { type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments, directoryReferences) } : undefined,
         prompt: isGoal ? (agentSelection.provider === 'claude' ? `/goal ${buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments)}` : `/goal ${outgoingPrompt}`) : outgoingPrompt,
         effectivePrompt: outgoingEffectivePrompt,
         cwd: dispatchCwd || undefined,
@@ -313,6 +320,7 @@ export function NewSessionView() {
         channelId,
         createIsolatedWorkspace: (dispatchCwd && startMode === 'worktree') || undefined,
         attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+        directoryReferences: directoryReferences.length ? directoryReferences : undefined,
         provider: (remoteTarget && remoteSelection.provider) || agentSelection.provider,
         ...(remoteTarget ? { remoteSettings: remoteSelection.settings } : {}),
         model: agentSelection.model || undefined,
@@ -512,14 +520,14 @@ export function NewSessionView() {
   }, [pendingStart]);
 
   const canStartTask =
-    (prompt.trim().length > 0 || attachments.length > 0) &&
+    (prompt.trim().length > 0 || hasAttachments) &&
     !pendingStart &&
     !attachmentImport.isImporting &&
     !modelSetupRequired;
 
   const projectName = cwd ? cwd.split('/').filter(Boolean).pop() || cwd : '';
   const starterSuggestions = useMemo(() => buildNewThreadStarterSuggestions(projectName), [projectName]);
-  const starterSuggestionsDisabled = pendingStart || Boolean(prompt.trim()) || attachments.length > 0 || sessionGoal.drafting;
+  const starterSuggestionsDisabled = pendingStart || Boolean(prompt.trim()) || hasAttachments || sessionGoal.drafting;
   const handleStarterSelect = useCallback((text: string) => {
     if (starterSuggestionsDisabled) return;
     setPrompt(text);
@@ -659,13 +667,15 @@ export function NewSessionView() {
 
               <div {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-new-thread-composer-surface">
                 {attachmentImport.isImporting && <div role="status" className="px-4 pt-3 text-xs text-[var(--text-muted)]">Adding attachments…</div>}
-                {attachments.length > 0 && (
+                {hasAttachments && (
                   <div className="px-4 pt-4">
                     <AttachmentChips
                       attachments={attachments}
-                      onRemove={(id) =>
-                        setAttachments((prev) => prev.filter((a) => a.id !== id))
-                      }
+                      directoryReferences={directoryReferences}
+                      onRemove={(id) => {
+                        setDirectoryReferences(prev => prev.filter(ref => ref.id !== id));
+                        setAttachments(prev => prev.filter(a => a.id !== id));
+                      }}
                     />
                   </div>
                 )}
