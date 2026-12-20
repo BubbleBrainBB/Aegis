@@ -13167,12 +13167,12 @@ function startRunner(
           turnAgentId,
           turnAgentRunId
         );
-        // A subagent hitting an API error surfaces through its Task result;
-        // its narration must not mark the whole session as failed.
         const shouldPersistMessage = shouldPersistProviderMessage(attributedMessage);
-        if (!attributedMessage.parentToolUseId && !localFailureMessage) {
+        // Subagent output belongs to its Task result. It cannot fail the
+        // entire session or count as a reply from the main bot.
+        if (!attributedMessage.parentToolUseId) {
           const text = extractAssistantText(attributedMessage);
-          localFailureMessage = detectLocalRunnerFailureMessage(text);
+          localFailureMessage ||= detectLocalRunnerFailureMessage(text);
           if (session.session_role === 'main' && !silentHandoff && shouldPersistMessage && text && getAssistantPhase(attributedMessage) !== 'commentary') {
             sawMainBotReply = true;
           }
