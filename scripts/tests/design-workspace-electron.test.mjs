@@ -4,6 +4,8 @@
 // chat, minimizes to a pill and snaps to the corner it is dragged to. A new
 // design follows its draft chat when the chat starts and opens the canvas the
 // agent creates; "Open as a chat" shows the design beside its chat instead.
+import electron from 'electron';
+import { waitForDesignExit } from './design-process.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -259,9 +261,12 @@ app.whenReady().then(async()=>{
   await until('document.querySelector(".design-inspector [aria-label=\'Layer color\']")?.closest(".iv-in")?.dataset.source==="local"&&!!document.querySelector(".design-inspector [aria-label=\'Reset Color\']")','now set on the layer, with a reset');
   await until('document.querySelector(".design-inspector [aria-label=\'Use --accent\']")?.getAttribute("aria-pressed")==="true"','the bound token shows');
   await shot('design-tokens');
-  await js('document.querySelector(".design-inspector [aria-label=\'Reset Color\']").click()');
+  // The override reaches disk before the inspector finishes saving. A click
+  // on a disabled Reset is a no-op. Check and click in the same renderer turn.
+  await until('(()=>{const b=document.querySelector(".design-inspector [aria-label=\'Reset Color\']:enabled");if(!b)return false;b.click();return true})()','reset is editable');
   for(let i=0;i<60&&/color: var\(--accent\)/.test(tokenHtml());i++)await delay(75);
   assert.doesNotMatch(tokenHtml(),/color: var\(--accent\)/,'reset removes the override');
+  await until('document.querySelector(".design-inspector [aria-label=\'Layer color\']:enabled")?.closest(".iv-in")?.dataset.source==="rule"','reset restores the stylesheet');
   // Auto layout: Shift+A on a container reads its children's arrangement; on a leaf it wraps it.
   const shiftA=()=>js('document.querySelector("[data-design-section] .design-viewport").dispatchEvent(new KeyboardEvent("keydown",{key:"A",code:"KeyA",shiftKey:true,bubbles:true,cancelable:true}))');
   await (await tokensFrame()).executeJavaScript('[...document.querySelectorAll("[data-aegis-layer-name=Row]")][0].dispatchEvent(new MouseEvent("click",{bubbles:true}))');
@@ -448,16 +453,11 @@ try {
   server = await createServer({ root, configFile: path.join(root, 'vite.config.ts'), cacheDir: path.join(tmp, 'vite-cache'), server: { host: '127.0.0.1', port: 0, strictPort: false } });
   await server.listen();
   const url = new URL(path.relative(root, tmp) + '/index.html', server.resolvedUrls.local[0]).href;
-  const code = await new Promise((resolve, reject) => {
-    const env = { ...process.env, QA_ROOT: root, QA_URL: url, QA_CAPTURE: capture, DEV_SERVER_URL: server.resolvedUrls.local[0] };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(path.join(root, 'node_modules/.bin/electron'), [path.join(tmp, 'main.cjs')], { cwd: root, env, stdio: 'inherit' });
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Design workspace QA timed out')); }, 150000);
-    child.on('error', reject);
-    child.on('exit', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
-  });
-  if (code !== 0) process.exitCode = 1;
+  const env = { ...process.env, QA_ROOT: root, QA_URL: url, QA_CAPTURE: capture, DEV_SERVER_URL: server.resolvedUrls.local[0] };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electron, [path.join(tmp, 'main.cjs')], { env, stdio: 'inherit' });
+  await waitForDesignExit(child, 150000, 'Design workspace QA');
 } finally {
   await server?.close();
-  await rm(tmp, { recursive: true, force: true });
+  await rm(tmp, { recursive: true, force: true, maxRetries: 5 });
 }

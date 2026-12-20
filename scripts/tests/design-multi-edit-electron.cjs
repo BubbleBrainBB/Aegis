@@ -632,13 +632,50 @@ exports.run = async ({ w, js, repo, sessionId, documentId, screenshotDir }) => {
   const tab = "design:" + documentId;
   await js(`qa.store.getState().setActiveRightUtilityTab("design")`);
   await until(() => js('!document.querySelector("[data-design-document]") && !!document.querySelector(".design-library")'), "design closed");
+  // A library render can precede Chromium detaching the old srcdoc frames.
+  // Don't query a frame that is still navigating or belongs to another board.
+  await until(() => !frames().length, "old board frames detached");
   await js(`qa.store.getState().setActiveRightUtilityTab(${JSON.stringify(tab)})`);
-  await until(() => js('!!document.querySelector("[data-design-document]")'), "design open again");
-  await until(async () => !!(await frameWith(pastedAcross[0])) && !!(await frameWith(counterGroup)), "reopened boards show the edits");
+  await until(() => js(`!!document.querySelector('[data-design-document="${documentId}"]')`), "design open again");
+  // A frame can disappear *during* executeJavaScript without settling its
+  // promise. Bound each read and resolve the current iframe again on the next poll.
+  const reopened = async (boardId, nodeId) => {
+    const name = await js(`document.querySelector('[data-board-id="${boardId}"] iframe')?.name`);
+    if (!name || w.webContents.isLoading()) return null;
+    const frame = frames().find(f => !f.detached && f.name === name);
+    if (!frame) return null;
+    const result = await Promise.race([
+      frame.executeJavaScript(`(() => {
+        const node = document.querySelector('[data-aegis-node-id="${nodeId}"]');
+        if (!node || document.readyState !== "complete" || window.__aegisRuntime?.mode === "play") return null;
+        return { title: !!document.querySelector('[data-aegis-node-id="t-title"]'), color: getComputedStyle(node).backgroundColor };
+      })()`).catch(error => {
+        if (frame.isDestroyed() || frame.detached) return null;
+        throw error;
+      }),
+      wait(500).then(() => null),
+    ]);
+    return frame.isDestroyed() || frame.detached ? null : result;
+  };
+  let pasted;
+  const deadline = Date.now() + 8000;
+  do {
+    const [target, counter] = await Promise.all([
+      reopened(targetId, pastedAcross[0]), reopened(counterId, counterGroup),
+    ]);
+    if (target && counter) {
+      pasted = target;
+      break;
+    }
+    await wait(50);
+  } while (Date.now() < deadline);
+  assert(pasted, "reopened boards show the edits");
   for (const name of Object.keys(snapshot)) assert.equal(board(name).html, snapshot[name], name + " reads back as saved");
-  assert.equal(await inFrame("t-title", `getComputedStyle(document.querySelector('[data-aegis-node-id="${pastedAcross[0]}"]')).backgroundColor`), "rgb(47, 133, 90)", "the pasted layer still looks right after reopening");
+  assert(pasted.title, "reopened paste target");
+  assert.equal(pasted.color, "rgb(47, 133, 90)", "the pasted layer still looks right after reopening");
   // Undo history belongs to the open window, so it is still there for this design.
   await js(`document.querySelector('[data-board-row="${counterId}"] .design-layer-name')?.click()`);
+  await until(() => js(`!!document.querySelector('[data-board-id="${counterId}"].is-selected')`), "reopened Counter selected");
   await saved("Counter", undo, "undo after reopening");
   assert.equal(parentOf("Counter", "l-inc"), "l-main", "the group on the logic board is undone");
   await saved("Counter", redo, "redo after reopening");
