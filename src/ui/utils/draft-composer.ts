@@ -1,3 +1,4 @@
+import type { DirectoryReference } from '../../shared/directory-references';
 import type { Attachment } from '../types';
 
 /**
@@ -8,13 +9,14 @@ import type { Attachment } from '../types';
 export interface DraftComposerContent {
   prompt: string;
   attachments: Attachment[];
+  directoryReferences?: DirectoryReference[];
 }
 
 const saved = new Map<string, DraftComposerContent>();
 
 export function saveDraftComposer(draftId: string, content: DraftComposerContent) {
-  if (!content.prompt && content.attachments.length === 0) saved.delete(draftId);
-  else saved.set(draftId, { prompt: content.prompt, attachments: [...content.attachments] });
+  if (!content.prompt && content.attachments.length === 0 && !content.directoryReferences?.length) saved.delete(draftId);
+  else saved.set(draftId, { ...content, attachments: [...content.attachments] });
 }
 
 /** The draft's unsent content, handed over once. */

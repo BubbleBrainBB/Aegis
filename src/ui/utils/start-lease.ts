@@ -1,3 +1,4 @@
+import type { DirectoryReference } from '../../shared/directory-references';
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import type { Attachment } from '../types';
@@ -18,6 +19,7 @@ import type { Attachment } from '../types';
 export interface SentStart {
   prompt: string;
   attachments: Attachment[];
+  directoryReferences?: DirectoryReference[];
   /** Sent as a goal: the composer stays in goal mode with it. */
   goal?: boolean;
   /** Where it was going, for a composer that does not keep that itself. */

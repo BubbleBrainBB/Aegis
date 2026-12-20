@@ -520,22 +520,140 @@ async function testResume() {
     ok('resume params + effective-cwd readback');
   }
 
-  // resume RPC failure → fresh thread + resumeFallback + notice at adapter level
-  {
-    const { adapter, manager, responders, events } = createCapturingAdapter({ attachThread: false });
-    responders.set('thread/resume', () => ({ error: { code: -32602, message: 'thread not found' } }));
+  // An explicitly missing rollout is the only automatic reset. Aegis used
+  // to emit an assistant note here, which vanished into Show activity.
+  for (const message of ['thread not found', 'no rollout found for thread id p-dead']) {
+    const { adapter, responders, events } = createCapturingAdapter({ attachThread: false });
+    responders.set('thread/resume', () => ({ error: { code: -32600, message } }));
     responders.set('thread/start', () => ({
       result: { thread: { id: 'p-fresh', model: 'fake-model' }, cwd: '/tmp/proj' },
     }));
+    responders.set('thread/goal/get', () => ({ result: { goal: null } }));
     const session = await adapter.startSession({
       provider: 'codex', threadId: 't1', cwd: '/tmp/proj', prompt: '', resumeSessionId: 'p-dead',
     });
     assert.equal(session.providerSessionId, 'p-fresh');
-    assert.ok(
-      noticeTexts(events).some((t) => t.includes('Could not restore the previous Codex thread')),
-      'resume fallback must surface a visible notice'
+    const notices = events.filter(e => e.type === 'message').map(e => e.message);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].type, 'system');
+    assert.equal(notices[0].subtype, 'codex_thread_reset');
+    assert.equal(notices[0].reason, 'thread/resume: ' + message);
+    await adapter.stopAll();
+    ok('missing rollout → fresh thread + standalone context warning');
+  }
+
+  const busy = { error: { code: -32600, message: 'thread p1 already has an active writer' } };
+  const resume = { provider: 'codex', threadId: 't1', cwd: '/tmp/proj', prompt: 'follow-up', resumeSessionId: 'p1' };
+  {
+    const { adapter, outbound, responders, events } = createCapturingAdapter({ attachThread: false });
+    let attempts = 0;
+    responders.set('thread/resume', () => ++attempts <= 2 ? busy : { result: { thread: { id: 'p1' } } });
+    responders.set('thread/goal/get', () => ({ result: { goal: null } }));
+    responders.set('turn/start', () => ({ result: { turn: { id: 'next' } } }));
+    const session = await adapter.startSession({ ...resume, model: 'fake-model', codexReasoningEffort: 'persistent' });
+    assert.equal(session.providerSessionId, 'p1');
+    const requests = outbound.filter(m => m.method === 'thread/resume');
+    assert.equal(requests.length, 3);
+    assert.ok(requests.every(m => m.params.threadId === 'p1'));
+    assert.deepEqual(requests[0].params, requests[2].params);
+    assert.equal(outbound.some(m => m.method === 'thread/start'), false);
+    const turns = outbound.filter(m => m.method === 'turn/start');
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0].params.effort, 'persistent');
+    assert.equal(turns[0].params.input[0].text, resume.prompt);
+    assert.deepEqual(events.filter(e => e.type === 'system_init').map(e => e.sessionId), ['p1']);
+    assert.equal(events.some(e => e.message?.subtype === 'codex_thread_reset'), false);
+    await adapter.stopAll();
+    ok('temporary writer conflict → same cursor, one turn, no false warning');
+  }
+
+  {
+    const { adapter, outbound, responders, events } = createCapturingAdapter({ attachThread: false });
+    responders.set('thread/resume', () => busy);
+    await assert.rejects(adapter.startSession(resume), /still using this thread.*resend/i);
+    const attempts = outbound.filter(m => m.method === 'thread/resume').length;
+    assert.ok(attempts > 1 && attempts <= 6);
+    assert.ok(!outbound.some(m => m.method === 'thread/start' || m.method === 'turn/start'));
+    assert.ok(!events.some(e => e.type === 'system_init'), 'must not overwrite the saved cursor');
+    assert.equal(adapter.providerThreadClaims.size, 0);
+    assert.equal(adapter.getRuntimeCount(), 0);
+    await adapter.stopAll();
+    ok('persistent writer conflict → bounded error, no new thread or prompt dispatch');
+  }
+
+  for (const replies of [
+    [busy, { error: { code: -32600, message: 'no rollout found for thread id p1' } }],
+    [{ error: { code: -32600, message: 'database is locked' } }],
+    [{ error: { code: -32600, message: 'unauthorized' } }],
+    [{ result: { thread: { id: 'some-other-thread' } } }],
+  ]) {
+    const { manager, outbound, responders } = createCapturingManager();
+    responders.set('thread/resume', () => replies.shift());
+    await assert.rejects(manager.createSession('t1', '/tmp/proj', 'p1'), /thread\/resume|different thread/);
+    assert.ok(!manager.sessions.has('t1'));
+    assert.ok(!outbound.some(m => m.method === 'thread/start'));
+  }
+  ok('ambiguous resume errors, changed cursor or missing after contention cannot reset history');
+
+  {
+    const { manager, outbound, responders } = createCapturingManager();
+    const controller = new AbortController();
+    responders.set('thread/resume', () => busy);
+    const handleResponse = manager.handleResponse.bind(manager);
+    manager.handleResponse = response => {
+      handleResponse(response);
+      // Run after the rejection handler entered its backoff.
+      setImmediate(() => controller.abort());
+    };
+    await assert.rejects(
+      manager.createSession('t1', '/tmp/proj', 'p1', {}, controller.signal),
+      error => error instanceof CodexRpcTransportError && error.reason === 'stopped'
     );
-    ok('resume failure → fresh thread + visible notice');
+    assert.deepEqual(outbound.map(m => m.method), ['thread/resume']);
+    ok('stop during writer backoff cancels the retry');
+  }
+
+  for (const mode of ['stop', 'dispose']) {
+    const old = createCapturingManager();
+    const child = liveChild();
+    old.manager.child = child;
+    old.responders.set('thread/start', () => ({ result: { thread: { id: 'p1' } } }));
+    const next = createCapturingManager();
+    next.responders.set('thread/resume', () => ({ result: { thread: { id: 'p1' } } }));
+    next.responders.set('thread/goal/get', () => ({ result: { goal: null } }));
+    const peer = createCapturingManager();
+    peer.responders.set('thread/start', () => ({ result: { thread: { id: 'peer' } } }));
+    let owners = 0;
+    const adapter = new CodexAdapter(undefined, {
+      managerFactory: id => id === 'peer' ? peer.manager : (++owners === 1 ? old.manager : next.manager),
+    });
+    await adapter.startSession({ ...resume, prompt: '', resumeSessionId: undefined });
+    if (mode === 'stop') await adapter.stopSession('t1');
+    else assert.equal(adapter.disposeSession('t1'), true);
+    let replacement = adapter.startSession({ ...resume, prompt: '' });
+    await adapter.startSession({ ...resume, threadId: 'peer', prompt: '', resumeSessionId: undefined });
+    assert.equal(owners, 1, 'new app-server must wait even after the old one detached');
+    assert.deepEqual(next.outbound, []);
+    if (mode === 'stop') {
+      // Cancelling the wait must neither block Stop on the old child nor
+      // allow the next attempt to bypass that child's exit.
+      const cancelled = assert.rejects(replacement, error =>
+        error instanceof CodexRpcTransportError && error.reason === 'stopped'
+      );
+      await Promise.all([adapter.stopSession('t1'), cancelled]);
+      assert.equal(adapter.providerThreadClaims.size, 0);
+      assert.equal(adapter.retiringByThread.size, 1);
+      replacement = adapter.startSession({ ...resume, prompt: '' });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(owners, 1);
+      assert.deepEqual(next.outbound, []);
+    }
+    child.exit();
+    assert.equal((await replacement).providerSessionId, 'p1');
+    assert.equal(owners, 2);
+    assert.equal(adapter.retiringByThread.size, 0);
+    await adapter.stopAll();
+    ok(mode + ' waits for the old writer to exit without holding up a different thread');
   }
 
   // double binding → typed error, no silent fallback
@@ -1948,7 +2066,7 @@ async function testEffortOpenVocabulary() {
   const { manager, outbound, responders } = createCapturingManager();
   seedSession(manager, 't1', 'p1');
   responders.set('turn/start', () => ({ result: { turn: { id: `turn-${outbound.length}` } } }));
-  const efforts = ['ultra', 'xhigh', 'max', 'totally-new-tier'];
+  const efforts = ['high', 'persistent', 'low', 'ultra', 'xhigh', 'max', 'totally-new-tier'];
   for (const effort of efforts) {
     await manager.sendTurn('t1', 'x', undefined, undefined, undefined, { codexReasoningEffort: effort });
     manager.sessions.get('t1').status = 'ready';
@@ -1961,6 +2079,30 @@ async function testEffortOpenVocabulary() {
     assert.equal(turnStarts[index].params.collaborationMode?.settings?.reasoning_effort, effort);
   });
   ok('raw effort IDs pass unchanged through both turn/start fields');
+
+  // Steering adds only the new input. Settings picked in the meantime
+  // belong to the next turn, even when its sender omits them.
+  const live = createCapturingManager();
+  seedSession(live.manager, 't1', 'p1', {
+    status: 'running', activeTurnId: 'original', codexReasoningEffort: 'high', codexFastMode: true,
+  });
+  live.responders.set('turn/steer', () => ({ result: {} }));
+  live.responders.set('turn/start', () => ({ result: { turn: { id: 'next' } } }));
+  await live.manager.sendTurn('t1', 'more', undefined, undefined, undefined, {
+    codexReasoningEffort: 'persistent', codexFastMode: false,
+  });
+  assert.deepEqual(live.outbound.map(m => m.method), ['turn/steer']);
+  assert.equal(live.outbound[0].params.expectedTurnId, 'original');
+  assert.ok(!('effort' in live.outbound[0].params) && !('serviceTier' in live.outbound[0].params));
+  live.notify('turn/completed', { threadId: 'p1', turn: { id: 'original', status: 'completed' } });
+  await live.manager.sendTurn('t1', 'next');
+  assert.deepEqual(live.outbound.map(m => m.method), ['turn/steer', 'turn/start']);
+  const next = live.outbound[1].params;
+  assert.equal(next.threadId, 'p1');
+  assert.equal(next.effort, 'persistent');
+  assert.equal(next.collaborationMode.settings.reasoning_effort, 'persistent');
+  assert.equal(next.serviceTier, null);
+  ok('mid-turn effort and speed changes steer once and apply to the next turn');
 }
 
 // ── Source-level pins for electron-bound modules ──────────────────────────
@@ -2006,6 +2148,15 @@ function testSourcePins() {
     'a process that does not fit is replaced before the turn (not under a running one)'
   );
   ok('ipc replaces a Codex process whose Computer use reads do not fit the next turn (source pin)');
+
+  const reuse = ipcSource.slice(
+    ipcSource.indexOf('if (existingEntry && !providerChanged && existingEntry.provider === nextProvider)'),
+    ipcSource.indexOf('existingEntry.handle.send(')
+  );
+  assert.match(reuse, /codexComputerUseProcessStale/);
+  assert.doesNotMatch(reuse, /codexReasoningEffortChanged|codexFastModeChanged/);
+  assert.match(reuse, /buildWarmSendOptions\(\{[^}]*codexReasoningEffort: nextCodexReasoningEffort,[^}]*codexFastMode: nextCodexFastMode,/);
+  ok('ipc sends Codex effort and Fast changes without replacing an idle runner (source pin)');
 
   // Effort normalization has ONE owner (src/shared/codex-reasoning). A local
   // `function normalizeCodexReasoningEffort` anywhere below would be a

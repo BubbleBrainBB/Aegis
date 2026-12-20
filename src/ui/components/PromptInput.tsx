@@ -1,3 +1,4 @@
+import { mergeDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import type { DesignPromptRef, DesignSelectionRef } from '../../shared/types';
 import { acquireStart, markStartSent, releaseUnsentStart, startLeaseFor, useStartLease } from '../utils/start-lease';
 import { saveDraftComposer, takeDraftComposer } from '../utils/draft-composer';
@@ -213,6 +214,8 @@ export function PromptInput({
   const historyNavRef = useRef<PromptHistoryNav>(EMPTY_PROMPT_HISTORY_NAV);
   const historyAppliedTextRef = useRef<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>([]);
+  const hasAttachments = attachments.length > 0 || directoryReferences.length > 0;
   const [cursorIndex, setCursorIndex] = useState(0);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const submitInjectedPromptRef = useRef<(text: string, extras?: InjectedPromptExtras) => void>(() => {});
@@ -257,12 +260,15 @@ export function PromptInput({
     setPrompt(draft);
     setCursorIndex(draft.length);
     setAttachments(nav.draftAttachments ?? []);
+    setDirectoryReferences(nav.draftDirectories ?? []);
   }, []);
 
   // Switching sessions exits history mode (restoring the stashed draft);
   // editing the recalled text exits too, keeping the edit.
   useEffect(() => {
     exitHistoryBrowse(historyNavRef.current);
+    // A pane can be rebound without remounting. Never carry paths to its next session.
+    setDirectoryReferences([]);
   }, [exitHistoryBrowse, targetSessionId]);
 
   useEffect(() => {
@@ -312,6 +318,7 @@ export function PromptInput({
       // Cleared on entry (recalled entries are text-only, so a send never
       // attaches the old draft's files) and restored with the draft on exit.
       setAttachments(step.attachments);
+      setDirectoryReferences(step.directoryReferences ?? []);
     }
     window.requestAnimationFrame(() => {
       editorRef.current?.focus();
@@ -629,8 +636,8 @@ export function PromptInput({
   // and not sent is kept while another chat is on screen and comes back with
   // the draft. Runs before the lease below, which takes precedence.
   const draftComposerKey = activeSession?.isDraft ? activeSession.id : null;
-  const unsentRef = useRef({ prompt, attachments });
-  unsentRef.current = { prompt, attachments };
+  const unsentRef = useRef({ prompt, attachments, directoryReferences });
+  unsentRef.current = { prompt, attachments, directoryReferences };
   useEffect(() => {
     if (!draftComposerKey) return;
     const unsent = takeDraftComposer(draftComposerKey);
@@ -638,6 +645,7 @@ export function PromptInput({
       setPrompt(unsent.prompt);
       setCursorIndex(unsent.prompt.length);
       setAttachments(unsent.attachments);
+      setDirectoryReferences(unsent.directoryReferences ?? []);
     }
     return () => {
       // A start in progress (or failed) holds its own text; a sent or closed draft keeps nothing.
@@ -653,6 +661,7 @@ export function PromptInput({
       setPrompt(sent.prompt);
       setCursorIndex(sent.prompt.length);
       setAttachments(sent.attachments);
+      setDirectoryReferences(sent.directoryReferences ?? []);
       if (sent.goal) sessionGoal.setDraft(true);
     },
     onCreated: () => {
@@ -666,16 +675,6 @@ export function PromptInput({
   // mode it was sent with, and the row it changes is the draft, which the new
   // session replaces, so a pick then would show a mode the session never got.
   const startLocked = pendingStart || draftStartLocked;
-  const attachmentImport = useAttachmentImport(targetSessionId, isBusy, (created) => {
-    setAttachments((previous) => {
-      const paths = new Set(previous.map(attachment => attachment.path));
-      return [...previous, ...created.filter(attachment => {
-        if (paths.has(attachment.path)) return false;
-        paths.add(attachment.path);
-        return true;
-      })];
-    });
-  });
   // Codex app-server supports turn/steer: a message sent while a turn is
   // streaming is injected into that turn instead of waiting for it to finish,
   // so the composer stays live for codex sessions while they run.
@@ -721,6 +720,17 @@ export function PromptInput({
     !delegationPending &&
     !modelSetupRequired;
   const canQueueWhileRunning = isRunning && !approvalPending && !delegationPending && !modelSetupRequired;
+  const importBlocked = remoteOffline || startLocked || isStopping || approvalPending || (isEffectivelyRunning && !canQueueWhileRunning);
+  const attachmentImport = useAttachmentImport(targetSessionId, importBlocked, (created) => {
+    setAttachments((previous) => {
+      const paths = new Set(previous.map(attachment => attachment.path));
+      return [...previous, ...created.filter(attachment => {
+        if (paths.has(attachment.path)) return false;
+        paths.add(attachment.path);
+        return true;
+      })];
+    });
+  }, hideLocalControls, setDirectoryReferences);
   const queuedMessages = useComposerQueueStore((state) =>
     selectQueuedMessages(state, targetSessionId)
   );
@@ -798,6 +808,7 @@ export function PromptInput({
     setPrompt('');
     setCursorIndex(0);
     setAttachments([]);
+    setDirectoryReferences([]);
     const id = goalTargetRef.current;
     if (id) useImageStudioStore.getState().patch(id, { selected: [], comments: {}, feedback: undefined });
     window.requestAnimationFrame(() => {
@@ -807,14 +818,14 @@ export function PromptInput({
   }, []);
 
   const applyStarterSuggestion = useCallback((text: string) => {
-    if (isBusy || prompt.trim() || attachments.length > 0 || reviewComments.length > 0 || designSelection || sessionGoal.drafting) return;
+    if (isBusy || prompt.trim() || hasAttachments || reviewComments.length > 0 || designSelection || sessionGoal.drafting) return;
     setPrompt(text);
     setCursorIndex(text.length);
     window.requestAnimationFrame(() => {
       editorRef.current?.focus();
       editorRef.current?.setCursorIndex(text.length);
     });
-  }, [isBusy, prompt, attachments.length, reviewComments.length, designSelection, sessionGoal.drafting]);
+  }, [isBusy, prompt, hasAttachments, reviewComments.length, designSelection, sessionGoal.drafting]);
 
   const openModelSetup = useCallback(() => {
     const setup = agentSelection.modelSetup;
@@ -906,9 +917,10 @@ export function PromptInput({
 
   const handleSend = async (invertFollowUp = false) => {
     if (remoteOffline) return;
+    if (hideLocalControls && directoryReferences.length) { toast.error(REMOTE_DIRECTORY_ERROR); return; }
     const goalInput = parseGoalInput(prompt, sessionGoal.drafting);
     const isGoal = supportsGoalUI(agentSelection.provider) && goalInput.isGoal;
-    if (isGoal && (agentSelection.provider === 'claude' || agentSelection.provider === 'kimi') && isClaudeGoalClearObjective(goalInput.objective) && attachments.length === 0) {
+    if (isGoal && (agentSelection.provider === 'claude' || agentSelection.provider === 'kimi') && isClaudeGoalClearObjective(goalInput.objective) && !hasAttachments) {
       if (goalSubmitting) return;
       setGoalSubmitting(true);
       try {
@@ -919,7 +931,7 @@ export function PromptInput({
       finally { setGoalSubmitting(false); }
       return;
     }
-    if (isGoal && !goalInput.objective && attachments.length === 0) {
+    if (isGoal && !goalInput.objective && !hasAttachments) {
       sessionGoal.setDraft(true);
       if (agentSelection.provider === 'claude') agentSelection.setClaudeExecutionMode('execute');
       else if (agentSelection.provider === 'codex') agentSelection.setCodexExecutionMode('execute');
@@ -929,7 +941,7 @@ export function PromptInput({
     }
 
     if (attachmentImport.pending.current > 0 || imageAttachmentsLoading) return;
-    if (!prompt.trim() && attachments.length === 0 && reviewComments.length === 0) return;
+    if (!prompt.trim() && !hasAttachments && reviewComments.length === 0) return;
     if (runtimeProvider === 'deepseek') {
       const imageError = deepseekImageInputError(attachments, agentSelection.model, agentSelection.deepseekModelConfig);
       if (imageError) { toast.error(imageError); return; }
@@ -952,7 +964,7 @@ export function PromptInput({
     const trimmedImagine = prompt.trim();
     if (
       runtimeProvider === 'grok' &&
-      attachments.length === 0 &&
+      !hasAttachments &&
       /^\/imagine(?:-video)?$/i.test(trimmedImagine)
     ) {
       toast.error(
@@ -968,7 +980,7 @@ export function PromptInput({
     if (
       (runtimeProvider === 'claude' || runtimeProvider === 'bubble') &&
       prompt.trim().toLowerCase() === '/rewind' &&
-      attachments.length === 0 &&
+      !hasAttachments &&
       activeSession.id
     ) {
       setPrompt('');
@@ -984,7 +996,7 @@ export function PromptInput({
     const draftStartId = activeSession.isDraft
       ? acquireStart(
           activeSession.id,
-          { prompt, attachments, goal: sessionGoal.drafting },
+          { prompt, attachments, directoryReferences, goal: sessionGoal.drafting },
           // Goal mode is kept outside the composer: end it on success even if it is gone.
           { onSucceeded: () => sessionGoal.setDraft(false) },
         )
@@ -1031,6 +1043,7 @@ export function PromptInput({
         try {
           await sessionGoal.change({ type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments) }, {
             appendTranscript: true,
+            directoryReferences: directoryReferences.length ? directoryReferences : undefined,
             claudeAccessMode: agentSelection.claudePermissionMode, claudeReasoningEffort: agentSelection.claudeReasoningEffort || undefined,
             model: selectedModel || undefined, codexPermissionMode: agentSelection.codexPermissionMode,
             codexReasoningEffort: agentSelection.codexReasoningEffort || undefined, codexFastMode: agentSelection.codexFastMode,
@@ -1068,7 +1081,7 @@ export function PromptInput({
             draftSessionId: activeSession.id,
             title: activeSession.title || 'New Chat',
             skipTitleGeneration: activeSession.draftTitleEdited || undefined,
-            codexGoal: isGoal && agentSelection.provider === 'codex' ? { type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments) } : undefined,
+            codexGoal: isGoal && agentSelection.provider === 'codex' ? { type: 'set', status: 'active', objective: buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments, directoryReferences) } : undefined,
             prompt: isGoal ? (runtimeProvider === 'claude' ? `/goal ${buildGoalObjective(parseGoalInput(normalizedPrompt, true).objective, outgoingAttachments)}` : `/goal ${outgoingPrompt}`) : outgoingPrompt,
             effectivePrompt: outgoingEffectivePrompt,
             cwd: activeSession.cwd || undefined,
@@ -1084,6 +1097,7 @@ export function PromptInput({
             createIsolatedWorkspace:
               (!startsChat && draftStartMode[activeSession.id] === 'worktree') || undefined,
             attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+            directoryReferences: directoryReferences.length ? directoryReferences : undefined,
             ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
             provider: (remoteTarget && remoteSelection.provider) || runtimeProvider,
             ...(remoteTarget ? { remoteSettings: remoteSelection.settings } : {}),
@@ -1213,6 +1227,7 @@ export function PromptInput({
           displayPrompt: outgoingPrompt,
           effectivePrompt: withReviewComments(outgoingEffectivePrompt, outgoingReviewComments),
           attachments: outgoingAttachments,
+          directoryReferences,
           references: codexReferences,
           exclusive: imageEdit,
           ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
@@ -1227,6 +1242,7 @@ export function PromptInput({
         displayPrompt: outgoingPrompt,
         effectivePrompt: withReviewComments(outgoingEffectivePrompt, outgoingReviewComments),
         attachments: outgoingAttachments,
+        directoryReferences,
         references: codexReferences,
         ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
         ...(outgoingReviewComments.length ? { reviewComments: outgoingReviewComments } : {}),
@@ -1246,6 +1262,7 @@ export function PromptInput({
       displayPrompt: string;
       effectivePrompt: string;
       attachments: Attachment[];
+      directoryReferences?: DirectoryReference[];
       references: CodexReferencePayload;
       design?: DesignPromptRef;
       designSelection?: DesignSelectionRef;
@@ -1262,6 +1279,7 @@ export function PromptInput({
         ...(outgoing.designSelection ? { designSelection: outgoing.designSelection } : {}),
         ...(outgoing.reviewComments?.length ? { reviewComments: outgoing.reviewComments } : {}),
         attachments: outgoing.attachments.length > 0 ? outgoing.attachments : undefined,
+        directoryReferences: outgoing.directoryReferences?.length ? outgoing.directoryReferences : undefined,
         ...(remoteTarget ? { remoteSettings: remoteSelection.settings } : {}),
         provider: runtimeProvider,
         model: selectedModel || undefined,
@@ -1429,10 +1447,26 @@ export function PromptInput({
 
   // Chip action: inject a queued message into the still-running turn.
   const steerQueuedMessage = (itemId: string) => {
-    if (!targetSessionId || approvalPending || (isRunning && !canSteerWhileRunning)) return;
-    const queued = useComposerQueueStore.getState().queues[targetSessionId]?.find(item => item.id === itemId);
+    if (!targetSessionId) return;
+    const queue = useComposerQueueStore.getState();
+    const queued = queue.queues[targetSessionId]?.find(item => item.id === itemId);
+    if (queued?.needsEdit) {
+      if (prompt || hasAttachments || reviewComments.length || attachmentImport.pending.current) {
+        toast.error('Clear the composer before restoring this message.');
+        return;
+      }
+      queue.takeOne(targetSessionId, itemId);
+      setPrompt(queued.displayPrompt);
+      setCursorIndex(queued.displayPrompt.length);
+      setAttachments(queued.attachments);
+      setDirectoryReferences(queued.directoryReferences ?? []);
+      for (const comment of queued.reviewComments ?? []) useReviewCommentStore.getState().add(targetSessionId, comment);
+      editorRef.current?.focus();
+      return;
+    }
+    if (approvalPending || (isRunning && !canSteerWhileRunning)) return;
     if (queued?.exclusive && isRunning) return;
-    const item = useComposerQueueStore.getState().takeOne(targetSessionId, itemId);
+    const item = queue.takeOne(targetSessionId, itemId);
     if (!item) return;
     if (item.dispatch) { item.dispatch(); return; }
     sendContinueEvent(targetSessionId, item);
@@ -1475,6 +1509,7 @@ export function PromptInput({
       displayPrompt: items.map((item) => item.displayPrompt).join('\n\n'),
       effectivePrompt: items.map((item) => item.effectivePrompt).join('\n\n'),
       attachments: items.flatMap((item) => item.attachments),
+      directoryReferences: mergeDirectoryReferences(items.flatMap(item => item.directoryReferences ?? [])),
       references: {
         codexSkills: items.flatMap((item) => item.references.codexSkills ?? []),
         codexMentions: items.flatMap((item) => item.references.codexMentions ?? []),
@@ -1612,7 +1647,8 @@ export function PromptInput({
       historyNavRef.current,
       e.key === 'ArrowUp' ? 'prev' : 'next',
       prompt,
-      attachments
+      attachments,
+      directoryReferences
     );
     if (!step) {
       return false;
@@ -1706,7 +1742,7 @@ export function PromptInput({
       if (isEffectivelyRunning) {
         // Steer-capable providers queue mid-turn (handleSend routes to the
         // queue); Enter on an empty composer keeps the old stop shortcut.
-        if (canQueueWhileRunning && (prompt.trim() || attachments.length > 0)) {
+        if (canQueueWhileRunning && (prompt.trim() || hasAttachments)) {
           handleSend(enterAction.invert);
         } else {
           handleStop();
@@ -1727,7 +1763,7 @@ export function PromptInput({
     : 'aegis-composer-surface rounded-[22px] border transition-[border-color,box-shadow] duration-200';
 
   return (
-    <div className="bg-transparent" data-composer-empty={!prompt && attachments.length === 0}>
+    <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
       <div className="mx-auto max-w-4xl">
         {activeSession?.backgroundTasks?.length ? (
           <BackgroundTasksControl sessionId={activeSession.id} tasks={activeSession.backgroundTasks} />
@@ -1740,7 +1776,8 @@ export function PromptInput({
             {queuedMessages.map((item) => (
               <div key={item.id} className="flex items-center gap-2.5 py-1 pl-2.5 pr-1">
                 <span className="min-w-0 flex-1 truncate text-[13.5px] text-[var(--text-primary)]">
-                  <TaskReferenceText text={item.displayPrompt || 'Queued message'} />
+                  {item.needsEdit ? 'Folder unavailable · ' : null}
+                  <TaskReferenceText text={item.displayPrompt || (item.needsEdit ? 'Not sent' : 'Queued message')} />
                 </span>
                 {item.designSelection ? (
                   <span className="flex max-w-[40%] flex-shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]" title={`Selected on canvas: ${item.designSelection.label}`}>
@@ -1753,6 +1790,12 @@ export function PromptInput({
                     {item.reviewComments.length} comment{item.reviewComments.length > 1 ? 's' : ''}
                   </span>
                 ) : null}
+                {item.directoryReferences?.length ? (
+                  <span className="max-w-[40%] truncate text-[11px] text-[var(--text-muted)]"
+                    title={item.directoryReferences.map(ref => ref.path).join('\n')}>
+                    {item.directoryReferences.map(ref => ref.name).join(', ')}
+                  </span>
+                ) : null}
                 {item.attachments.length > 0 ? (
                   <span className="flex-shrink-0 text-[11px] text-[var(--text-muted)]">
                     +{item.attachments.length} file{item.attachments.length > 1 ? 's' : ''}
@@ -1761,9 +1804,11 @@ export function PromptInput({
                 <button
                   type="button"
                   onClick={() => steerQueuedMessage(item.id)}
-                  disabled={approvalPending || (isRunning && (!canSteerWhileRunning || item.exclusive))}
+                  disabled={!item.needsEdit && (approvalPending || (isRunning && (!canSteerWhileRunning || item.exclusive)))}
                   title={
-                    item.exclusive && isRunning
+                    item.needsEdit
+                      ? 'Restore this message to remove or replace an unavailable folder'
+                      : item.exclusive && isRunning
                       ? 'Waits for the current turn to finish'
                       : delegationPending && isRunning
                       ? 'Locked while a delegated agent is working'
@@ -1774,7 +1819,7 @@ export function PromptInput({
                   className="flex flex-shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <CornerDownRight className="h-4 w-4" aria-hidden="true" />
-                  {canSteerWhileRunning && !item.exclusive ? 'Steer' : 'Send'}
+                  {item.needsEdit ? 'Edit' : canSteerWhileRunning && !item.exclusive ? 'Steer' : 'Send'}
                 </button>
                 <button
                   type="button"
@@ -1797,7 +1842,7 @@ export function PromptInput({
         {isLandingSurface && starterSuggestions?.length ? (
           <NewThreadStarterSuggestions
             items={starterSuggestions}
-            disabled={isBusy || Boolean(prompt.trim()) || attachments.length > 0 || reviewComments.length > 0 || Boolean(designSelection) || sessionGoal.drafting}
+            disabled={isBusy || Boolean(prompt.trim()) || hasAttachments || reviewComments.length > 0 || Boolean(designSelection) || sessionGoal.drafting}
             onSelect={applyStarterSuggestion}
           />
         ) : null}
@@ -1861,11 +1906,13 @@ export function PromptInput({
           )}
           {attachmentImport.isImporting && <div role="status" className="px-5 pt-3 text-xs text-[var(--text-muted)]">Adding attachments…</div>}
           {imageAttachmentsLoading && <span className="sr-only" role="status">Adding selected images…</span>}
-          {attachments.length > 0 && (
+          {hasAttachments && (
             <div className="px-5 pt-4">
               <AttachmentChips
                 attachments={attachments}
+                directoryReferences={directoryReferences}
                 onRemove={(id) => {
+                  setDirectoryReferences(prev => prev.filter(ref => ref.id !== id));
                   setAttachments((prev) => prev.filter((a) => a.id !== id));
                   if (targetSessionId && id.startsWith('image-studio:')) {
                     const path = id.slice('image-studio:'.length);
@@ -2242,7 +2289,7 @@ export function PromptInput({
                   without stopping the agent. */}
               {isEffectivelyRunning &&
               !approvalPending &&
-              !(canQueueWhileRunning && (prompt.trim() || attachments.length > 0)) ? (
+              !(canQueueWhileRunning && (prompt.trim() || hasAttachments)) ? (
                 <button
                   onClick={handleStop}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--text-primary)] text-[var(--bg-primary)] transition-all duration-150 hover:scale-105"
@@ -2257,7 +2304,7 @@ export function PromptInput({
                 disabled={
                   goalSubmitting ||
                   attachmentImport.isImporting ||
-                  (!prompt.trim() && attachments.length === 0 && reviewComments.length === 0) ||
+                  (!prompt.trim() && !hasAttachments && reviewComments.length === 0) ||
                   modelSetupRequired ||
                   pendingStart ||
                   draftStartLocked ||

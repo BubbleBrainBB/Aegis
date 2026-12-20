@@ -29,6 +29,16 @@ const goal=(status='active')=>({threadId:'native',objective:'Finish the model pi
 window.qa={dismissToasts:()=>toast.dismiss(),events:[],calls:[],fail:false,publish,goal,addMessage,store:useAppStore,goals:useSessionGoalStore};
 window.electron={getProjectTree:async()=>null,getRecentCwds:async()=>['/tmp/goal-project'],sendClientEvent:e=>qa.events.push(e),getAgentRuntimeDirectory:async()=>({checkedAt:Date.now(),entries:[]}),getSessionGoal:async id=>snapshots[id]||{sessionId:id,goal:null,supported:true,revision:0},onSessionGoalChanged:f=>{listeners.add(f);return()=>listeners.delete(f);},changeSessionGoal:async(id,action,settings)=>{qa.calls.push({id,action,settings});if(qa.fail)throw new Error('Could not update native goal');const prior=snapshots[id]?.goal;return publish(id,action.type==='clear'?null:{...goal(),...prior,...action,updatedAt:Date.now()/1000});},getProjectGitSummary:async()=>({isGitRepository:false}),getSessionUserPrompts:async()=>[]};
 for(const p of ['Claude','Kimi','Grok','Opencode','Pi','Bubble','Qoder','Deepseek','Devin','Mimo','Minimax','Antigravity'])window.electron['get'+p+'ModelConfig']=async()=>({defaultModel:null,options:[],availableModels:[]});
+qa.dropFolder = () => {
+  const folder = {id:'folder:qa', name:'project', path:'/tmp/project', origin:'local'};
+  window.electron.getPathForFile = () => folder.path;
+  window.electron.importComposerPaths = async () => ({attachments:[], directoryReferences:[folder], errors:[]});
+  const dt = new DataTransfer();
+  dt.items.add(new File([], folder.name));
+  document.querySelector('[data-composer-drop-zone]').dispatchEvent(
+    new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:dt}),
+  );
+};
 window.electron.getDevinThoughtLevels=async()=>({model:null,levels:[],defaultLevel:null});
 window.electron.getMinimaxThinkingEfforts=async()=>({model:null,levels:[],defaultLevel:null});window.electron.getAntigravityThoughtLevels=async()=>({model:null,levels:[],defaultLevel:null});
 window.electron.getClaudeModelConfig=async()=>({defaultModel:'claude-sonnet-4-6',options:['claude-sonnet-4-6'],availableModels:[]});
@@ -61,8 +71,20 @@ await text('/goal');await capture('goal-slash-menu');await key('Return');
 assert.equal(await js('!!document.querySelector(".goal-mode-pill")'),true,'slash selection enters goal composition');
 assert.equal(await js('qa.events.length'),0,'selecting goal does not submit a turn');
 assert.equal(await js('!!document.querySelector("[aria-label^=Exit]")'),false,'goal exits Plan');
-await text('Build the feature');await key('Return');await delay(200);
-assert.equal(await js('qa.calls.length'),1);assert.equal(await js('qa.calls[0].action.objective'),'Build the feature');assert.equal(await js('qa.calls[0].settings.codexReasoningEffort'),'high');
+// A rejected folder goal must preserve both the typed objective and the chip.
+await text('Build the feature');
+await js('qa.fail=true;qa.dropFolder()');
+for(let i=0;i<50 && !await js('!!document.querySelector("[data-directory-reference]")');i++)await delay(50);
+await key('Return');await delay(200);
+assert.equal(await js('qa.calls[0].settings.directoryReferences[0].id'),'folder:qa');
+assert.equal(await js('qa.calls[0].action.objective'),'Build the feature','only the main process expands folder paths');
+assert.equal(await js('document.querySelector("[role=textbox]").textContent'),'Build the feature');
+assert.ok(await js('!!document.querySelector(".goal-mode-pill")'));
+await js('qa.fail=false;qa.dismissToasts()');
+await click('[aria-label="Remove folder project"]');
+await click('[aria-label="Send"]');
+assert.equal(await js('qa.calls.length'),2);assert.equal(await js('qa.calls[1].action.objective'),'Build the feature');assert.equal(await js('qa.calls[1].settings.codexReasoningEffort'),'high');
+assert.equal(await js('qa.calls[1].settings.directoryReferences'),undefined);
 assert.equal(await js('qa.events.length'),0,'native goal uses control IPC');assert.equal(await js('document.querySelector(".session-goal-status").textContent'),'Pursuing goal');await capture('goal-active');
 await click('[aria-label="Pause goal"]');assert.equal(await js('document.querySelector(".session-goal-status").textContent'),'Paused goal');
 await click('[aria-label="Resume goal"]');assert.equal(await js('qa.calls.at(-1).action.status'),'active');

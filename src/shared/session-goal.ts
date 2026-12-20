@@ -1,3 +1,4 @@
+import { withDirectoryReferences, type DirectoryReference } from './directory-references';
 import type { CodexPermissionMode, CodexReasoningEffort } from './types';
 
 /** Codex app-server's native goal contract; status and counters are server-owned. */
@@ -27,6 +28,8 @@ export type GoalAction =
   | { type: 'clear' };
 export interface GoalSettings {
   appendTranscript?: boolean;
+  /** Composer input, checked and consumed in the main process before dispatch. */
+  directoryReferences?: DirectoryReference[];
   model?: string;
   claudeAccessMode?: import('./types').ClaudeAccessMode;
   claudeReasoningEffort?: import('./types').ClaudeReasoningEffort;
@@ -126,9 +129,10 @@ export function parseGoalInput(
 export function buildGoalObjective(
   objective: string,
   attachments: Array<{ name: string; path: string }> = [],
+  directoryReferences?: DirectoryReference[],
 ): string {
   return [
-    objective.trim(),
+    withDirectoryReferences(objective.trim(), directoryReferences),
     attachments.length
       ? 'Goal attachments:\n' + attachments.map((file) => `- ${file.name}: ${file.path}`).join('\n')
       : '',

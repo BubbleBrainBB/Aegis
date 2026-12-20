@@ -14,11 +14,16 @@ export const MAX_INLINE_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 export function attachmentExtension(name: string): string {
   return name.match(/\.[^.\\/]+$/)?.[0].toLowerCase() || '';
 }
+export function supportsDocumentThumbnail(name: string): boolean {
+  return ['.txt', '.md', '.log', '.json', '.pdf', '.docx'].includes(attachmentExtension(name));
+}
 export function attachmentSizeLimit(name: string): number {
   return ATTACHMENT_MIME_TYPES[attachmentExtension(name)]?.startsWith('video/')
     ? MAX_VIDEO_ATTACHMENT_BYTES : MAX_ATTACHMENT_BYTES;
 }
 export interface AttachmentImportResult {
   attachments: import('./types').Attachment[];
+  /** Present only for a composer drop. */
+  directoryReferences?: import('./directory-references').DirectoryReference[];
   errors: string[];
 }

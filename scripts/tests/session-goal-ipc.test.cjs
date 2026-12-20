@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
@@ -98,6 +100,7 @@ Module._load = function (request, parent, ...args) {
   return mock.has(resolved) ? mock.get(resolved) : load.call(this, request, parent, ...args);
 };
 const api = require(path.join(root, 'ipc/session-goal.js'));
+const { importAttachmentPaths } = require(path.join(root, 'libs/file-attachments.js'));
 Module._load = load;
 const goal = (threadId, status = 'paused') => ({
   threadId,
@@ -217,10 +220,38 @@ api.setupSessionGoalIPC({
   rows.set('fresh', { id: 'fresh', provider: 'codex', cwd: '/tmp' });
   await invoke('change-session-goal', 'fresh', { type: 'clear' });
   assert.equal(starts, 2, 'clearing an empty draft never starts a native task');
+  // A goal on an existing task uses a dedicated IPC route, even when starting
+  // its runner from cold. A replaced folder must not mutate either kind of task.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-goal-folders-'));
+  try {
+    const folder = path.join(temp, 'project');
+    fs.mkdirSync(folder);
+    const { directoryReferences } = await importAttachmentPaths([folder], true);
+    const action = { type: 'set', objective: 'Review', status: 'active' };
+    const settings = { appendTranscript: true, directoryReferences };
+    adapter.loaded.add('a');
+    const accepted = await invoke('change-session-goal', 'a', action, settings);
+    assert.ok(accepted.goal.objective.includes(JSON.stringify([directoryReferences[0].path])));
+    const before = [starts, adapter.calls.length, messages.length, broadcasts.length];
+    rows.set('remote', { id: 'remote', provider: 'codex', cwd: '/aegis-remote/0123456789ab/p/test' });
+    await assert.rejects(invoke('change-session-goal', 'remote', action, settings), /another Mac/);
+    fs.renameSync(folder, path.join(temp, 'original'));
+    fs.mkdirSync(folder);
+    for (const id of ['a', 'fresh']) {
+      await assert.rejects(
+        invoke('change-session-goal', id, { ...action, objective: 'Replace' }, settings),
+        /folder changed or is inaccessible/,
+      );
+    }
+    assert.deepEqual([starts, adapter.calls.length, messages.length, broadcasts.length], before);
+    assert.equal(api.getCachedSessionGoal('a'), accepted);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
   assert.ok(windowEvents.length > 0);
   assert.equal(service.events.listenerCount('event'), 1, 'cold start listeners are cleaned up');
   console.log(
-    'session-goal IPC: unloaded reads/control, native activation, transcripts, stale reads, errors, completion/replacement races passed',
+    'session-goal IPC: unloaded reads/control, native activation, transcripts, stale reads, errors, completion/replacement races and folder validation passed',
   );
 })().catch((error) => {
   console.error(error);

@@ -1,3 +1,6 @@
+import { withDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../shared/directory-references';
+import { parseRemoteProjectPath } from '../shared/remote/remote-path';
+import { validateDirectoryReferences } from './libs/file-attachments';
 import { captureRemoteEvent, setRemoteWorkflows, setupRemoteIPC, closeRemoteGateway, remoteListChanged, remoteTaskPayload, codexLevelHere, sessionTaskSettings, codexReferences, setupRemoteHosts, remoteHostSessions, handleRemoteHostEvent, isRemoteSessionId, loadOlderRemoteHistory } from './remote/integration';
 import {
   getWorkflowSessionPolicy,
@@ -2834,6 +2837,7 @@ async function handleEditLatestPrompt(
       sessionId,
       prompt: nextPromptText,
       attachments: nextAttachments,
+      directoryReferences: payload.directoryReferences,
       model,
       codexExecutionMode,
       codexPermissionMode,
@@ -2848,6 +2852,7 @@ async function handleEditLatestPrompt(
       sessionId,
       prompt: nextPromptText,
       attachments: nextAttachments,
+      directoryReferences: payload.directoryReferences,
       model,
       opencodePermissionMode: payload.opencodePermissionMode,
     }, session);
@@ -2924,6 +2929,7 @@ async function handleEditLatestPrompt(
   const editedUserPrompt: StreamMessage = {
     type: 'user_prompt',
     prompt: nextPrompt,
+    directoryReferences: payload.directoryReferences,
     attachments: nextAttachments,
     createdAt,
   };
@@ -3055,7 +3061,7 @@ async function handleEditLatestPrompt(
   startRunner(
     mainWindow,
     refreshedSession,
-    nextPrompt,
+    withDirectoryReferences(nextPrompt, payload.directoryReferences),
     nextClaudeSessionId,
     nextAttachments,
     'claude',
@@ -3073,6 +3079,7 @@ async function handleEditLatestOpenCodePrompt(
     sessionId: string;
     prompt: string;
     attachments?: Attachment[];
+    directoryReferences?: DirectoryReference[];
     model?: string;
     opencodePermissionMode?: import('../shared/types').OpenCodePermissionMode;
   },
@@ -3134,6 +3141,7 @@ async function handleEditLatestOpenCodePrompt(
   const editedUserPrompt: StreamMessage = {
     type: 'user_prompt',
     prompt: nextPrompt,
+    directoryReferences: payload.directoryReferences,
     attachments,
     createdAt,
   };
@@ -3245,7 +3253,7 @@ async function handleEditLatestOpenCodePrompt(
   startRunner(
     mainWindow,
     refreshedSession,
-    nextPrompt,
+    withDirectoryReferences(nextPrompt, payload.directoryReferences),
     nextOpenCodeSessionId,
     attachments,
     'opencode',
@@ -3268,6 +3276,7 @@ async function handleEditLatestCodexPrompt(
     sessionId: string;
     prompt: string;
     attachments?: Attachment[];
+    directoryReferences?: DirectoryReference[];
     model?: string;
     codexExecutionMode?: import('../shared/types').CodexExecutionMode;
     codexPermissionMode?: import('../shared/types').CodexPermissionMode;
@@ -3351,6 +3360,7 @@ async function handleEditLatestCodexPrompt(
   const editedUserPrompt: StreamMessage = {
     type: 'user_prompt',
     prompt: nextPrompt,
+    directoryReferences: payload.directoryReferences,
     attachments,
     createdAt,
   };
@@ -3482,7 +3492,7 @@ async function handleEditLatestCodexPrompt(
   startRunner(
     mainWindow,
     refreshedSession,
-    nextPrompt,
+    withDirectoryReferences(nextPrompt, payload.directoryReferences),
     nextCodexSessionId,
     attachments,
     'codex',
@@ -10524,6 +10534,25 @@ async function handleClientEvent(
   event: ClientEvent,
   replyWindow: BrowserWindow = mainWindow
 ): Promise<void> {
+  // A queued/restored composer can outlive its original target. Check before
+  // forwarding anything to a remote host, and before any destructive retry.
+  if ((event.type === 'session.start' || event.type === 'session.continue' || event.type === 'session.editLatestPrompt')
+    && event.payload.directoryReferences?.length) {
+    const remote = event.type === 'session.start'
+      ? parseRemoteProjectPath(event.payload.cwd) || event.payload.remoteSettings
+      : isRemoteSessionId(event.payload.sessionId) || event.payload.remoteSettings;
+    try {
+      if (remote) throw new Error(REMOTE_DIRECTORY_ERROR);
+      await validateDirectoryReferences(event.payload.directoryReferences);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Cannot reference this folder.';
+      const target = event.type === 'session.start' ? { startId: event.payload.startId } : { sessionId: event.payload.sessionId };
+      // Only the sending window owns this draft. Never publish it to other devices.
+      const rejectedFollowUp = !remote && event.type === 'session.continue' ? event.payload : undefined;
+      sendSessionReply(replyWindow, { type: 'runner.error', payload: { message, ...target, rejectedFollowUp } });
+      return;
+    }
+  }
   if (handleRemoteHostEvent(event)) return;
   switch (event.type) {
     case 'session.list':
@@ -11020,7 +11049,7 @@ async function startSession(
   const sourcePrompt = prompt.trim();
   const outgoingPrompt = sourcePrompt;
   const outgoingAttachments = (attachments ?? []).filter((attachment) => !!attachment?.path);
-  const effectiveRunnerPrompt = (effectivePrompt ?? sourcePrompt).trim();
+  const effectiveRunnerPrompt = withDirectoryReferences((effectivePrompt ?? sourcePrompt).trim(), payload.directoryReferences);
   const startGoal = parseGoalInput(sourcePrompt, false);
   // A Kimi goal starts with its own `/goal -- <objective>` command, sent as is
   // (the composer's raw text lacks `/goal` when the objective was drafted).
@@ -11034,9 +11063,9 @@ async function startSession(
   // travels only as ACP embeddedResources. Antigravity also receives design
   // canvas state via ACP embeddedResources instead of inline <design_context>.
   const runnerPrompt = isHumanDrivenOnlyProvider(chosenProvider) ? sourcePrompt
-    : chosenProvider === 'claude' && startGoal.isGoal ? sourcePrompt
+    : chosenProvider === 'claude' && startGoal.isGoal ? withDirectoryReferences(sourcePrompt, payload.directoryReferences)
     : chosenProvider === 'kimi' && startGoal.isGoal && startGoal.objective
-      ? kimiGoalStartPrompt(startGoal.objective)
+      ? kimiGoalStartPrompt(withDirectoryReferences(startGoal.objective, payload.directoryReferences))
       : augmentPromptForLiveWidgetProtocol(
     await buildRunnerPromptWithMemory(chosenProvider, effectiveRunnerPrompt + referenceContext + (!usesEmbeddedDesign && payload.draftSessionId ? designContextText(payload.draftSessionId, designSelection) : '') + pageContextText(payload.draftSessionId) + sessions.buildProjectSourcesContext(normalizedProjectCwd, isolated?.worktreePath || normalizedWorktreePath || sessionCwd, Boolean(isolated) || normalizedEnvMode === 'worktree') + (sendsChatNote && sessionCwd ? `\n\n${chatFolderInstructions(sessionCwd)}` : ''), sessionCwd),
   );
@@ -11256,6 +11285,7 @@ async function startSession(
       sessionId: session.id,
       prompt: outgoingPrompt,
       attachments: outgoingAttachments,
+      directoryReferences: payload.directoryReferences,
       createdAt,
       ...(workflowPrompt ? { workflowPrompt } : {}),
       ...(designSelection ? { designSelection } : {}),
@@ -11267,6 +11297,7 @@ async function startSession(
     type: 'user_prompt',
     prompt: outgoingPrompt,
     attachments: outgoingAttachments,
+    directoryReferences: payload.directoryReferences,
     createdAt,
     ...(workflowPrompt ? { workflowPrompt } : {}),
     ...(designSelection ? { designSelection } : {}),
@@ -11669,9 +11700,9 @@ async function handleSessionContinueImpl(
 
   const outgoingPrompt = prompt.trim();
   const outgoingAttachments = (attachments ?? []).filter((attachment) => !!attachment?.path);
-  let effectiveRunnerPrompt = (effectivePrompt ?? outgoingPrompt).trim();
+  let effectiveRunnerPrompt = withDirectoryReferences((effectivePrompt ?? outgoingPrompt).trim(), payload.directoryReferences);
 
-  if (await maybeHandleLocalSlashCommand(mainWindow, session, outgoingPrompt, outgoingAttachments)) {
+  if (!payload.directoryReferences?.length && await maybeHandleLocalSlashCommand(mainWindow, session, outgoingPrompt, outgoingAttachments)) {
     return true;
   }
 
@@ -11793,7 +11824,7 @@ async function handleSessionContinueImpl(
     ? outgoingPrompt
     : effectiveRunnerPrompt;
   const runnerPrompt = isHumanDrivenOnlyProvider(nextProvider) ? outgoingPrompt
-    : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? prompt.trim() : augmentPromptForLiveWidgetProtocol(
+    : (nextProvider === 'claude' || nextProvider === 'kimi') && parseGoalInput(prompt, false).isGoal ? withDirectoryReferences(prompt.trim(), payload.directoryReferences) : augmentPromptForLiveWidgetProtocol(
     await buildRunnerPromptWithMemory(nextProvider, continueBasePrompt + referenceContext + (usesEmbeddedDesign ? '' : designContextText(sessionId, designSelection)) + pageContextText(sessionId) + sessions.buildProjectSourcesContext(session.project_cwd || session.cwd, session.cwd, session.env_mode === 'worktree' && Boolean(session.worktree_path)) + (session.session_role === 'main' ? mainBotTurnContext(sessionId, { includeRole: nextProvider !== 'bubble' && nextProvider !== 'claude' && nextProvider !== 'codex' }) : takeChatFolderInstructions(sessionId, session.cwd, session.is_chat === 1) + botTurnContext(sessionId)), session.cwd || undefined),
     historyBeforeContinue
   );
@@ -12127,6 +12158,7 @@ async function handleSessionContinueImpl(
         sessionId,
         prompt: outgoingPrompt,
         attachments: outgoingAttachments,
+        directoryReferences: payload.directoryReferences,
         createdAt,
         ...(workflowPrompt ? { workflowPrompt } : {}),
         ...(design ? { design } : {}),
@@ -12142,6 +12174,7 @@ async function handleSessionContinueImpl(
       type: 'user_prompt',
       prompt: outgoingPrompt,
       attachments: outgoingAttachments,
+      directoryReferences: payload.directoryReferences,
       createdAt,
       ...(workflowPrompt ? { workflowPrompt } : {}),
       ...(design ? { design } : {}),
@@ -12160,6 +12193,7 @@ async function handleSessionContinueImpl(
           prompt: outgoingPrompt,
           effectivePrompt: (effectivePrompt ?? outgoingPrompt).trim(),
           attachments: outgoingAttachments,
+          directoryReferences: payload.directoryReferences,
           sentAt: createdAt,
           ...(draftDesign ? { design: draftDesign } : {}),
           ...(designSelection ? { designSelection } : {}),
@@ -12266,11 +12300,10 @@ async function handleSessionContinueImpl(
   // that failed meanwhile does not turn the Stop's `idle` into `error`.
   if (stoppedDispatches.has(sessionId)) return false;
 
-  // While a codex turn is still streaming, a follow-up send becomes a
-  // turn/steer injection into that turn. Composer config drift (model /
-  // effort / permission mode) must NOT abort the live runner then — that
-  // would kill the running turn instead of steering it. The manager records
-  // the new values on the session, so they apply from the next turn/start.
+  // Codex takes effort and Fast mode (serviceTier) on each turn/start.
+  // Changing either keeps the process and its thread. A turn/steer only
+  // adds input to the live turn; new settings apply on the next turn/start.
+  // Defer even process-bound changes while steering so we don't kill it.
   const codexMidTurn = nextProvider === 'codex' && session.status === 'running';
   // Same rule for kimi SERVER-runtime threads: the runtime takes `model` per
   // prompt, so a steered/queued send carries the new model natively — an
@@ -12314,8 +12347,6 @@ async function handleSessionContinueImpl(
       (((nextProvider === 'codex' && !codexMidTurn) || nextProvider === 'opencode' || (nextProvider === 'kimi' && !kimiMidTurn) || nextProvider === 'grok' || nextProvider === 'pi' || (nextProvider === 'bubble' && !bubbleMidTurn) || (nextProvider === 'deepseek' && !deepseekMidTurn)) && modelChanged) ||
       (nextProvider === 'codex' && !codexMidTurn && codexPermissionModeChanged) ||
       (nextProvider === 'codex' && !codexMidTurn && codexComputerUseProcessStale) ||
-      (nextProvider === 'codex' && !codexMidTurn && codexReasoningEffortChanged) ||
-      (nextProvider === 'codex' && !codexMidTurn && codexFastModeChanged) ||
       (nextProvider === 'grok' && grokReasoningEffortChanged) ||
       (!deepseekMidTurn && deepseekPermissionModeChanged) ||
       (!deepseekMidTurn && deepseekReasoningEffortChanged) ||

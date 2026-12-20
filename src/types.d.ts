@@ -486,6 +486,9 @@ declare global {
     selectDirectory: () => Promise<string | null>;
     getPathForFile: (file: File) => string;
     getClipboardFilePaths: () => string[];
+    importComposerPaths: (paths: string[]) => Promise<import('./shared/attachment-policy').AttachmentImportResult>;
+    getComposerFolderSummary: (ref: import('./shared/directory-references').DirectoryReference) => Promise<import('./shared/directory-references').DirectorySummary | null>;
+    readComposerDocumentThumbnail: (id: string, name: string) => Promise<string | null>;
     importAttachments: (paths: string[]) => Promise<import('./shared/attachment-policy').AttachmentImportResult>;
     chooseAttachments: () => Promise<import('./shared/attachment-policy').AttachmentImportResult>;
     createFileAttachment: (name: string, data: Uint8Array) => Promise<Attachment>;

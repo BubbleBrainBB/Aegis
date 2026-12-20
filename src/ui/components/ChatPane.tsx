@@ -2518,9 +2518,9 @@ export function ChatPane({
                                           if (target) setRewindTarget(target);
                                         }
                                       : undefined,
-                                  onResend: (prompt: string, attachments) => {
+                                  onResend: (prompt: string, attachments, directoryReferences) => {
                                     if (!sessionId) return;
-                                    if (!prompt.trim() && (!attachments || attachments.length === 0)) return;
+                                    if (!prompt.trim() && !attachments?.length && !directoryReferences?.length) return;
                                     if (session.status === 'running') return;
 
                                     sendEvent({
@@ -2529,6 +2529,7 @@ export function ChatPane({
                                         sessionId,
                                         prompt: prompt.trim(),
                                         attachments: attachments && attachments.length > 0 ? attachments : undefined,
+                                        directoryReferences,
                                         provider: session.provider,
                                         model:
                                           session.provider === 'codex'
