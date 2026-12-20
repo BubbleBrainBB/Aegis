@@ -1,3 +1,5 @@
+import { LIVE_WIDGET_CLOSE_TAG as WIDGET_CLOSE_TAG, findLiveWidgetOpenTag } from '../../shared/live-widget';
+
 export interface LiveWidgetSegment {
   type: 'widget';
   title: string;
@@ -14,8 +16,6 @@ export interface MarkdownSegment {
 
 export type StructuredSegment = MarkdownSegment | LiveWidgetSegment;
 
-const WIDGET_OPEN_TAG = /<aegis-widget\b([^>]*)>/i;
-const WIDGET_CLOSE_TAG = '</aegis-widget>';
 const ATTR_PATTERN = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 const DANGEROUS_TAGS = /<(iframe|object|embed|meta|link|base|form)[\s>][\s\S]*?<\/\1>/gi;
 const DANGEROUS_VOID = /<(iframe|object|embed|meta|link|base)\b[^>]*\/?>/gi;
@@ -41,10 +41,10 @@ export function parseStructuredSegments(content: string): StructuredSegment[] {
   let widgetIndex = 0;
 
   while (cursor < content.length) {
-    const remaining = content.slice(cursor);
-    const openMatch = WIDGET_OPEN_TAG.exec(remaining);
-    if (!openMatch || openMatch.index === undefined) {
-      const tail = remaining;
+    // A tag the reply only mentions (inside Markdown code) stays text.
+    const openTag = findLiveWidgetOpenTag(content, cursor);
+    if (!openTag) {
+      const tail = content.slice(cursor);
       if (tail) {
         segments.push({
           type: 'markdown',
@@ -55,8 +55,8 @@ export function parseStructuredSegments(content: string): StructuredSegment[] {
       break;
     }
 
-    const openStart = cursor + openMatch.index;
-    const openEnd = openStart + openMatch[0].length;
+    const openStart = openTag.index;
+    const openEnd = openTag.end;
     const before = content.slice(cursor, openStart);
     if (before) {
       segments.push({
@@ -69,7 +69,7 @@ export function parseStructuredSegments(content: string): StructuredSegment[] {
     const closingIndex = content.indexOf(WIDGET_CLOSE_TAG, openEnd);
     const complete = closingIndex >= 0;
     const html = complete ? content.slice(openEnd, closingIndex) : content.slice(openEnd);
-    const rawTitle = getAttributeValue(openMatch[1] || '', 'title');
+    const rawTitle = getAttributeValue(openTag.attributes, 'title');
 
     segments.push({
       type: 'widget',
