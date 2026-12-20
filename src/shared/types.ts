@@ -1,3 +1,4 @@
+import type { DirectoryReference } from './directory-references';
 import type { DesignAddPlacement, DesignPage } from './design-types';
 import type { ComputerUseGrantView, ComputerUseLiveFrame, ComputerUseMediaRef } from './computer-use';
 import type { ReviewComment, ReviewCommentSide } from './review-comments';
@@ -1090,7 +1091,7 @@ export type ServerEvent =
   | { type: 'session.renamed'; payload: { sessionId: string; title: string; updatedAt: number } }
   | {
       type: 'stream.user_prompt';
-      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
+      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
         /** Sent into a busy runner: not stored until the CLI takes it (stream.prompt_started), or withdrawn. */
         deferred?: boolean };
     }
@@ -1114,7 +1115,14 @@ export type ServerEvent =
   | { type: 'computerUse.grants'; payload: { sessionId: string; grants: ComputerUseGrantView[]; reason: string } }
   | { type: 'computerUse.preview'; payload: { sessionId: string; open: boolean } }
   | { type: 'computerUse.stopped'; payload: { sessionId: string } }
-  | { type: 'runner.error'; payload: { message: string; sessionId?: string; /** The composer start that failed before its session existed. */ startId?: string } }
+  | { type: 'runner.error'; payload: {
+      message: string;
+      sessionId?: string;
+      /** The composer start that failed before its session existed. */
+      startId?: string;
+      /** Local reply only. Keep a rejected follow-up available for correction. */
+      rejectedFollowUp?: SessionContinuePayload;
+    } }
   // Codex app-server pushed a fresh authoritative model catalog — renderers
   // should refetch codex model config (fast-mode eligibility may change).
   | { type: 'codex.modelCatalogUpdated'; payload: Record<string, never> }
@@ -1219,6 +1227,7 @@ export interface SessionStartPayload {
   agentId?: string | null;
   allowedTools?: string;
   attachments?: Attachment[];
+  directoryReferences?: DirectoryReference[];
   provider?: AgentProvider;
   model?: string;
   betas?: string[];
@@ -1391,6 +1400,7 @@ export interface SessionContinuePayload {
   reviewComments?: ReviewComment[];
   workflowPrompt?: WorkflowPromptKind;
   attachments?: Attachment[];
+  directoryReferences?: DirectoryReference[];
   provider?: AgentProvider;
   model?: string;
   betas?: string[];
@@ -2090,6 +2100,7 @@ export interface WithdrawnPrompt {
   prompt: string;
   effectivePrompt: string;
   attachments: Attachment[];
+  directoryReferences?: DirectoryReference[];
   design?: DesignPromptRef;
   designSelection?: DesignSelectionRef;
   reviewComments?: ReviewComment[];
@@ -2146,7 +2157,7 @@ export interface AvailableCommand {
 
 export type StreamMessage =
   | (StreamMessageBase & {
-      type: 'user_prompt'; prompt: string; attachments?: Attachment[]; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[];
+      type: 'user_prompt'; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[];
       /** Steered into the live turn: not a turn boundary (streaming and retry state carry on). */
       steer?: boolean;
       /** Claude: the prompt's SDK uuid (its host echo carries it), so a withdrawn steer can be removed. */

@@ -1376,6 +1376,21 @@ export const useAppStore = create<Store>()(
         break;
 
       case 'runner.error': {
+        const rejected = event.payload.rejectedFollowUp;
+        if (rejected) {
+          useComposerQueueStore.getState().enqueue(rejected.sessionId, {
+            id: crypto.randomUUID(),
+            needsEdit: true,
+            displayPrompt: rejected.prompt,
+            effectivePrompt: rejected.effectivePrompt ?? rejected.prompt,
+            attachments: rejected.attachments ?? [],
+            directoryReferences: rejected.directoryReferences,
+            reviewComments: rejected.reviewComments,
+            references: {},
+          });
+          set({ globalError: event.payload.message });
+          break;
+        }
         // A composer's start that failed before its session existed gives the message back.
         startFailed(event.payload.startId);
         set({ globalError: event.payload.message, pendingStart: false, pendingDraftSessionId: null });
@@ -3814,7 +3829,7 @@ function handleSessionDeleted(
 
 // 处理用户 prompt
 function handleUserPrompt(
-  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
+  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
   set: SetState
 ) {
   const { sessionId, prompt, attachments, createdAt, workflowPrompt, design, designSelection, reviewComments, steer, promptId, deferred } = payload;
@@ -3827,6 +3842,7 @@ function handleUserPrompt(
       type: 'user_prompt',
       prompt,
       attachments,
+      directoryReferences: payload.directoryReferences,
       createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
       ...(workflowPrompt ? { workflowPrompt } : {}),
       ...(design ? { design } : {}),
@@ -3920,6 +3936,7 @@ function handlePromptsWithdrawn(
     displayPrompt: item.prompt,
     effectivePrompt: item.effectivePrompt,
     attachments: item.attachments,
+    directoryReferences: item.directoryReferences,
     references: {},
     ...(item.design ? { design: item.design } : {}),
     ...(item.designSelection ? { designSelection: item.designSelection } : {}),

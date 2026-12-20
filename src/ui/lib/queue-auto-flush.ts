@@ -1,3 +1,4 @@
+import { mergeDirectoryReferences } from '../../shared/directory-references';
 import type { AgentProvider } from '../types';
 import { useAppStore } from '../store/useAppStore';
 import { hasQueueFlushOwner, useComposerQueueStore } from '../store/useComposerQueueStore';
@@ -52,6 +53,7 @@ function flushIfUnowned(sessionId: string, provider: AgentProvider | undefined):
   if (items.length === 0) return;
   if (items[0].exclusive && items[0].dispatch) { items[0].dispatch(); return; }
   const attachments = items.flatMap((item) => item.attachments);
+  const directories = mergeDirectoryReferences(items.flatMap(item => item.directoryReferences ?? []));
   sendEvent({
     type: 'session.continue',
     payload: {
@@ -59,6 +61,7 @@ function flushIfUnowned(sessionId: string, provider: AgentProvider | undefined):
       prompt: items.map((item) => item.displayPrompt).join('\n\n'),
       effectivePrompt: items.map((item) => item.effectivePrompt).join('\n\n'),
       attachments: attachments.length > 0 ? attachments : undefined,
+      directoryReferences: directories.length ? directories : undefined,
       provider,
       ...sessionContinuePermissions(useAppStore.getState().sessions[sessionId] ?? { provider }),
       codexSkills: items.flatMap((item) => item.references.codexSkills ?? []),

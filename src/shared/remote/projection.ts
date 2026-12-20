@@ -11,7 +11,7 @@ const TEXT_LIMIT = 64000;
 const VALUE_LIMIT = 8000;
 const ARRAY_LIMIT = 200;
 const MESSAGE_BYTES = 192 * 1024;
-const DROPPED_KEYS = new Set(["signature", "encrypted_content"]);
+const DROPPED_KEYS = new Set(["signature", "encrypted_content", "directoryReferences"]);
 /** Pictures a tool result names: the phone shows them and asks the Mac for each by id. */
 const MEDIA_LIMIT = 20;
 const pick = (value: unknown, keys: string[]) => {

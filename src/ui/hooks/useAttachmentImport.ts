@@ -1,17 +1,24 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type DragEvent, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import type { AttachmentImportResult } from '../../shared/attachment-policy';
 import type { Attachment } from '../types';
-import { importComposerFiles } from '../utils/import-composer-files';
+import { mergeDirectoryReferences, type DirectoryReference } from '../../shared/directory-references';
+import { droppedFiles, importComposerFiles } from '../utils/import-composer-files';
 
-export function useAttachmentImport(sessionId: string | null, busy: boolean, add: (attachments: Attachment[]) => void) {
-  const identity = useRef({ sessionId, generation: 0 });
+export function useAttachmentImport(
+  sessionId: string | null,
+  busy: boolean,
+  add: (attachments: Attachment[]) => void,
+  remote: boolean,
+  setDirectories: Dispatch<SetStateAction<DirectoryReference[]>>,
+) {
+  const identity = useRef({ sessionId, remote });
   const pending = useRef(0);
   const [count, setCount] = useState(0);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  if (identity.current.sessionId !== sessionId) {
-    identity.current = { sessionId, generation: identity.current.generation + 1 };
+  if (identity.current.sessionId !== sessionId || identity.current.remote !== remote) {
+    identity.current = { sessionId, remote };
   }
   async function run(operation: () => Promise<AttachmentImportResult>) {
     if (busy) return;
@@ -21,7 +28,9 @@ export function useAttachmentImport(sessionId: string | null, busy: boolean, add
     try {
       const result = await operation();
       if (!mounted.current || origin !== identity.current) return;
-      add(result.attachments);
+      if (result.attachments.length) add(result.attachments);
+      const refs = result.directoryReferences;
+      if (refs?.length) setDirectories(previous => mergeDirectoryReferences([...previous, ...refs]));
       if (result.errors.length) toast.error(result.errors.join('\n'));
     } catch (error) {
       if (mounted.current && origin === identity.current) toast.error(error instanceof Error ? error.message : 'Could not attach these files.');
@@ -41,10 +50,10 @@ export function useAttachmentImport(sessionId: string | null, busy: boolean, add
         event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
       },
       onDrop: (event: DragEvent<HTMLElement>) => {
-        const files = Array.from(event.dataTransfer.files);
+        const files = droppedFiles(event.dataTransfer);
         if (!files.length) return;
         event.preventDefault(); event.stopPropagation();
-        void run(() => importComposerFiles(files));
+        void run(() => importComposerFiles(files, remote ? 'remote' : 'local'));
       },
     },
     choose: () => run(() => window.electron.chooseAttachments()),

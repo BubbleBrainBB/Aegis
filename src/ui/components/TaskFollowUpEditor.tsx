@@ -1,7 +1,9 @@
+import { parseRemoteProjectPath } from '../../shared/remote/remote-path';
+import { REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import { composerEnterAction } from '../../shared/app-preferences';
 import { useAppPreferences } from '../store/useAppPreferences';
 import { useAttachmentImport } from '../hooks/useAttachmentImport';
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { AttachmentChips } from './AttachmentChips';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
@@ -20,6 +22,7 @@ export interface TaskFollowUpOutgoing {
   /** Mentions expanded; for Codex a picked skill is dropped here and sent as a reference. */
   effectivePrompt: string;
   attachments: Attachment[];
+  directoryReferences?: DirectoryReference[];
   references: CodexReferencePayload;
 }
 
@@ -73,21 +76,16 @@ export const TaskFollowUpEditor = forwardRef<
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const isComposingRef = useRef(false);
   const [cursorIndex, setCursorIndex] = useState(0);
-  const [attachments, setAttachmentsState] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>([]);
   const [sending, setSending] = useState(false);
   const provider = session?.provider || 'claude';
   const cwd = session?.cwd || null;
 
-  const setAttachments = useCallback(
-    (update: (prev: Attachment[]) => Attachment[]) => {
-      setAttachmentsState((prev) => {
-        const next = update(prev);
-        onAttachmentsChange?.(next.length);
-        return next;
-      });
-    },
-    [onAttachmentsChange]
-  );
+  useEffect(() => { setDirectoryReferences([]); }, [session?.id]);
+  useEffect(() => {
+    onAttachmentsChange?.(attachments.length + directoryReferences.length);
+  }, [attachments.length, directoryReferences.length, onAttachmentsChange]);
 
   const mergeAttachments = useCallback(
     (incoming: Attachment[]) => {
@@ -104,7 +102,8 @@ export const TaskFollowUpEditor = forwardRef<
     [setAttachments]
   );
 
-  const attachmentImport = useAttachmentImport(session?.id || null, sending, mergeAttachments);
+  const remote = !!session?.device || !!parseRemoteProjectPath(cwd);
+  const attachmentImport = useAttachmentImport(session?.id || null, sending, mergeAttachments, remote, setDirectoryReferences);
 
   const capabilityMenu = useComposerCapabilityMenu({
     enabled: Boolean(session),
@@ -165,7 +164,8 @@ export const TaskFollowUpEditor = forwardRef<
   const submit = async () => {
     if (attachmentImport.pending.current > 0) return;
     const displayPrompt = value.trim();
-    if ((!displayPrompt && attachments.length === 0) || sending) return;
+    if (remote && directoryReferences.length) { toast.error(REMOTE_DIRECTORY_ERROR); return; }
+    if ((!displayPrompt && attachments.length === 0 && !directoryReferences.length) || sending) return;
     setSending(true);
     try {
       const codexSkill = provider === 'codex' ? capabilityMenu.selectedSkill : null;
@@ -178,10 +178,12 @@ export const TaskFollowUpEditor = forwardRef<
         prompt: displayPrompt,
         effectivePrompt: normalized,
         attachments,
+        directoryReferences,
         references: buildCodexReferencePayload(codexSkill),
       });
       if (sent) {
         setAttachments(() => []);
+        setDirectoryReferences([]);
         setCursorIndex(0);
         // The parent clears the text on the next render; move the editor's
         // own caret back to the start once that has happened.
@@ -228,11 +230,15 @@ export const TaskFollowUpEditor = forwardRef<
           />
         </div>
       ) : null}
-      {attachments.length > 0 ? (
+      {attachments.length || directoryReferences.length ? (
         <div className={chipsClassName}>
           <AttachmentChips
             attachments={attachments}
-            onRemove={(id) => setAttachments((prev) => prev.filter((entry) => entry.id !== id))}
+            directoryReferences={directoryReferences}
+            onRemove={(id) => {
+              setDirectoryReferences(prev => prev.filter(ref => ref.id !== id));
+              setAttachments(prev => prev.filter(entry => entry.id !== id));
+            }}
           />
         </div>
       ) : null}

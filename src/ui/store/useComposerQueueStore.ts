@@ -1,3 +1,4 @@
+import type { DirectoryReference } from '../../shared/directory-references';
 import { create } from 'zustand';
 import type { Attachment } from '../types';
 import type { CodexReferencePayload } from '../utils/codex-composer';
@@ -19,6 +20,9 @@ export interface QueuedComposerMessage {
   /** Normalized prompt (file mentions resolved) actually sent to the agent. */
   effectivePrompt: string;
   attachments: Attachment[];
+  directoryReferences?: DirectoryReference[];
+  /** A folder became unavailable. Require correction before another send. */
+  needsEdit?: boolean;
   references: CodexReferencePayload;
   /** Preserve attachment numbering for a dedicated image edit turn. */
   exclusive?: boolean;
@@ -113,13 +117,17 @@ export const useComposerQueueStore = create<ComposerQueueStore>()((set, get) => 
   },
 
   takeNextBatch: (sessionId) => {
-    const queue = get().queues[sessionId] ?? EMPTY_QUEUE;
+    const all = get().queues[sessionId] ?? EMPTY_QUEUE;
+    const queue = all.filter(item => !item.needsEdit);
     // A batch is one turn with one canvas selection: it also ends where the selection changes.
     const boundary = queue.findIndex((item, index) =>
       item.exclusive || (index > 0 && !sameDesignSelection(item.designSelection, queue[0].designSelection)));
     const count = boundary === 0 ? 1 : boundary < 0 ? queue.length : boundary;
     const items = queue.slice(0, count);
-    if (count) set(state => ({ queues: { ...state.queues, [sessionId]: queue.slice(count) } }));
+    if (count) {
+      const sent = new Set(items);
+      set(state => ({ queues: { ...state.queues, [sessionId]: all.filter(item => !sent.has(item)) } }));
+    }
     return items;
   },
 
