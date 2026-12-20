@@ -196,14 +196,10 @@ struct MainShell: View {
             .animation(Self.slide, value: model.sidebarHidden)
             .animation(Self.slide, value: book)
             .onChange(of: book != nil, initial: true) { _, split in model.foldSplit = split }
-            .onAppear {
+            .onChange(of: wide, initial: true) { _, wide in
+                // iOS can briefly lay out a wider window in the background. Keep the
+                // phone's list/detail choice across that pass and the return to narrow.
                 model.wideLayout = wide
-                // A phone starts on the list, as the page under everything; a task it was opened to stays.
-                if !wide, model.screen == .home, model.path.isEmpty { model.drawerOpen = true }
-            }
-            .onChange(of: wide) { _, wide in
-                model.wideLayout = wide
-                model.drawerOpen = false
             }
         }
         .onChange(of: model.drawerOpen) { _, open in
