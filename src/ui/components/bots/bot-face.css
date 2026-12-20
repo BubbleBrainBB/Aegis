@@ -89,6 +89,7 @@
   transition: none;
 }
 :root[data-reduce-motion='true'] .bot-face-working { display: block; }
+:root[data-reduce-motion='true'] [data-main-bot-status='working'] > svg { animation: none; }
 :root[data-reduce-motion='true'] .bot-face[data-working] > .bot-face-cut {
   -webkit-mask-image: var(--bot-face-cut-below);
   mask-image: var(--bot-face-cut-below);

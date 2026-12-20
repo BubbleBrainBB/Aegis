@@ -1588,7 +1588,8 @@ export const useAppStore = create<Store>()(
   },
 
   setActiveSession: (sessionId) => {
-    if (sessionId && useSessionOrganizationStore.getState().sessions[sessionId]?.unread) {
+    // MainBotRow acknowledges a reply only when the chat is visible in the front window.
+    if (sessionId && sessionId !== get().mainBotSessionId && useSessionOrganizationStore.getState().sessions[sessionId]?.unread) {
       void changeSessionOrganization({ kind: 'unread', sessionId, unread: false }).catch(error => toast.error(String(error)));
     }
     // Load the session into the focused leaf (works for single or N-pane).
@@ -1952,6 +1953,7 @@ export const useAppStore = create<Store>()(
     const store = get();
     store.setShowSettings(false);
     store.setActiveSession(info.id);
+    if (get().rightPanelFullscreen) store.setRightPanelFullscreenChat(true);
     store.setShowNewSession(false);
     store.setActiveWorkspace('chat');
     store.setChatSidebarView('threads');

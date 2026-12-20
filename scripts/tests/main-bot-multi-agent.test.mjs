@@ -520,6 +520,25 @@ try {
     });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(store.getSession(mainId).bubble_session_id, 'bubble-thread-1');
+    const mainUnread = () => store.getSessionOrganization().sessions[mainId]?.unread;
+    assert.equal(mainUnread(), true, 'a completed main bot reply is unread until viewed');
+    await invokeIpc('change-session-organization', { kind: 'unread', sessionId: mainId, unread: false });
+    assert.equal(mainUnread(), false, 'the window showing the reply acknowledges it');
+
+    nextResponder = (opts) => {
+      queueMicrotask(() => {
+        const assistant = { type: 'assistant', session_id: 'bubble-thread-1' };
+        const message = { role: 'assistant', content: [{ type: 'text', text: 'Checking the export.' }] };
+        opts.onMessage({ ...assistant, uuid: 'progress', message, phase: 'commentary' });
+        opts.onMessage({ ...assistant, uuid: 'tool', message: { ...message, stop_reason: 'tool_use' } });
+        opts.onMessage({ ...assistant, uuid: 'child', message, parentToolUseId: 'task' });
+        opts.onMessage({ type: 'result', subtype: 'success', uuid: 'progress-res', session_id: 'bubble-thread-1' });
+      });
+    };
+    await sendClientEvent({ type: 'session.continue', payload: { sessionId: mainId, prompt: 'Check the export' } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(store.getSession(mainId).status, 'completed');
+    assert.equal(mainUnread(), false, 'progress and subagent output alone do not count as a reply');
 
     // 12. Multi-segment silent handoff + consecutive switches + failed takeover retry switch:
     //     - Multi-segment assistant replies (e.g. memo before write_memory + wrap-up after) join without overwriting,
@@ -564,6 +583,7 @@ try {
     const runsBeforeFirstSwitch = dispatchedRuns.length;
     const sw1 = await invokeIpc('main-bot-set-provider', 'codex');
     assert.equal(sw1.ok, true);
+    assert.equal(mainUnread(), false, 'the silent handoff is not a new reply');
     assert.equal(dispatchedRuns.length, runsBeforeFirstSwitch + 1, 'Bubble ran exactly one silent handoff turn');
     assert.equal(
       store.getSessionHistory(mainId).length,
@@ -619,6 +639,7 @@ try {
     });
     await new Promise((r) => setTimeout(r, 30));
     const failedClaudeRun = dispatchedRuns.at(-1);
+    assert.equal(mainUnread(), false, 'a failure is not an unread reply');
     assert.match(failedClaudeRun.prompt, /Before Aegis moved this conversation to Claude/);
     assert.match(failedClaudeRun.prompt, /Firsthand memo: #481 is already with Hano/);
     assert.equal(mainBotStore.meta('brief_pending'), '1', 'failed takeover turn keeps brief_pending');
@@ -651,6 +672,7 @@ try {
     });
     await new Promise((r) => setTimeout(r, 30));
     assert.match(dispatchedRuns.at(-1).prompt, /Before Aegis moved this conversation to Codex/);
+    assert.equal(mainUnread(), true, 'a later Codex reply becomes unread again');
     assert.match(dispatchedRuns.at(-1).prompt, /Firsthand memo: #481 is already with Hano/);
     assert.match(dispatchedRuns.at(-1).prompt, /Saved durable export preference to person note\./);
     assert.equal(mainBotStore.meta('brief_pending'), null);

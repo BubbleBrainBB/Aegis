@@ -1,3 +1,8 @@
+import { create } from 'zustand';
+
+/** Wait for the shell before acknowledging replies in a restored window. */
+export const useWindowInFront = create<boolean>(() => false);
+
 /** On the page's root while its window is not the one in front. */
 export const WINDOW_INACTIVE_ATTRIBUTE = 'data-window-inactive';
 
@@ -20,10 +25,19 @@ export function markWindowInFront(
  * page while the window stays in front. Returns what stops it.
  */
 export function followWindowFocus(): () => void {
-  const stop = window.electron.onWindowShellState((state) => markWindowInFront(state.focused));
+  let awaitingInitial = true;
+  const update = (focused: boolean | undefined) => {
+    awaitingInitial = false;
+    markWindowInFront(focused);
+    useWindowInFront.setState(focused !== false);
+  };
+  const stop = window.electron.onWindowShellState((state) => update(state.focused));
   void window.electron
     .getWindowShellState()
-    .then((state) => markWindowInFront(state.focused))
-    .catch(() => undefined);
-  return stop;
+    .then((state) => { if (awaitingInitial) update(state.focused); })
+    .catch(() => { if (awaitingInitial) update(undefined); });
+  return () => {
+    awaitingInitial = false;
+    stop();
+  };
 }
