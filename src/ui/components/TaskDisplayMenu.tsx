@@ -91,6 +91,21 @@ function Select<T extends string>({
   );
 }
 
+export function TaskDisplayTriggerContent({ changed }: { changed: boolean }) {
+  return (
+    <>
+      <SlidersHorizontal className="h-[15px] w-[15px]" strokeWidth={1.5} />
+      {changed ? (
+        <span
+          aria-hidden="true"
+          data-display-customized-dot
+          className="pointer-events-none absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--accent)] ring-[1.5px] ring-[var(--bg-primary)]"
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** How My Tasks is drawn: list or board, how it groups, what each task shows. */
 export function TaskDisplayMenu() {
   const view = useSidebarViewStore();
@@ -113,15 +128,12 @@ export function TaskDisplayMenu() {
   return (
     <Popover.Root>
       <Popover.Trigger
-        className={`no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 data-[popup-open]:bg-[var(--sidebar-item-active)] ${
-          changed
-            ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] data-[popup-open]:text-[var(--text-primary)]'
-        }`}
+        className="no-drag relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-transparent text-[var(--text-secondary)] transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)] active:scale-95 data-[popup-open]:bg-[var(--sidebar-item-active)] data-[popup-open]:text-[var(--text-primary)]"
         aria-label={changed ? 'Display options (customized)' : 'Display options'}
         title={stateShortcut ? `Display options · ${stateShortcut} toggles Group by State` : 'Display options'}
+        data-task-display-trigger
       >
-        <SlidersHorizontal className="h-4 w-4" strokeWidth={1.4} />
+        <TaskDisplayTriggerContent changed={changed} />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-[9998]">

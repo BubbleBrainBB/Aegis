@@ -32,10 +32,17 @@ export function revealProject(path: string) {
   void window.electron.revealPath(path);
 }
 
-/** Show only this project's tasks on My Tasks. */
+/** Show only this project's tasks on My Tasks, keeping prior project tabs in place. */
 export function filterTasksByProject(path: string | null) {
-  useSidebarViewStore.getState().setOption('project', path);
+  useSidebarViewStore.getState().selectProjectTab(path);
   if (path) useAppStore.getState().setProjectCwd(path);
+}
+
+/** Remove one project pill from My Tasks, falling back to a neighbor tab if it was active. */
+export function removeTaskProjectFilter(path: string) {
+  useSidebarViewStore.getState().removeProjectTab(path);
+  const nextActive = useSidebarViewStore.getState().project;
+  if (nextActive) useAppStore.getState().setProjectCwd(nextActive);
 }
 
 // A project is not stored on its own (its tasks make it), so removing it
@@ -80,5 +87,5 @@ export async function removeProject(path: string) {
 
   // A selected project stays listed; clearing the selection lets it go.
   if (projectCwd?.trim() === path) setProjectCwd(null);
-  if (useSidebarViewStore.getState().project === path) useSidebarViewStore.getState().setOption('project', null);
+  removeTaskProjectFilter(path);
 }

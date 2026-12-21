@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Popover } from '@base-ui-components/react/popover';
 import { Menu } from '@base-ui-components/react/menu';
-import { Check, ChevronDown, Filter, FolderOpen, MoreHorizontal, Plus, Search, SquarePen, Trash2 } from './icons';
+import { Check, ChevronDown, Filter, Folder, FolderOpen, MoreHorizontal, Plus, Search, SquarePen, Trash2 } from './icons';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { useAppStore } from '../store/useAppStore';
 import { useSidebarViewStore } from '../store/useSidebarViewStore';
@@ -10,13 +10,13 @@ import { addProject, filterTasksByProject, newTaskInProject, removeProject, reve
 
 const ITEM_CLASS = 'gap-2 rounded-md px-2 py-1.5 text-[13px]';
 /** How many projects the menu lists before the rest fold into "N more". */
-const RECENT_PROJECTS = 5;
+export const RECENT_PROJECTS = 5;
 /** The row that unfolds the older projects. */
 const MORE = Symbol('more');
 type Choice = string | null | typeof MORE;
 
 /** Show in Finder and Remove, for a project's … button. */
-function ProjectMoreItems({ path }: { path: string }) {
+export function ProjectMoreItems({ path }: { path: string }) {
   return (
     <>
       <DropdownMenuItem className={ITEM_CLASS} onSelect={() => revealProject(path)}>
@@ -33,25 +33,24 @@ function ProjectMoreItems({ path }: { path: string }) {
 }
 
 /**
- * My Tasks' Project filter: one project, or all of them. It lists the few
- * projects worked in lately and folds the rest away; the search covers them
- * all. It is also where projects are managed now that the sidebar lists
- * tasks: start a task in one, show it in Finder, remove it, or add a folder.
+ * Searchable project list panel with `+ Add project`, recent-5 folding (`N more`),
+ * keyboard navigation, and per-project hover actions (`New task`, `Show in Finder`,
+ * `Remove project…`). Reused by the in-place Project chip editor and legacy trigger.
  */
-export function TaskProjectFilter() {
+export function ProjectFilterPanel({
+  inputRef,
+  onClose,
+}: {
+  inputRef: RefObject<HTMLInputElement | null>;
+  onClose: () => void;
+}) {
   const project = useSidebarViewStore((state) => state.project);
   const sessions = useAppStore((state) => state.sessions);
   const projectCwd = useAppStore((state) => state.projectCwd);
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  // The highlighted choice itself, not its place in the list: the list
-  // changes under it when the fold opens or a task moves its project up.
-  // Nothing held means the first choice.
   const [held, setHeld] = useState<Choice | undefined>(undefined);
   const [expanded, setExpanded] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  // Set by the keyboard only: the pointer is already on the row it highlights.
   const reveal = useRef(false);
 
   const projects = useMemo(
@@ -61,25 +60,20 @@ export function TaskProjectFilter() {
 
   const needle = query.trim().toLowerCase();
   const matches = needle ? projects.filter((path) => getProjectLabel(path).toLowerCase().includes(needle)) : projects;
-  // Most recent first, so the head of the list is what is being worked on;
-  // the project on screen stays listed however old it is. One left over is
-  // not worth a fold.
   const recent = projects.filter((path, index) => index < RECENT_PROJECTS || path === project);
   const folded = projects.length - recent.length;
   const fold = !needle && !expanded && folded > 1;
-  // All projects leads the list until you search.
   const choices: Choice[] = needle ? matches : fold ? [null, ...recent, MORE] : [null, ...projects];
-  // A held choice that is gone (searched away, removed) falls back to the first.
   const highlight = Math.max(held === undefined ? 0 : choices.indexOf(held), 0);
+
   const pick = (choice: Choice) => {
     if (choice === MORE) {
-      // The highlight moves on to the first project the fold was hiding.
       setHeld(projects.find((path) => !recent.includes(path)));
       setExpanded(true);
       return;
     }
     filterTasksByProject(choice);
-    setOpen(false);
+    onClose();
   };
 
   useEffect(() => {
@@ -89,16 +83,94 @@ export function TaskProjectFilter() {
   }, [highlight, expanded]);
 
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setQuery('');
-        setHeld(undefined);
-        setExpanded(false);
-        reveal.current = false;
-      }}
-    >
+    <>
+      <div className="flex h-9 flex-shrink-0 items-center gap-2 border-b border-[var(--border)] pl-3 pr-1.5 text-[var(--text-muted)]">
+        <Search className="h-3.5 w-3.5 flex-shrink-0" />
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setHeld(undefined);
+          }}
+          onKeyDown={(event) => {
+            if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && choices.length) {
+              event.preventDefault();
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              reveal.current = true;
+              setHeld(choices[(highlight + step + choices.length) % choices.length]);
+            } else if (event.key === 'Enter' && choices.length) {
+              event.preventDefault();
+              reveal.current = true;
+              pick(choices[highlight]);
+            }
+          }}
+          placeholder="Filter projects…"
+          aria-label="Filter projects"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            void addProject();
+          }}
+          className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]"
+          aria-label="Add project…"
+          title="Add project…"
+          data-project-add
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div ref={listRef} className="sidebar-scrollbar flex max-h-[320px] flex-col gap-px overflow-y-auto p-1.5" role="listbox" aria-label="Projects">
+        {choices.map((choice, index) =>
+          choice === MORE ? (
+            <div
+              key="__more__"
+              role="option"
+              aria-selected={false}
+              data-project-more
+              data-highlighted={index === highlight ? '' : undefined}
+              onMouseEnter={() => setHeld(MORE)}
+              onClick={() => pick(MORE)}
+              className={`flex h-7 flex-shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[13px] text-[var(--text-muted)] ${
+                index === highlight ? 'bg-[var(--sidebar-item-hover)]' : ''
+              }`}
+            >
+              <span>{folded} more</span>
+              <ChevronDown className="h-3.5 w-3.5" />
+            </div>
+          ) : (
+            <ProjectChoice
+              key={choice ?? '__all__'}
+              path={choice}
+              selected={choice === project}
+              highlighted={index === highlight}
+              onHover={() => setHeld(choice)}
+              onPick={() => pick(choice)}
+              onLeave={onClose}
+            />
+          )
+        )}
+        {needle && matches.length === 0 ? (
+          <div className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">No matching projects</div>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+/**
+ * My Tasks' standalone Project filter pill (kept for reuse if needed).
+ */
+export function TaskProjectFilter() {
+  const project = useSidebarViewStore((state) => state.project);
+  const [open, setOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         className={`no-drag inline-flex h-7 max-w-[240px] flex-shrink-0 items-center gap-1.5 rounded-full border pl-2.5 pr-2 text-[13px] transition-colors duration-150 ${
           project
@@ -120,79 +192,7 @@ export function TaskProjectFilter() {
             className="popover-surface flex w-[300px] flex-col text-left"
             data-task-project-menu
           >
-            <div className="flex h-9 flex-shrink-0 items-center gap-2 border-b border-[var(--border)] pl-3 pr-1.5 text-[var(--text-muted)]">
-              <Search className="h-3.5 w-3.5 flex-shrink-0" />
-              <input
-                ref={inputRef}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setHeld(undefined);
-                }}
-                onKeyDown={(event) => {
-                  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && choices.length) {
-                    event.preventDefault();
-                    const step = event.key === 'ArrowDown' ? 1 : -1;
-                    reveal.current = true;
-                    setHeld(choices[(highlight + step + choices.length) % choices.length]);
-                  } else if (event.key === 'Enter' && choices.length) {
-                    event.preventDefault();
-                    reveal.current = true;
-                    pick(choices[highlight]);
-                  }
-                }}
-                placeholder="Filter projects…"
-                aria-label="Filter projects"
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  void addProject();
-                }}
-                className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]"
-                aria-label="Add project…"
-                title="Add project…"
-                data-project-add
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div ref={listRef} className="sidebar-scrollbar flex max-h-[320px] flex-col gap-px overflow-y-auto p-1.5" role="listbox" aria-label="Projects">
-              {choices.map((choice, index) =>
-                choice === MORE ? (
-                  <div
-                    key="__more__"
-                    role="option"
-                    aria-selected={false}
-                    data-project-more
-                    data-highlighted={index === highlight ? '' : undefined}
-                    onMouseEnter={() => setHeld(MORE)}
-                    onClick={() => pick(MORE)}
-                    className={`flex h-7 flex-shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[13px] text-[var(--text-muted)] ${
-                      index === highlight ? 'bg-[var(--sidebar-item-hover)]' : ''
-                    }`}
-                  >
-                    <span>{folded} more</span>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </div>
-                ) : (
-                  <ProjectChoice
-                    key={choice ?? '__all__'}
-                    path={choice}
-                    selected={choice === project}
-                    highlighted={index === highlight}
-                    onHover={() => setHeld(choice)}
-                    onPick={() => pick(choice)}
-                    onLeave={() => setOpen(false)}
-                  />
-                )
-              )}
-              {needle && matches.length === 0 ? (
-                <div className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">No matching projects</div>
-              ) : null}
-            </div>
+            {open ? <ProjectFilterPanel inputRef={inputRef} onClose={() => setOpen(false)} /> : null}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -200,13 +200,14 @@ export function TaskProjectFilter() {
   );
 }
 
-function ProjectChoice({
+export function ProjectChoice({
   path,
   selected,
   highlighted,
   onHover,
   onPick,
   onLeave,
+  showFolderIcon = false,
 }: {
   path: string | null;
   selected: boolean;
@@ -215,6 +216,7 @@ function ProjectChoice({
   onPick: () => void;
   /** Close the filter before going somewhere else. */
   onLeave: () => void;
+  showFolderIcon?: boolean;
 }) {
   const label = path ? getProjectLabel(path) : 'All projects';
   // The check sits at the row's end and gives way to the actions on hover.
@@ -234,6 +236,7 @@ function ProjectChoice({
         highlighted ? 'bg-[var(--sidebar-item-hover)]' : ''
       } has-[button[data-popup-open]]:bg-[var(--sidebar-item-hover)]`}
     >
+      {showFolderIcon && path ? <Folder className="h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true" /> : null}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {path ? (
         <span className="flex items-center">

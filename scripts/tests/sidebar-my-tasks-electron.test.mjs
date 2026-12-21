@@ -79,8 +79,9 @@ app.whenReady().then(async()=>{
  const nav=label=>'document.querySelector(".aegis-sidebar-panel [aria-label=\\"'+label+'\\"]")';
  const heading='document.querySelector("[data-active-heading]")';
  const active=()=>js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)');
+ const filterTrigger='document.querySelector("[data-task-filter-trigger]")';
  const projectMenu='document.querySelector("[data-task-project-menu]")';
- const pickProject=async name=>{await js('document.querySelector("[data-task-project-filter]").click()');await until('!!'+projectMenu);await js('document.querySelector("[data-project-choice=\\"'+(name?'/projects/'+name:'')+'\\"]").click()');await until('!'+projectMenu)};
+ const pickProject=async name=>{await js('(document.querySelector("[data-task-project-filter]")||'+filterTrigger+').click()');await until('!!'+projectMenu);await js('document.querySelector("[data-project-choice=\\"'+(name?'/projects/'+name:'')+'\\"]").click()');await until('!'+projectMenu)};
  const choice=name=>'document.querySelector("[data-project-choice=\\"/projects/'+name+'\\"]")';
  const choices=()=>js('[...document.querySelectorAll("[data-project-choice]")].map(e=>e.textContent)');
  const moreRow='document.querySelector("[data-project-more]")';
@@ -91,7 +92,7 @@ app.whenReady().then(async()=>{
  const typeProject=text=>js('(()=>{const i='+menuInput+';Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(i,'+JSON.stringify(text)+');i.dispatchEvent(new Event("input",{bubbles:true}))})()');
  const statusMenu='document.querySelector("[data-task-status-menu]")';
  const key=async k=>{for(const type of ['keyDown','char','keyUp'])win.webContents.sendInputEvent({type,keyCode:k});await delay(60)};
- const filter=label=>'[...document.querySelectorAll("[aria-label=\\"Filter tasks\\"] button")].find(e=>e.textContent==='+JSON.stringify(label)+')';
+ const filterState=async id=>{await js(filterTrigger+'.click()');await until('!!'+projectMenu);await js('document.querySelector("[data-filter-state-option=\\"'+id+'\\"]").click()');await until('!'+projectMenu)};
  const rect=s=>js('(()=>{const r=('+s+').getBoundingClientRect();return {x:r.x,y:r.y,bottom:r.bottom}})()');
  const state=()=>js(edge+'.dataset.sidebarScrollEdge');
  const opacity=()=>js('getComputedStyle('+edge+').opacity');
@@ -263,7 +264,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('!!document.querySelector("[data-session-id=done] [data-task-project]")'),false,'rows leave the project to the hover card');
   assert.equal(await js('document.querySelector("[data-session-id=running] [data-task-date]").textContent'),'1m');
   // The page is a list to pick from, as the sidebar is: its words do not join a text selection.
-  assert.deepEqual(await js('["[data-tasks-view]","[data-task-list] [data-session-id=review] .marquee-title-inner","[data-task-list] [data-session-id=running] [data-task-date]","[aria-label=\\"Filter tasks\\"] button"].map(s=>getComputedStyle(document.querySelector(s)).userSelect)'),['none','none','none','none']);
+  assert.deepEqual(await js('["[data-tasks-view]","[data-task-list] [data-session-id=review] .marquee-title-inner","[data-task-list] [data-session-id=running] [data-task-date]","[data-task-filter-trigger]"].map(s=>getComputedStyle(document.querySelector(s)).userSelect)'),['none','none','none','none']);
   await js('document.execCommand("selectAll")');
   assert.equal(await js('getSelection().toString().includes("Rewrite the sidebar as a task page")'),false,'Select All takes none of the page\'s text');
   await js('getSelection().removeAllRanges()');
@@ -271,15 +272,23 @@ app.whenReady().then(async()=>{
   await pending('review',true);await until('!!document.querySelector("[data-task-list] [data-session-id=review] [data-title-loading]")');
   await shot('page-title-loading');
   await pending('review',false);await until('!document.querySelector("[data-task-list] [data-title-loading]")');
-  // Filters follow the task states.
-  assert.deepEqual(await js('[...document.querySelectorAll("[aria-label=\\"Filter tasks\\"] button")].map(e=>e.textContent)'),['All','Needs input','Running','Ready for review','Completed']);
-  await js(filter('Needs input')+'.click()');await until(filter('Needs input')+'.getAttribute("aria-pressed")==="true"');
+  // Default browsing has no persistent filter bar; the pure-icon Filter trigger opens the unified menu.
+  assert.equal(await js('!!document.querySelector("[data-task-filter-bar]")'),false,'no filter bar until a filter is active');
+  assert.equal(await js(filterTrigger+'.getAttribute("aria-label")'),'Filter tasks');
+  await js(filterTrigger+'.click()');await until('!!'+projectMenu);
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-filter-state-section] [data-filter-state-option]")].map(e=>e.dataset.filterStateOption)'),['all','needs-input','running','review','completed']);
+  await js('document.querySelector("[data-filter-state-option=\\"needs-input\\"]").click()');await until('!'+projectMenu);
+  assert.equal(await js('!!document.querySelector("[data-task-filter-bar]")'),true,'active state filter mounts the conditional filter bar');
+  assert.equal(await js('!!document.querySelector("[data-task-filter-add]")'),true,'inline + appears when one filter is active');
   assert.deepEqual(await rows(),['failed','waiting']);
-  await js(filter('Running')+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===1');
+  // Edit state in place from the chip's value segment.
+  await js('document.querySelector("[data-filter-edit=\\"state\\"]").click()');await until('!!document.querySelector("[data-task-state-picker]")');
+  await js('document.querySelector("[data-state-picker-option=\\"running\\"]").click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===1');
   assert.deepEqual(await rows(),['running']);
-  await js(filter('All')+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
+  // Clear all collapses the conditional filter bar back to default.
+  await js('document.querySelector("[data-task-filter-clear]").click()');await until('!document.querySelector("[data-task-filter-bar]")&&document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
   // A project narrows the page, and its name stops repeating on every row.
-  await js('document.querySelector("[data-task-project-filter]").click()');await until('!!'+projectMenu);
+  await js(filterTrigger+'.click()');await until('!!'+projectMenu);
   // The menu lists the projects worked in lately and folds the rest away.
   assert.deepEqual(await choices(),['All projects','coworker','launch-site','test','insight-daily','test-astra'],'the five latest projects, by name alone');
   assert.equal(await js(moreRow+'.textContent'),'17 more');
@@ -301,7 +310,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('(()=>{const l='+projectMenu+'.querySelector("[role=listbox]");return l.scrollHeight>l.clientHeight})()'),true,'the list scrolls');
   await shot('project-menu-unfolded');
   await js('document.querySelector("[data-project-choice=\\"/projects/coworker\\"]").click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
-  assert.equal(await title(),'coworker');
+  assert.equal(await title(),'My Tasks','My Tasks title stays My Tasks even when filtered by a project');
   assert.deepEqual(await rows(),['waiting','running','review']);
   assert.equal(await js('!!document.querySelector("[data-task-list] [data-task-project]")'),false);
   assert.equal(await js('document.querySelector("[data-task-project-filter]").getAttribute("aria-label")'),'Project: coworker');
@@ -315,7 +324,7 @@ app.whenReady().then(async()=>{
   await js('qa.store.getState().setActiveSession("done");qa.store.getState().setActiveWorkspace("tasks")');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
   // My Tasks keeps the filter; All projects goes back to everything; a task opens its chat.
   await js(nav('My Tasks')+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
-  assert.equal(await title(),'coworker');
+  assert.equal(await title(),'My Tasks');
   await pickProject(null);await until('document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
   assert.equal(await title(),'My Tasks');
   // A row names its task as the sidebar does: the muted number right after the title, on a task that has one here.
@@ -391,7 +400,8 @@ app.whenReady().then(async()=>{
   assert.equal(await js(crumb+'.textContent'),'coworker','opened from a project, the path names it');
   assert.equal(await js(crumb+'.title'),'Back to coworker');
   await js(crumb+'.click()');await until('document.querySelectorAll("[data-task-list] [data-session-id]").length===3');
-  assert.equal(await title(),'coworker','and goes back to that project');
+  assert.equal(await title(),'My Tasks','page title stays My Tasks when returning to a filtered project');
+  assert.equal(await js('qa.view.getState().project'),'/projects/coworker','and goes back to that project');
   // A task from elsewhere (search, a link) is not in that project's page.
   await js('qa.store.getState().setActiveSession("done");qa.store.getState().setActiveWorkspace("chat")');await until('!!document.querySelector("[data-chat-stub]")');
   assert.equal(await js(crumb+'.textContent'),'test','the task names its project even when running in a worktree');
@@ -461,8 +471,8 @@ app.whenReady().then(async()=>{
   assert.deepEqual(qaLast(await js('qa.changes')),{kind:'status',sessionId:'seen',status:'completed'});
   await js('qa.store.getState().setActiveWorkspace("chat")');await until('!!document.querySelector("[data-chat-stub]")');
   // New task from a project in the filter starts there.
-  await js('qa.store.getState().setActiveWorkspace("tasks")');await until('!!document.querySelector("[data-task-project-filter]")');
-  await js('document.querySelector("[data-task-project-filter]").click()');await until('!!'+projectMenu);
+  await js('qa.store.getState().setActiveWorkspace("tasks")');await until('!!'+filterTrigger);
+  await js(filterTrigger+'.click()');await until('!!'+projectMenu);
   // An older project is folded away; the search still finds it, and once picked it stays listed.
   assert.equal(await js('!!'+choice('podcasts')),false);
   await typeProject('podc');await until('!!'+choice('podcasts'));

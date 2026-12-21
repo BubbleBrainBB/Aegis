@@ -5,10 +5,12 @@ import { useSessionActionsMenu } from '../hooks/useSessionActionsMenu';
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ChevronRight,
+  Folder,
   Loader2,
   Monitor,
   MoreHorizontal,
   Pin,
+  X,
 } from './icons';
 import { confirmDialog } from './ui/confirm-dialog';
 import {
@@ -33,14 +35,12 @@ import { getSessionProjectPath, SessionHoverCard, SessionWorktreeMarks } from '.
 import {
   boardGroupBy,
   formatTaskDate,
-  getProjectLabel,
   isWithinActivityWindow,
   mostUrgentSidebarState,
   sessionSortTime,
-  SIDEBAR_STATE_LABELS,
   SIDEBAR_STATE_ORDER,
-  TASK_FILTERS,
   taskAttention,
+  type SidebarGroupBy,
   type SidebarSessionState,
   type SidebarSortBy,
   type TaskProperty,
@@ -48,7 +48,15 @@ import {
 import type { AgentProvider, SessionView } from '../types';
 import { AgentIcon } from './ComposerAgentControls';
 import { TaskStateIcon, TaskStatusMenu } from './TaskStatusMenu';
-import { ProjectChip, TaskProjectFilter } from './TaskProjectFilter';
+import { ProjectChip } from './TaskProjectFilter';
+import {
+  classifyTaskFilterShortcut,
+  clearTaskFilters,
+  isEditableEventTarget,
+  TaskActiveFilterBar,
+  TaskFilterTrigger,
+  type TaskStateCounts,
+} from './TaskFilterControls';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../utils/task-state';
 import { SessionHandoffProviderRoute } from './SessionHandoffIndicator';
 import { TaskTitleLoading, useTaskTitleReveal } from './TaskTitleLoading';
@@ -120,6 +128,188 @@ function ProviderGlyph({ provider }: { provider?: AgentProvider }) {
   return <AgentIcon provider={provider ?? 'claude'} />;
 }
 
+export function computeTasksFilterModel({
+  sessions,
+  mainBotSessionId,
+  organization,
+  subSessionParentMap,
+  prsBySession,
+  sources,
+  view,
+  taskFilter,
+  now = Date.now(),
+}: {
+  sessions: Record<string, SessionView>;
+  mainBotSessionId: string | null;
+  organization: ReturnType<typeof useSessionOrganization>;
+  subSessionParentMap: ReadonlyMap<string, string>;
+  prsBySession: Record<string, GitPullRequestSummary[]>;
+  sources: TaskStateSources;
+  view: ReturnType<typeof useSidebarViewOptions>;
+  taskFilter: 'all' | SidebarSessionState;
+  now?: number;
+}) {
+  const isBoard = view.layout === 'board';
+  const baseGroupBy = isBoard ? boardGroupBy(view.groupBy) : view.groupBy;
+  const hasFilters = taskFilter !== 'all' || Boolean(view.project);
+  // In List layout with Display set to "No grouping", an active filter label
+  // still presents a single collapsible classification bar above matching tasks.
+  // When Display already specifies grouping, keep it as-is to avoid duplicate bars.
+  const groupBy: SidebarGroupBy =
+    !isBoard && baseGroupBy === 'none'
+      ? taskFilter !== 'all'
+        ? 'state'
+        : view.project
+          ? 'project'
+          : 'none'
+      : baseGroupBy;
+  const effectiveSubGroupBy: SidebarGroupBy = baseGroupBy === 'none' ? 'none' : view.subGroupBy;
+  const byTime = (left: SessionView, right: SessionView) =>
+    sessionSortTime(right, view.sortBy) - sessionSortTime(left, view.sortBy);
+  // A chat nothing has been sent from is not a task yet: it shows on screen,
+  // not in any list. New Task goes back to it (openDraftSession).
+  const allSessions = Object.values(sessions).filter(
+    (session) => !session.hiddenFromThreads && session.id !== mainBotSessionId && session.scope !== 'dm' && !session.isDraft
+  );
+  const statusSessions = allSessions.filter((session) => {
+    const archived = Boolean(organization.sessions[session.id]?.archived);
+    if (view.status === 'active' && archived) return false;
+    if (view.status === 'archived' && !archived) return false;
+    return true;
+  });
+  const archivedCount = allSessions.filter((session) => organization.sessions[session.id]?.archived).length;
+
+  const nestAndClassify = (input: SessionView[]) => {
+    const subMap = new Map<string, SessionView[]>();
+    let list = input;
+    if (!isBoard && groupBy !== 'date') {
+      const listedIds = new Set(list.map((session) => session.id));
+      const nested = new Set<string>();
+      for (const session of list) {
+        const root = rootSessionOf(subSessionParentMap, session.id);
+        if (!root || !listedIds.has(root)) continue;
+        if (groupBy === 'project' && getSessionProjectPath(session) !== getSessionProjectPath(sessions[root])) continue;
+        nested.add(session.id);
+        subMap.set(root, [...(subMap.get(root) ?? []), session]);
+      }
+      for (const children of subMap.values()) {
+        children.sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt));
+      }
+      list = list.filter((session) => !nested.has(session.id));
+    }
+    if (!view.showSubSessions) {
+      list = list.filter((session) => !rootSessionOf(subSessionParentMap, session.id));
+    }
+    const rowStates = new Map<string, SidebarSessionState | null>();
+    for (const session of list) {
+      const own = taskStateOf(session, sources);
+      rowStates.set(session.id, own && mostUrgentSidebarState(
+        own,
+        (subMap.get(session.id) ?? []).map((task) => taskStateOf(task, sources))
+      ));
+    }
+    list = list.filter(
+      (session) => rowStates.get(session.id) !== 'completed' || isWithinActivityWindow(session, view.activity, now)
+    );
+    return { rows: list, rowStates, subSessionsByRoot: subMap };
+  };
+
+  const unfiltered = nestAndClassify(statusSessions);
+  const projectScoped = view.project
+    ? nestAndClassify(statusSessions.filter((session) => getSessionProjectPath(session) === view.project))
+    : unfiltered;
+
+  const stateCounts: TaskStateCounts = { 'needs-input': 0, running: 0, review: 0, completed: 0 };
+  for (const session of projectScoped.rows) {
+    const state = projectScoped.rowStates.get(session.id);
+    if (state) stateCounts[state] += 1;
+  }
+  const allStateCount = projectScoped.rows.length;
+
+  const { rowStates, subSessionsByRoot } = projectScoped;
+  const sessionList = taskFilter === 'all'
+    ? projectScoped.rows
+    : projectScoped.rows.filter((session) => rowStates.get(session.id) === taskFilter);
+
+  const stateRank = (session: SessionView, states: Map<string, SidebarSessionState | null>) =>
+    SIDEBAR_STATE_ORDER.indexOf(states.get(session.id) as SidebarSessionState);
+  const orderWith = (states: Map<string, SidebarSessionState | null>) =>
+    view.sortBy === 'state'
+      ? (left: SessionView, right: SessionView) => stateRank(left, states) - stateRank(right, states) || byTime(left, right)
+      : byTime;
+  const byListOrder = orderWith(rowStates);
+
+  const usesSections = !isBoard && (baseGroupBy === 'project' || (baseGroupBy === 'none' && !hasFilters));
+  const sectionGroups = usesSections
+    ? organization.sections.map((section) => ({
+        ...section,
+        sessions: sessionList
+          .filter((session) => organization.sessions[session.id]?.sectionId === section.id)
+          .sort(byListOrder),
+      }))
+    : [];
+  const unsectioned = usesSections
+    ? sessionList.filter((session) => !organization.sessions[session.id]?.sectionId)
+    : sessionList;
+  const pinnedSessions = usesSections
+    ? unsectioned.filter((session) => session.pinned).sort(byListOrder)
+    : [];
+  const regularSessions = usesSections
+    ? unsectioned.filter((session) => !session.pinned)
+    : unsectioned;
+
+  const makeGroupContext = (states: Map<string, SidebarSessionState | null>) => ({
+    sortBy: view.sortBy,
+    now,
+    stateOf: (task: SessionView) => states.get(task.id),
+    pullRequestOf: (task: SessionView) => {
+      const pr = primaryPullRequest(prsBySession[task.id]);
+      return pr ? pullRequestStatus(pr) : null;
+    },
+    providerLabel: (provider: AgentProvider) => PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider,
+    showEmptyGroups: baseGroupBy === 'none' ? false : view.showEmptyGroups,
+  });
+
+  const groups = groupTasks([...regularSessions].sort(byListOrder), groupBy, effectiveSubGroupBy, makeGroupContext(rowStates));
+
+  const unfilteredGroupTotals = new Map<string, number>();
+  if (hasFilters && groupBy !== 'none') {
+    const unfilteredRegular = usesSections
+      ? unfiltered.rows.filter((session) => !organization.sessions[session.id]?.sectionId && !session.pinned)
+      : unfiltered.rows;
+    const unfilteredGroups = groupTasks(
+      [...unfilteredRegular].sort(orderWith(unfiltered.rowStates)),
+      groupBy,
+      effectiveSubGroupBy,
+      makeGroupContext(unfiltered.rowStates)
+    );
+    for (const group of unfilteredGroups) {
+      unfilteredGroupTotals.set(group.key, group.tasks.length);
+      if (group.subgroups) {
+        for (const subgroup of group.subgroups) {
+          unfilteredGroupTotals.set(`${group.key}/${subgroup.key}`, subgroup.tasks.length);
+        }
+      }
+    }
+  }
+
+  const hiddenByFilters = hasFilters ? Math.max(0, unfiltered.rows.length - sessionList.length) : 0;
+
+  return {
+    effectiveGroupBy: groupBy,
+    pinnedSessions,
+    sectionGroups,
+    groups,
+    listed: sessionList.length,
+    archivedCount,
+    subSessionsByRoot,
+    stateCounts,
+    allStateCount,
+    unfilteredGroupTotals,
+    hiddenByFilters,
+  };
+}
+
 /**
  * My Tasks: every task in the main column, as a list or a board, filtered by
  * state and by project.
@@ -138,7 +328,6 @@ export function TasksView() {
   const view = useSidebarViewOptions();
   const setViewOption = useSidebarViewStore((state) => state.setOption);
   const taskFilter = useSidebarViewStore((state) => state.taskFilter);
-  const setTaskFilter = useSidebarViewStore((state) => state.setTaskFilter);
   const prsBySession = useSidebarPullRequests(true);
   const settledWorktrees = useSidebarPullRequestStore((state) => state.settledWorktrees);
   const settledCheckedAt = useSidebarPullRequestStore((state) => state.settledCheckedAt);
@@ -153,134 +342,76 @@ export function TasksView() {
   const dismissedWaits = useSidebarViewStore((state) => state.dismissedWaits);
   const foldSubSessions = useSidebarViewStore((state) => state.foldSubSessions);
   const isBoard = view.layout === 'board';
-  const groupBy = isBoard ? boardGroupBy(view.groupBy) : view.groupBy;
+  const activeFilterCount = (taskFilter !== 'all' ? 1 : 0) + (view.project ? 1 : 0);
+  const hasFilters = activeFilterCount > 0;
+  const [headerFilterOpen, setHeaderFilterOpen] = useState(false);
+  const [inlineFilterOpen, setInlineFilterOpen] = useState(false);
+
+  useEffect(() => {
+    if (!hasFilters && inlineFilterOpen) setInlineFilterOpen(false);
+  }, [hasFilters, inlineFilterOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = classifyTaskFilterShortcut(event, {
+        isEditableTarget: isEditableEventTarget(event.target),
+        hasModalDialog: Boolean(document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')),
+      });
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'clear') {
+        setHeaderFilterOpen(false);
+        setInlineFilterOpen(false);
+        clearTaskFilters();
+        return;
+      }
+      if (hasFilters) {
+        setHeaderFilterOpen(false);
+        setInlineFilterOpen((open) => !open);
+      } else {
+        setInlineFilterOpen(false);
+        setHeaderFilterOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasFilters]);
 
   const {
+    effectiveGroupBy: groupBy,
     pinnedSessions,
     sectionGroups,
     groups,
     listed,
     archivedCount,
     subSessionsByRoot,
-  } = useMemo(() => {
-    const now = Date.now();
-    const byTime = (left: SessionView, right: SessionView) =>
-      sessionSortTime(right, view.sortBy) - sessionSortTime(left, view.sortBy);
-    // A chat nothing has been sent from is not a task yet: it shows on screen,
-    // not in any list. New Task goes back to it (openDraftSession).
-    const allSessions = Object.values(sessions).filter(
-      (session) => !session.hiddenFromThreads && session.id !== mainBotSessionId && session.scope !== 'dm' && !session.isDraft
-    );
-    let sessionList = allSessions.filter((session) => {
-      const archived = Boolean(organization.sessions[session.id]?.archived);
-      if (view.status === 'active' && archived) return false;
-      if (view.status === 'archived' && !archived) return false;
-      return !view.project || getSessionProjectPath(session) === view.project;
-    });
-    const archivedCount = allSessions.filter((session) => organization.sessions[session.id]?.archived).length;
-
-    // Sub-sessions sit one level under the top session that started them, when
-    // it is listed too, in the order they started so rows don't jump. By
-    // project, one that runs in another project is listed under that project
-    // instead. A board and the date view are flat: each task stands on its own.
-    const subSessionsByRoot = new Map<string, SessionView[]>();
-    if (!isBoard && groupBy !== 'date') {
-      const listedIds = new Set(sessionList.map((session) => session.id));
-      const nested = new Set<string>();
-      for (const session of sessionList) {
-        const root = rootSessionOf(subSessionParentMap, session.id);
-        if (!root || !listedIds.has(root)) continue;
-        if (groupBy === 'project' && getSessionProjectPath(session) !== getSessionProjectPath(sessions[root])) continue;
-        nested.add(session.id);
-        subSessionsByRoot.set(root, [...(subSessionsByRoot.get(root) ?? []), session]);
-      }
-      for (const children of subSessionsByRoot.values()) {
-        children.sort((left, right) => (left.createdAt ?? left.updatedAt) - (right.createdAt ?? right.updatedAt));
-      }
-      sessionList = sessionList.filter((session) => !nested.has(session.id));
-    }
-    if (!view.showSubSessions) {
-      sessionList = sessionList.filter((session) => !rootSessionOf(subSessionParentMap, session.id));
-    }
-
-    // A row stands where the most urgent of its tasks does.
-    const rowStates = new Map<string, SidebarSessionState | null>();
-    for (const session of sessionList) {
-      const own = taskStateOf(session, sources);
-      rowStates.set(session.id, own && mostUrgentSidebarState(
-        own,
-        (subSessionsByRoot.get(session.id) ?? []).map((task) => taskStateOf(task, sources))
-      ));
-    }
-    if (taskFilter !== 'all') sessionList = sessionList.filter((session) => rowStates.get(session.id) === taskFilter);
-    // The window only thins out finished work: what is still open always shows.
-    sessionList = sessionList.filter(
-      (session) => rowStates.get(session.id) !== 'completed' || isWithinActivityWindow(session, view.activity, now)
-    );
-    const stateRank = (session: SessionView) => SIDEBAR_STATE_ORDER.indexOf(rowStates.get(session.id) as SidebarSessionState);
-    const byListOrder = view.sortBy === 'state'
-      ? (left: SessionView, right: SessionView) => stateRank(left) - stateRank(right) || byTime(left, right)
-      : byTime;
-
-    // Pinned 和自定义 section 只属于按项目/不分组的列表；其他视图是分诊视图，
-    // 每个会话都按自身分类归位
-    const usesSections = !isBoard && (groupBy === 'project' || groupBy === 'none');
-    const sectionGroups = usesSections
-      ? organization.sections.map((section) => ({
-          ...section,
-          sessions: sessionList
-            .filter((session) => organization.sessions[session.id]?.sectionId === section.id)
-            .sort(byListOrder),
-        }))
-      : [];
-    const unsectioned = usesSections
-      ? sessionList.filter((session) => !organization.sessions[session.id]?.sectionId)
-      : sessionList;
-    const pinnedSessions = usesSections
-      ? unsectioned.filter((session) => session.pinned).sort(byListOrder)
-      : [];
-    const regularSessions = usesSections
-      ? unsectioned.filter((session) => !session.pinned)
-      : unsectioned;
-
-    const groups = groupTasks([...regularSessions].sort(byListOrder), groupBy, view.subGroupBy, {
-      sortBy: view.sortBy,
-      now,
-      stateOf: (task) => rowStates.get(task.id),
-      pullRequestOf: (task) => {
-        const pr = primaryPullRequest(prsBySession[task.id]);
-        return pr ? pullRequestStatus(pr) : null;
-      },
-      providerLabel: (provider) => PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider,
-      showEmptyGroups: view.showEmptyGroups,
-    });
-
-    return {
-      pinnedSessions,
-      sectionGroups,
-      groups,
-      listed: sessionList.length,
-      archivedCount,
-      subSessionsByRoot,
-    };
-  }, [
-    subSessionParentMap,
-    mainBotSessionId,
-    sessions,
-    organization,
-    prsBySession,
-    sources,
-    taskFilter,
-    isBoard,
-    groupBy,
-    view.subGroupBy,
-    view.status,
-    view.project,
-    view.activity,
-    view.sortBy,
-    view.showSubSessions,
-    view.showEmptyGroups,
-  ]);
+    stateCounts,
+    allStateCount,
+    unfilteredGroupTotals,
+    hiddenByFilters,
+  } = useMemo(
+    () =>
+      computeTasksFilterModel({
+        sessions,
+        mainBotSessionId,
+        organization,
+        subSessionParentMap,
+        prsBySession,
+        sources,
+        view,
+        taskFilter,
+      }),
+    [
+      subSessionParentMap,
+      mainBotSessionId,
+      sessions,
+      organization,
+      prsBySession,
+      sources,
+      taskFilter,
+      view,
+    ]
+  );
 
   const isExpanded = (key: string) => !collapsedGroups.has(key);
 
@@ -381,23 +512,24 @@ export function TasksView() {
     } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
   };
 
-  const projectLabel = view.project ? getProjectLabel(view.project) : null;
   const listEmpty = listed === 0 && !groups.some((group) => group.state);
 
   const renderListGroup = (group: TaskGroup) => {
     if (groupBy === 'none') return group.tasks.length ? <section key={group.key} className="mb-4">{group.tasks.map((task) => renderSession(task, `flat:${task.id}`))}</section> : null;
     const expanded = isExpanded(group.key);
+    const totalCount = hasFilters ? unfilteredGroupTotals.get(group.key) : undefined;
     return (
       <section key={group.key} className="mb-3" data-sidebar-state={group.state} data-task-group={group.key}>
-        <TaskGroupHeader group={group} expanded={expanded} onToggle={() => toggleGroupExpanded(group.key)} />
+        <TaskGroupHeader group={group} totalCount={totalCount} expanded={expanded} onToggle={() => toggleGroupExpanded(group.key)} />
         {expanded
           ? group.subgroups
             ? group.subgroups.map((subgroup) => {
                 const subKey = `${group.key}/${subgroup.key}`;
                 const subExpanded = isExpanded(subKey);
+                const subTotalCount = hasFilters ? unfilteredGroupTotals.get(subKey) : undefined;
                 return (
                   <div key={subKey} data-task-subgroup={subKey}>
-                    <TaskGroupHeader group={subgroup} expanded={subExpanded} onToggle={() => toggleGroupExpanded(subKey)} nested />
+                    <TaskGroupHeader group={subgroup} totalCount={subTotalCount} expanded={subExpanded} onToggle={() => toggleGroupExpanded(subKey)} nested />
                     {subExpanded ? subgroup.tasks.map((task) => renderSession(task, `${subKey}:${task.id}`)) : null}
                   </div>
                 );
@@ -408,78 +540,91 @@ export function TasksView() {
     );
   };
 
+  const handleClearFilters = () => {
+    setHeaderFilterOpen(false);
+    setInlineFilterOpen(false);
+    clearTaskFilters();
+  };
+
   return (
     <MainSheet
       header={
-        <h1
-          className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]"
-          title={view.project ?? undefined}
-          data-titlebar-seamless={isBoard ? undefined : ''}
-        >
-          {projectLabel ?? 'My Tasks'}
-        </h1>
+        <>
+          <h1
+            className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]"
+            data-titlebar-seamless={isBoard ? undefined : ''}
+          >
+            My Tasks
+          </h1>
+          <div className="no-drag flex flex-shrink-0 items-center gap-1.5">
+            <TaskFilterTrigger
+              open={headerFilterOpen}
+              onOpenChange={(next) => {
+                setHeaderFilterOpen(next);
+                if (next) setInlineFilterOpen(false);
+              }}
+              stateCounts={stateCounts}
+              allStateCount={allStateCount}
+              activeFilterCount={activeFilterCount}
+            />
+            <TaskDisplayMenu />
+          </div>
+        </>
       }
     >
       {/* A list to pick from, as the sidebar is: dragging across it or ⌘A selects no text. */}
       <div className="flex min-h-0 flex-1 select-none flex-col" data-tasks-view>
-        <div className="flex h-12 flex-shrink-0 items-center justify-between gap-2 px-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto" role="group" aria-label="Filter tasks">
-            {TASK_FILTERS.map((filter) => (
-              <button
-                key={filter.id}
-                type="button"
-                aria-pressed={taskFilter === filter.id}
-                onClick={() => setTaskFilter(filter.id)}
-                className={`inline-flex h-7 flex-shrink-0 items-center rounded-full border px-3 text-[13px] transition-colors duration-150 ${
-                  taskFilter === filter.id
-                    ? 'border-transparent bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
-                    : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {filter.label}
-              </button>
-            ))}
-          </div>
-            <span aria-hidden="true" className="mx-1 h-4 w-px flex-shrink-0 bg-[var(--border)]" />
-            <TaskProjectFilter />
-          </div>
-          <TaskDisplayMenu />
-        </div>
+        <TaskActiveFilterBar
+          inlineAddOpen={inlineFilterOpen}
+          onInlineAddOpenChange={(next) => {
+            setInlineFilterOpen(next);
+            if (next) setHeaderFilterOpen(false);
+          }}
+          stateCounts={stateCounts}
+          allStateCount={allStateCount}
+          onClearAll={handleClearFilters}
+        />
 
         {isBoard && !listEmpty ? (
-          <div className="sidebar-scrollbar flex min-h-0 flex-1 gap-2 overflow-x-auto px-2 pb-2" data-task-board>
-            {groups.map((group) => (
-              <section
-                key={group.key}
-                className="flex w-[300px] flex-shrink-0 flex-col"
-                data-sidebar-state={group.state}
-                data-task-column={group.key}
-              >
-                <h2 className="flex h-9 flex-shrink-0 items-center gap-2 px-2 text-[13px] font-normal text-[var(--text-primary)]" title={group.path}>
-                  <TaskGroupMark group={group} />
-                  <span className="min-w-0 truncate">{group.label}</span>
-                  <span className="text-[12px] tabular-nums text-[var(--text-muted)]">{group.tasks.length}</span>
-                </h2>
-                <div className="sidebar-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
-                  {group.subgroups
-                    ? group.subgroups.map((subgroup) => (
-                        <Fragment key={subgroup.key}>
-                          <div className="flex h-7 flex-shrink-0 items-center gap-1.5 px-2 text-[12px] text-[var(--text-muted)]" data-task-subgroup={`${group.key}/${subgroup.key}`}>
-                            <TaskGroupMark group={subgroup} />
-                            <span className="min-w-0 truncate">{subgroup.label}</span>
-                            <span className="tabular-nums">{subgroup.tasks.length}</span>
-                          </div>
-                          {subgroup.tasks.map(renderCard)}
-                        </Fragment>
-                      ))
-                    : group.tasks.map(renderCard)}
-                </div>
-              </section>
-            ))}
+          <div className="sidebar-scrollbar flex min-h-0 flex-1 gap-2 overflow-x-auto px-2 pb-2 pt-2" data-task-board>
+            {groups.map((group) => {
+              const totalCount = hasFilters ? unfilteredGroupTotals.get(group.key) : undefined;
+              return (
+                <section
+                  key={group.key}
+                  className="flex w-[300px] flex-shrink-0 flex-col"
+                  data-sidebar-state={group.state}
+                  data-task-column={group.key}
+                >
+                  <h2 className="flex h-9 flex-shrink-0 items-center gap-2 px-2 text-[13px] font-normal text-[var(--text-primary)]" title={group.path}>
+                    <TaskGroupMark group={group} />
+                    <span className="min-w-0 truncate">{group.label}</span>
+                    <TaskGroupCount count={group.tasks.length} total={totalCount} />
+                  </h2>
+                  <div className="sidebar-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+                    {group.subgroups
+                      ? group.subgroups.map((subgroup) => {
+                          const subKey = `${group.key}/${subgroup.key}`;
+                          const subTotalCount = hasFilters ? unfilteredGroupTotals.get(subKey) : undefined;
+                          return (
+                            <Fragment key={subgroup.key}>
+                              <div className="flex h-7 flex-shrink-0 items-center gap-1.5 px-2 text-[12px] text-[var(--text-muted)]" data-task-subgroup={subKey}>
+                                <TaskGroupMark group={subgroup} />
+                                <span className="min-w-0 truncate">{subgroup.label}</span>
+                                <TaskGroupCount count={subgroup.tasks.length} total={subTotalCount} />
+                              </div>
+                              {subgroup.tasks.map(renderCard)}
+                            </Fragment>
+                          );
+                        })
+                      : group.tasks.map(renderCard)}
+                  </div>
+                </section>
+              );
+            })}
           </div>
         ) : (
-          <div className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-6" data-task-list>
+          <div className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2" data-task-list>
             {pinnedSessions.length > 0 && (
               <section className="mb-4">
                 <div className={plainHeaderClass}>Pinned</div>
@@ -503,11 +648,46 @@ export function TasksView() {
             ))}
             {groups.map(renderListGroup)}
 
-            {listEmpty && (
-              <p className="px-3 pt-3 text-[13px] text-[var(--text-secondary)]">
-                {Object.values(sessions).some((session) => !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm') ? 'No tasks match this view.' : 'No tasks yet.'}
-              </p>
-            )}
+            {listEmpty ? (
+              hasFilters ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-12 text-center" data-task-empty-filtered>
+                  <p className="text-[13px] font-medium text-[var(--text-primary)]">No tasks match these filters.</p>
+                  <p className="max-w-[360px] text-[12px] text-[var(--text-muted)]">
+                    Clear filters removes State and Project filters without changing Display options.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="no-drag inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]"
+                    data-task-empty-clear
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Clear filters</span>
+                  </button>
+                </div>
+              ) : (
+                <p className="px-3 pt-3 text-[13px] text-[var(--text-secondary)]">
+                  {Object.values(sessions).some((session) => !session.isDraft && !session.hiddenFromThreads && session.scope !== 'dm') ? 'No tasks match this view.' : 'No tasks yet.'}
+                </p>
+              )
+            ) : null}
+
+            {hasFilters && listed > 0 && hiddenByFilters > 0 ? (
+              <div className="mt-4 flex items-center justify-center gap-2.5 py-1 text-[12px] text-[var(--text-muted)]" data-task-hidden-footer>
+                <span className="tabular-nums">
+                  {hiddenByFilters === 1 ? '1 task hidden by filters' : `${hiddenByFilters} tasks hidden by filters`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="no-drag inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]"
+                  data-task-hidden-clear
+                >
+                  <span>Clear filters</span>
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
 
             {/* 归档入口留在列表底部：点一下就是 Status → Archived，不必先找到视图菜单 */}
             {view.status === 'archived' || (view.status === 'active' && archivedCount > 0) ? (
@@ -526,8 +706,21 @@ export function TasksView() {
   );
 }
 
+export function TaskGroupCount({ count, total }: { count: number; total?: number }) {
+  if (total !== undefined && total !== count) {
+    return (
+      <span className="text-[12px] tabular-nums" data-group-count-ratio>
+        <span className="font-medium text-[var(--text-primary)]">{count}</span>
+        <span className="text-[var(--text-muted)]"> / {total}</span>
+      </span>
+    );
+  }
+  return <span className="text-[12px] tabular-nums text-[var(--text-muted)]">{count}</span>;
+}
+
 function TaskGroupMark({ group }: { group: TaskGroup }) {
   if (group.state) return <TaskStateIcon state={group.state} failed={false} />;
+  if (group.path) return <Folder className="h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true" />;
   if (group.provider) return <span className="flex flex-shrink-0 items-center"><ProviderGlyph provider={group.provider} /></span>;
   if (group.pullRequest) {
     const meta = PULL_REQUEST_STATUS[group.pullRequest];
@@ -537,8 +730,9 @@ function TaskGroupMark({ group }: { group: TaskGroup }) {
 }
 
 /** A group's bar, folding what is under it; a subgroup's is a quieter line. */
-function TaskGroupHeader({ group, expanded, onToggle, nested = false }: {
+function TaskGroupHeader({ group, totalCount, expanded, onToggle, nested = false }: {
   group: TaskGroup;
+  totalCount?: number;
   expanded: boolean;
   onToggle: () => void;
   nested?: boolean;
@@ -558,7 +752,7 @@ function TaskGroupHeader({ group, expanded, onToggle, nested = false }: {
       <ChevronRight className={`h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
       <TaskGroupMark group={group} />
       <span className="min-w-0 truncate">{group.label}</span>
-      <span className="text-[12px] tabular-nums text-[var(--text-muted)]">{group.tasks.length}</span>
+      <TaskGroupCount count={group.tasks.length} total={totalCount} />
     </button>
   );
 }
