@@ -1,8 +1,8 @@
 import { toast } from 'sonner';
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Tooltip as TooltipPrimitive } from '@base-ui-components/react/tooltip';
 import { PreviewCard } from '@base-ui-components/react/preview-card';
-import { Check, FolderClosed, Folders, GitBranch, GitFork, Loader2, Monitor } from './icons';
+import { FolderClosed, Folders, GitBranch, GitFork, Loader2, Monitor } from './icons';
 import { useAppStore } from '../store/useAppStore';
 import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStore';
 import { primaryPullRequest } from '../store/useSidebarPullRequests';
@@ -187,31 +187,14 @@ export function SessionWorktreeMarks({
 }
 
 const FOLDER_ROW = 'flex min-w-0 items-start gap-2';
-const FOLDER_HINT_DELAY_MS = 150;
 
 /**
  * The card's folder line: the project's name, with two folders when the task
- * runs in a worktree of it. With `path`, resting on it shows the folder the
- * task works in, and a click copies that path.
+ * runs in a worktree of it. With `path` it can be used: a click opens the
+ * folder the task works in, and its context menu copies that folder's path.
  */
 function SessionFolderRow({ label, inWorktree, path }: { label: string; inWorktree: boolean; path: string | null }) {
-  const [copied, setCopied] = useState(false);
-  const [hintShown, setHintShown] = useState(false);
-  const hintTimer = useRef<number | null>(null);
-  const clearHintTimer = () => {
-    if (hintTimer.current === null) return;
-    window.clearTimeout(hintTimer.current);
-    hintTimer.current = null;
-  };
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-  useEffect(() => setCopied(false), [path]);
-  useEffect(() => clearHintTimer, []);
-
-  const Icon = copied ? Check : inWorktree ? Folders : FolderClosed;
+  const Icon = inWorktree ? Folders : FolderClosed;
   const content = (
     <>
       <Icon className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
@@ -222,53 +205,42 @@ function SessionFolderRow({ label, inWorktree, path }: { label: string; inWorktr
     return <div className={FOLDER_ROW} data-session-folder={inWorktree ? 'worktree' : 'project'}>{content}</div>;
   }
   return (
-    <div className="relative">
-      {/*
-        Not a <button>, and no button role: a press on one inside a hover
-        popup makes Base UI keep the card open after the pointer has left.
-      */}
-      <div
-        data-session-folder={inWorktree ? 'worktree' : 'project'}
-        data-session-folder-path={path}
-        className={`${FOLDER_ROW} -mx-1.5 -my-0.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-md px-1.5 py-0.5 transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]`}
-        onMouseEnter={() => {
-          clearHintTimer();
-          hintTimer.current = window.setTimeout(() => {
-            hintTimer.current = null;
-            setHintShown(true);
-          }, FOLDER_HINT_DELAY_MS);
-        }}
-        onMouseLeave={() => {
-          clearHintTimer();
-          setHintShown(false);
-        }}
-        onClick={(event) => {
-          event.stopPropagation();
-          clearHintTimer();
-          setHintShown(false);
-          void navigator.clipboard
-            .writeText(path)
-            .then(() => setCopied(true))
-            .catch(() => toast.error('Unable to copy the path.'));
-        }}
-      >
-        {content}
-      </div>
-      {/*
-        The path hint is drawn here, inside the card, and is not a Tooltip of
-        its own: Base UI lets one tooltip be open at a time (they share a
-        delay group even without a Provider), so a second one opening closed
-        the card it sat on.
-      */}
-      {hintShown ? (
-        <span
-          role="tooltip"
-          data-session-folder-tooltip
-          className="pointer-events-none absolute bottom-full left-0 z-10 mb-1.5 w-max max-w-full break-all rounded-md bg-[var(--tooltip-bg)] px-2.5 py-1.5 text-left font-mono text-[11px] leading-4 text-[var(--tooltip-fg)] shadow-[0_6px_16px_rgba(0,0,0,0.18)]"
-        >
-          {path}
-        </span>
-      ) : null}
+    // Not a <button>, and no button role: a press on one inside a hover popup
+    // makes Base UI keep the card open after the pointer has left. And no
+    // tooltip of its own: Base UI lets one be open at a time, so a second one
+    // opening would close the card it sits on.
+    <div
+      data-session-folder={inWorktree ? 'worktree' : 'project'}
+      data-session-folder-path={path}
+      className={`${FOLDER_ROW} cursor-pointer transition-colors duration-150 hover:text-[var(--text-primary)]`}
+      onClick={(event) => {
+        event.stopPropagation();
+        // On a Mac a Control-click is the context menu, not a click.
+        if (event.button !== 0 || event.ctrlKey) return;
+        void window.electron
+          .openPath(path)
+          .then((result) => {
+            if (result && !result.ok) toast.error(result.message || 'Failed to open the folder.');
+          })
+          .catch(() => toast.error('Failed to open the folder.'));
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void window.electron
+          .showSessionMenu({
+            items: [{ id: 'copy-cwd', label: 'Copy Path', icon: 'copy' }],
+            position: { x: event.clientX, y: event.clientY },
+          })
+          .then(async (action) => {
+            if (action !== 'copy-cwd') return;
+            await navigator.clipboard.writeText(path);
+            toast.success('Path copied');
+          })
+          .catch(() => toast.error('Unable to copy the path.'));
+      }}
+    >
+      {content}
     </div>
   );
 }
@@ -294,8 +266,9 @@ export function SessionHoverCard({
   /** What a one-line row has no room for: what the task waits for, or the start of its last answer. */
   detail?: { text: string; tone: 'muted' | 'warning' | 'error' };
   /**
-   * The pointer can move from the row onto the card and use it (copy the
-   * folder's path). Only where the card covers no other row: beside the sidebar.
+   * The pointer can move from the row onto the card and use it (open the
+   * task's folder, copy its path). Only where the card covers no other row:
+   * beside the sidebar.
    */
   hoverable?: boolean;
 }) {

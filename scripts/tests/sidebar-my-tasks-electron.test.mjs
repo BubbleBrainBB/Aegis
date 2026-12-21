@@ -196,20 +196,31 @@ app.whenReady().then(async()=>{
   win.webContents.sendInputEvent({type:'mouseMove',...cardAt});await delay(400);
   assert.equal(await js('document.querySelector("[data-session-hover-card]")?.dataset.sessionHoverCard'),'hoverable','the card stays while the pointer is on it');
   assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-folder]").dataset.sessionFolderPath'),'/projects/coworker','the folder line carries the path of the folder the task works in');
-  // Resting on the folder line shows the path and the card stays under it (the hint once closed the card as it opened), so a click after the wait still copies.
-  await js('window.qaCopied=[];Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.qaCopied.push(text)}}})');
-  const folderAt=await js('(()=>{const r=document.querySelector("[data-session-hover-card] [data-session-folder]").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
-  win.webContents.sendInputEvent({type:'mouseMove',...folderAt});
-  await until('!!document.querySelector("[data-session-folder-tooltip]")');await delay(800);
-  assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-folder-tooltip]")?.textContent'),'/projects/coworker','after a rest the path still shows, on a card that is still open');
-  await shot('sidebar-hover-card-path');
-  const openBeforeCopy=await js('qa.store.getState().activeSessionId');
-  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...folderAt,button:'left',clickCount:1});
+  // The folder line can be used, and says so by the pointer alone: no hint appears however long the pointer rests on it, and the card stays open.
+  await js('window.qaCopied=[];window.qaOpened=[];window.qaMenuItems=null;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.qaCopied.push(text)}}});window.electron.openPath=async folder=>{window.qaOpened.push(folder);return {ok:true}};window.qaSessionMenu=window.electron.showSessionMenu;window.electron.showSessionMenu=async request=>{window.qaMenuItems=request.items.map(item=>item.label);return "copy-cwd"}');
+  const folderLine='document.querySelector("[data-session-hover-card] [data-session-folder]")';
+  const folderAt=await js('(()=>{const r='+folderLine+'.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
+  const openBeforeFolder=await js('qa.store.getState().activeSessionId');
+  win.webContents.sendInputEvent({type:'mouseMove',...folderAt});await delay(800);
+  assert.equal(await js('!!'+folderLine),true,'after a rest on the folder line the card is still open');
+  assert.equal(await js('getComputedStyle('+folderLine+').cursor'),'pointer','the folder line takes the hand');
+  assert.equal(await js('!!document.querySelector("[data-session-folder-tooltip],[role=tooltip] [role=tooltip]")||'+folderLine+'.hasAttribute("title")'),false,'and shows no hint of any kind');
+  await shot('sidebar-hover-card-folder');
+  // Its context menu has Copy Path, which copies the path of the folder the task works in, and does nothing else.
+  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...folderAt,button:'right',clickCount:1});
   await until('window.qaCopied.length===1');
-  assert.deepEqual(await js('window.qaCopied'),['/projects/coworker'],'the click copies the path of the folder');
-  await until('!!document.querySelector("[data-session-hover-card] [data-session-folder] svg.tabler-icon-check")');
-  assert.equal(await js('!!document.querySelector("[data-session-hover-card]")'),true,'the card stays after the copy');
-  assert.equal(await js('qa.store.getState().activeSessionId'),openBeforeCopy,'copying does not open the task');
+  assert.deepEqual(await js('window.qaMenuItems'),['Copy Path'],'the folder line has its own menu');
+  assert.deepEqual(await js('window.qaCopied'),['/projects/coworker'],'Copy Path copies the folder path');
+  assert.deepEqual(await js('window.qaOpened'),[],'a right click does not open the folder');
+  assert.equal(await js('!!'+folderLine),true,'the card stays after the menu');
+  // A click opens that folder, and does nothing else.
+  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...folderAt,button:'left',clickCount:1});
+  await until('window.qaOpened.length===1');
+  assert.deepEqual(await js('window.qaOpened'),['/projects/coworker'],'a click opens the folder the task works in');
+  assert.equal(await js('window.qaCopied.length'),1,'a click copies nothing');
+  assert.equal(await js('!!'+folderLine),true,'the card stays after the click');
+  assert.equal(await js('qa.store.getState().activeSessionId'),openBeforeFolder,'neither the menu nor the click opens the task');
+  await js('window.electron.showSessionMenu=window.qaSessionMenu');
   win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(cardRow.x+60),y:4});
   await until('!document.querySelector("[data-session-hover-card]")');
   assert.equal(await js(nav('My Tasks')+'.textContent.trim()'),'My Tasks2','the row counts tasks waiting on you');
