@@ -6,7 +6,7 @@ import { useAppStore } from '../../store/useAppStore';
 import type { AgentProvider } from '../../types';
 import { PROVIDERS } from '../../utils/provider';
 import {
-  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTokens, grokPlan, minimaxPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatReset, formatTokens, grokPlan, limitCoversModel, minimaxPlan, qoderPlan, reportTokens, usageTone,
   type UsageBalance, type UsagePlan, type UsageWindow,
 } from '../../utils/usage-menu-model';
 import { ProviderIcon } from '../AgentModelPicker';
@@ -38,6 +38,14 @@ function staleStatus(error: string | null, fetchedAt: number | undefined): strin
 
 const USAGE_MENU_CLASS = 'usage-menu relative flex max-h-[min(580px,var(--available-height))] w-[336px] max-w-[calc(100vw-16px)] flex-col';
 
+type AppState = ReturnType<typeof useAppStore.getState>;
+
+/** The task open in the chat workspace, whose agent the ring follows; null on any other screen. */
+function openTask(state: AppState) {
+  const session = state.activeSessionId ? state.sessions[state.activeSessionId] : null;
+  return state.activeWorkspace === 'chat' && !state.showNewSession ? session ?? null : null;
+}
+
 const RING_RADIUS = 9;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
@@ -50,10 +58,8 @@ const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
  */
 export function SidebarUsageButton() {
   const [open, setOpen] = useState(false);
-  const provider = useAppStore((state) => {
-    const session = state.activeSessionId ? state.sessions[state.activeSessionId] : null;
-    return state.activeWorkspace === 'chat' && !state.showNewSession ? session?.provider ?? null : null;
-  });
+  const provider = useAppStore((state) => openTask(state)?.provider ?? null);
+  const model = useAppStore((state) => openTask(state)?.model ?? null);
   const claude = usePlanUsage('claude', false);
   const codex = usePlanUsage('codex', false);
   // Once loaded, keep the active Devin ring in sync with external CLI account switches.
@@ -74,7 +80,7 @@ export function SidebarUsageButton() {
     minimax: minimaxPlan(minimax.report),
   };
   const planProvider = PLAN_PROVIDERS.find((entry) => entry === provider);
-  const tightest = planProvider ? tightestLimit(plans[planProvider]) : null;
+  const tightest = planProvider ? tightestLimit(plans[planProvider], model) : null;
   const label = planProvider && tightest
     ? `Usage · ${providerLabel(planProvider)} ${tightest.label}: ${tightest.remaining}% left`
     : 'Usage';
@@ -116,10 +122,14 @@ export function SidebarUsageButton() {
   );
 }
 
-/** A plan's window or balance with the least left; null when the plan is not loaded or has neither. */
-function tightestLimit(plan: UsagePlan | null): { label: string; remaining: number } | null {
+/**
+ * A plan's window or balance with the least left; null when the plan is not
+ * loaded or has neither. A limit on one model counts only for a task on that model.
+ */
+function tightestLimit(plan: UsagePlan | null, model: string | null | undefined): { label: string; remaining: number } | null {
   const limits = [
-    ...(plan?.windows ?? []).map((window) => ({ label: window.label, remaining: window.remaining })),
+    ...(plan?.windows ?? []).filter((window) => limitCoversModel(window, model))
+      .map((window) => ({ label: window.title ?? window.label, remaining: window.remaining })),
     ...(plan?.balances ?? []).flatMap((balance) => balance.remaining === null ? [] : [{ label: balance.label, remaining: balance.remaining }]),
   ];
   return limits.reduce<{ label: string; remaining: number } | null>(
@@ -197,8 +207,8 @@ function UsageMenuBody({ open }: { open: boolean }) {
         {refreshing ? <div className="usage-refresh-line" role="status" aria-label="Updating usage"><i /></div> : null}
         <div className="min-h-0 overflow-y-auto overscroll-contain">
           {planRows.length ? (
-            <section className="usage-section" aria-label="Plan limits">
-              <div className="usage-section-label">Plan limits</div>
+            <section className="usage-section" aria-label="Usage">
+              <div className="usage-section-label">Usage</div>
               {planRows.map((provider) => (
                 <PlanRow
                   key={provider}
@@ -306,8 +316,8 @@ function PlanRow({ provider, plan, status, now, onSelect, onPrefetch }: {
 }) {
   const title = plan
     ? [
-        [providerLabel(provider), plan.tier].filter(Boolean).join(' · '),
-        ...plan.windows.map((window) => `${window.label}: ${window.remaining}% left${window.resetsAt ? `, resets ${formatReset(window.resetsAt, now)}` : ''}`),
+        providerLabel(provider),
+        ...plan.windows.map((window) => `${window.title ?? window.label}: ${window.remaining}% left${window.resetsAt ? `, resets ${formatReset(window.resetsAt, now)}` : ''}`),
         ...(plan.balances ?? []).flatMap((balance) => [
           `Balance: ${balance.value}${balance.detail ? ` (${balance.detail})` : ''}`,
           balance.remaining !== null && balance.reference ? `${balance.remaining}% left of ${balance.reference}, the balance after its last top-up` : null,
@@ -328,11 +338,9 @@ function PlanRow({ provider, plan, status, now, onSelect, onPrefetch }: {
       <span className="usage-plan-head">
         <ProviderMark provider={provider} />
         <span className="usage-name usage-plan-name">{providerLabel(provider)}</span>
-        {plan ? (plan.tier ? <span className="usage-tier" data-provider={provider}>{plan.tier}</span> : null)
-          : <span className="usage-skeleton usage-skeleton-tier" aria-hidden="true" />}
         <StatusSlot status={status} />
       </span>
-      {plan ? plan.windows.map((window) => <WindowRow key={window.label} window={window} now={now} />) : (
+      {plan ? plan.windows.map((window) => <WindowRow key={window.title ?? window.label} window={window} now={now} />) : (
         <span className="usage-window" aria-hidden="true">
           <span className="usage-skeleton" style={{ width: 34 }} />
           <span className="usage-meter" />
@@ -346,7 +354,7 @@ function PlanRow({ provider, plan, status, now, onSelect, onPrefetch }: {
   );
 }
 
-/** A balance on a window's line: the share left since its last top-up, then the amount where a reset would be. */
+/** A balance on a window's line: the share left since its last top-up, then the amount and its unit where a reset would be. */
 function BalanceRow({ balance }: { balance: UsageBalance }) {
   return (
     <span className="usage-window usage-balance" data-usage-balance={balance.available ? 'available' : 'unavailable'}>
@@ -357,14 +365,17 @@ function BalanceRow({ balance }: { balance: UsageBalance }) {
         ) : null}
       </span>
       <span className="usage-window-pct">{balance.remaining !== null ? `${balance.remaining}%` : ''}</span>
-      <span className="usage-balance-value">{balance.amount}</span>
+      <span className="usage-balance-value">
+        <span className="usage-balance-amount">{balance.amount}</span>
+        {balance.unit ? <span className="usage-balance-unit">{balance.unit}</span> : null}
+      </span>
     </span>
   );
 }
 
 function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
   return (
-    <span className="usage-window" data-usage-window={window.label}>
+    <span className="usage-window" data-usage-window={window.label} data-usage-model={window.model}>
       <span className="usage-window-label">{window.label}</span>
       <span className="usage-meter">
         <i data-tone={usageTone(window.remaining)} style={{ width: `${window.remaining}%` }} />

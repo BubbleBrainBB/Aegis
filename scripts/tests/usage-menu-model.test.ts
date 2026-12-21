@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
 import {
-  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatMinimaxCredits, formatReset, formatTier, formatTokens, grokPlan, minimaxPlan, qoderPlan, reportTokens, usageTone,
+  antigravityPlan, claudePlan, codexPlan, deepseekPlan, devinPlan, formatMinimaxCredits, formatReset, formatTokens, grokPlan, limitCoversModel, minimaxPlan, qoderPlan, reportTokens, usageTone,
 } from '../../src/ui/utils/usage-menu-model';
 import type { AntigravityPlanUsageReport, ClaudePlanUsageReport, CodexRateLimitReport, DeepseekBalanceReport, DevinPlanUsageReport, GrokPlanUsageReport, MinimaxPlanUsageReport, QoderPlanUsageReport, ClaudeUsageReport } from '../../src/ui/types';
 
-// Claude: 5-hour and weekly windows, tier from the subscription; API accounts have no plan.
+// Claude: 5-hour and weekly windows, with no plan name; API accounts have no plan.
 const claude = {
   rateLimitsAvailable: true, subscriptionType: 'max',
   fiveHour: { utilization: 28, resetsAt: 1_800_000_000 }, sevenDay: { utilization: 62, resetsAt: null },
 } as ClaudePlanUsageReport;
 assert.deepEqual(claudePlan(claude), {
-  tier: 'Max',
   windows: [
     { label: '5-hour', remaining: 72, resetsAt: 1_800_000_000_000 },
     { label: 'Weekly', remaining: 38, resetsAt: null },
@@ -19,7 +18,35 @@ assert.deepEqual(claudePlan(claude), {
 assert.equal(claudePlan({ ...claude, rateLimitsAvailable: false }), null, 'API accounts do not get invented plan quotas');
 assert.equal(claudePlan({ ...claude, fiveHour: null, sevenDay: null }), null);
 assert.equal(claudePlan({ ...claude, fiveHour: { utilization: 100, resetsAt: null }, sevenDay: null })?.windows[0].remaining, 0, 'exhausted quotas stay visible');
-assert.equal(claudePlan({ ...claude, subscriptionType: null })?.tier, null);
+assert.equal('tier' in claudePlan(claude)!, false, 'the plan name is not part of the menu');
+
+// Claude's per-model weekly limits (Fable today) are lines of their own, from the usage endpoint's own figures.
+const fable = { displayName: 'Fable', utilization: 69, resetsAt: 1_797_984_000_000 };
+assert.deepEqual(claudePlan({ ...claude, modelScoped: [fable] })?.windows[2],
+  { label: 'Fable', remaining: 31, resetsAt: 1_797_984_000_000, title: 'Fable weekly', model: 'Fable' },
+  'used 69% is 31% left, under the name the endpoint gives the model');
+assert.deepEqual(claudePlan({ ...claude, modelScoped: [fable] })?.windows.map((w) => w.label), ['5-hour', 'Weekly', 'Fable'], 'after the plan-wide windows');
+assert.deepEqual(claudePlan({ ...claude, modelScoped: [{ ...fable, utilization: 100 }] })?.windows[2].remaining, 0, 'a used-up model limit stays visible at 0%');
+assert.equal(claudePlan({ ...claude, modelScoped: [{ ...fable, resetsAt: null }] })?.windows[2].resetsAt, null, 'no reset time is no reset time');
+for (const [why, modelScoped] of [
+  ['the endpoint lists no per-model limit', []],
+  ['a report without the field (an older saved one)', undefined],
+  ['a model listed without a figure', [{ ...fable, utilization: null }]],
+  ['a nameless entry', [{ ...fable, displayName: ' ' }]],
+] as const) {
+  assert.deepEqual(claudePlan({ ...claude, modelScoped } as unknown as ClaudePlanUsageReport)?.windows.map((w) => w.label), ['5-hour', 'Weekly'], `${why}: no line, nothing made up`);
+}
+assert.equal(claudePlan({ ...claude, rateLimitsAvailable: false, modelScoped: [fable] }), null, 'API accounts get no model line either');
+assert.deepEqual(claudePlan({ ...claude, fiveHour: null, sevenDay: null, modelScoped: [fable] })?.windows.map((w) => w.label), ['Fable']);
+// The plan-wide weekly figure and the 30-day token count are never used in its place.
+assert.notEqual(claudePlan({ ...claude, modelScoped: [fable] })?.windows[2].remaining, claudePlan(claude)?.windows[1].remaining);
+// A limit on one model counts for a task on that model only.
+const fableWindow = claudePlan({ ...claude, modelScoped: [fable] })!.windows[2];
+assert.equal(limitCoversModel(fableWindow, 'claude-fable-5-2'), true);
+assert.equal(limitCoversModel(fableWindow, 'fable'), true);
+assert.equal(limitCoversModel(fableWindow, 'claude-sonnet-5-5'), false);
+assert.equal(limitCoversModel(fableWindow, undefined), false, 'an unknown model is not assumed to be the limited one');
+assert.equal(limitCoversModel(claudePlan(claude)!.windows[0], 'claude-sonnet-5-5'), true, 'plan-wide windows cover every model');
 
 // Devin: daily and weekly quota windows come from the CLI's account-status cache.
 const devin = {
@@ -28,7 +55,6 @@ const devin = {
   weekly: { remainingPercent: 0, resetsAt: null },
 } as DevinPlanUsageReport;
 assert.deepEqual(devinPlan(devin), {
-  tier: 'Pro',
   windows: [
     { label: 'Daily', remaining: 80, resetsAt: 1_800_000_000_000 },
     { label: 'Weekly', remaining: 0, resetsAt: null },
@@ -45,24 +71,22 @@ const minimax: MinimaxPlanUsageReport = {
   tier: null, expiresAt: null, credits: null,
 };
 assert.deepEqual(minimaxPlan(minimax), {
-  tier: 'Token Plan',
   windows: [
     { label: '5-hour', remaining: 62, resetsAt: 1_800_000_000_000 },
     { label: 'Weekly', remaining: 9, resetsAt: null },
   ],
 });
-assert.equal(minimaxPlan({ ...minimax, tier: 'plus' })?.tier, 'Plus', 'the plan tier when MiniMax names one');
 assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true } })?.windows.map((w) => w.label), ['Weekly']);
 assert.deepEqual(minimaxPlan({ ...minimax, fiveHour: null })?.windows.map((w) => w.label), ['Weekly'], 'a plan without a 5-hour window');
 assert.equal(minimaxPlan({ ...minimax, fiveHour: { remainingPercent: null, resetsAt: null, unlimited: true }, weekly: { remainingPercent: null, resetsAt: null, unlimited: true } }), null);
 
 const credits = { remaining: '54380.638999999996', purchased: '53393.179', free: '987.46' };
-const creditsLine = { label: 'Credits', amount: '54,380', value: '54,380 credits', detail: '53,393 purchased, 987 free', available: true, remaining: null, reference: null };
+const creditsLine = { label: 'Credits', amount: '54,380', unit: null, value: '54,380 credits', detail: '53,393 purchased, 987 free', available: true, remaining: null, reference: null };
 assert.deepEqual(minimaxPlan({ ...minimax, status: 'not-subscribed', fiveHour: null, weekly: null, credits }), {
-  tier: null, windows: [], balances: [creditsLine],
+  windows: [], balances: [creditsLine],
 }, 'credits alone are a plan row: whole credits, as mcode shows them');
 assert.deepEqual(minimaxPlan({ ...minimax, credits }), {
-  tier: 'Token Plan', windows: minimaxPlan(minimax)!.windows, balances: [creditsLine],
+  windows: minimaxPlan(minimax)!.windows, balances: [creditsLine],
 }, 'a Token Plan and credits together');
 assert.deepEqual(minimaxPlan({ ...minimax, status: 'not-subscribed', fiveHour: null, weekly: null, credits: { remaining: '12', purchased: null, free: null } })?.balances?.[0].detail, null);
 for (const remaining of ['0', '0.000']) {
@@ -89,7 +113,6 @@ const codex = { fetchedAt: 1, rateLimits: null, rateLimitsByLimitId: { codex: {
   secondary: { usedPercent: 36, remainingPercent: 64, windowDurationMins: 10080, resetsAt: null },
 } } } as unknown as CodexRateLimitReport;
 assert.deepEqual(codexPlan(codex)?.windows.map((w) => [w.label, w.remaining]), [['5-hour', 85], ['Weekly', 64]]);
-assert.equal(codexPlan(codex)?.tier, 'Plus');
 // A single weekly primary appears both directly and by id, with no separate premium bucket.
 const weekly = { ...codex.rateLimitsByLimitId.codex, limitId: 'codex', secondary: null,
   primary: { usedPercent: 71, remainingPercent: 29, windowDurationMins: 10080, resetsAt: null } };
@@ -99,15 +122,13 @@ const exhausted = { ...codex, rateLimitsByLimitId: { codex: { ...codex.rateLimit
 assert.deepEqual(codexPlan(exhausted)?.windows, [{ label: '1-hour', remaining: 0, resetsAt: null }], 'actual window, clamped');
 assert.equal(codexPlan({ ...codex, rateLimitsByLimitId: {} }), null);
 
-// Grok and Qoder: one window each; a tier that is already a name passes through.
+// Grok and Qoder: one window each.
 assert.deepEqual(grokPlan({ creditUsagePercent: 10, subscriptionTier: 'SuperGrok', currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', startsAt: null, endsAt: 1_900_000_000_000 } } as GrokPlanUsageReport),
-  { tier: 'SuperGrok', windows: [{ label: 'Weekly', remaining: 90, resetsAt: 1_900_000_000_000 }] });
+  { windows: [{ label: 'Weekly', remaining: 90, resetsAt: 1_900_000_000_000 }] });
 assert.equal(grokPlan({ creditUsagePercent: null } as GrokPlanUsageReport), null);
 assert.deepEqual(qoderPlan({ totalUsagePercentage: null, userQuota: { percentage: 40 }, userType: 'pro', expiresAt: null } as unknown as QoderPlanUsageReport),
-  { tier: 'Pro', windows: [{ label: 'Quota', remaining: 60, resetsAt: null }] });
+  { windows: [{ label: 'Quota', remaining: 60, resetsAt: null }] });
 assert.equal(qoderPlan(null), null);
-assert.equal(formatTier('claude_max'), 'Claude Max');
-assert.equal(formatTier('  '), null);
 
 // Tone thresholds.
 assert.deepEqual([100, 60, 59, 25, 24, 0].map(usageTone), ['ok', 'ok', 'watch', 'watch', 'low', 'low']);
@@ -128,11 +149,11 @@ const balance = (patch: Partial<DeepseekBalanceReport>): DeepseekBalanceReport =
   ...patch,
 });
 assert.deepEqual(deepseekPlan(balance({})), {
-  tier: 'CNY', windows: [],
-  balances: [{ label: 'Balance', amount: '110.00', value: '110.00 CNY', detail: 'granted 10.00, topped up 100.00', available: true, remaining: 55, reference: '200.00 CNY' }],
-}, 'one currency is the badge; the share left is of the balance when it last rose');
+  windows: [],
+  balances: [{ label: 'Balance', amount: '110.00', unit: 'CNY', value: '110.00 CNY', detail: 'granted 10.00, topped up 100.00', available: true, remaining: 55, reference: '200.00 CNY' }],
+}, 'one currency follows its amount; the share left is of the balance when it last rose');
 const overdrawn = deepseekPlan(balance({ isAvailable: false, balances: [{ currency: 'CNY', totalBalance: '-0.16', grantedBalance: '0.00', toppedUpBalance: '-0.16', remainingPercent: 0, referenceBalance: '-0.16' }] }));
-assert.deepEqual(overdrawn?.balances, [{ label: 'Balance', amount: '-0.16', value: '-0.16 CNY', detail: 'granted 0.00, topped up -0.16', available: false, remaining: 0, reference: null }],
+assert.deepEqual(overdrawn?.balances, [{ label: 'Balance', amount: '-0.16', unit: 'CNY', value: '-0.16 CNY', detail: 'granted 0.00, topped up -0.16', available: false, remaining: 0, reference: null }],
   'an account first seen overdrawn is empty, with no full mark to quote');
 const several = deepseekPlan(balance({
   isAvailable: false,
@@ -141,11 +162,10 @@ const several = deepseekPlan(balance({
     { currency: 'USD', totalBalance: '0.00', grantedBalance: '0.00', toppedUpBalance: null, remainingPercent: null, referenceBalance: null },
   ],
 }));
-assert.equal(several?.tier, null, 'several currencies label their own lines');
 assert.deepEqual(several?.balances, [
-  { label: 'CNY', amount: '-0.16', value: '-0.16 CNY', detail: null, available: false, remaining: 0, reference: null },
-  { label: 'USD', amount: '0.00', value: '0.00 USD', detail: 'granted 0.00', available: false, remaining: null, reference: null },
-], 'an exhausted account keeps its row and is marked');
+  { label: 'CNY', amount: '-0.16', unit: null, value: '-0.16 CNY', detail: null, available: false, remaining: 0, reference: null },
+  { label: 'USD', amount: '0.00', unit: null, value: '0.00 USD', detail: 'granted 0.00', available: false, remaining: null, reference: null },
+], 'several currencies label their own lines, so no unit repeats after the amount; an exhausted account keeps its row and is marked');
 for (const status of ['no-key', 'unsupported', 'unauthorized', 'unavailable'] as const) {
   assert.equal(deepseekPlan(balance({ status, balances: [] })), null, `${status} has no balance row`);
 }
@@ -180,7 +200,6 @@ const antigravity: AntigravityPlanUsageReport = {
   upgradeUri: null,
 };
 assert.deepEqual(antigravityPlan(antigravity), {
-  tier: null,
   windows: [
     { label: '5-hour', remaining: 96, resetsAt: 1_799_000_000_000 },
     { label: 'Weekly', remaining: 94, resetsAt: 1_800_000_000_000 },

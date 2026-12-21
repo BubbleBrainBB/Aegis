@@ -18,7 +18,7 @@ import '/src/ui/index.css';
 
 const calls=[];let fail=false,hold=false,resolveClaude;const pending=[];let historyHold=false;const pendingHistory=[];
 let profile={displayName:'BubbleBrain',handle:'bubblebrain',customized:true};
-const claude=()=>({source:'claude-agent-sdk',fetchedAt:Date.now(),rateLimitsAvailable:true,subscriptionType:'pro',fiveHour:{utilization:28,resetsAt:null},sevenDay:{utilization:62,resetsAt:null},sevenDayOpus:null,sevenDaySonnet:null,modelScoped:[],extraUsage:null});
+const claude=()=>({source:'claude-agent-sdk',fetchedAt:Date.now(),rateLimitsAvailable:true,subscriptionType:'pro',fiveHour:{utilization:28,resetsAt:null},sevenDay:{utilization:62,resetsAt:null},sevenDayOpus:null,sevenDaySonnet:null,modelScoped:[{displayName:'Fable',utilization:69,resetsAt:null}],extraUsage:null});
 const counted=(name,load)=>{calls.push(name);const run=()=>fail?Promise.reject(Error('Offline')):Promise.resolve(load());return hold?new Promise((resolve,reject)=>pending.push(()=>run().then(resolve,reject))):run()};
 // Anything the sidebar asks for beyond what this test drives resolves empty.
 // The result is both awaitable (empty list) and callable (an unsubscribe).
@@ -80,7 +80,8 @@ app.whenReady().then(async()=>{
   await until('document.querySelectorAll("[data-usage-provider]").length===6');
   await until('document.querySelector('+JSON.stringify(row('codex'))+').textContent.includes("85%")');
   assert.equal(await js('!!document.querySelector('+JSON.stringify(row('claude')+' .usage-skeleton')+')'),true,'slow provider shows a skeleton without blocking others');
-  assert.ok((await rowText('codex')).includes('64%') && (await rowText('codex')).includes('Pro'),'codex windows and tier');
+  assert.ok((await rowText('codex')).includes('64%') && !(await rowText('codex')).includes('Pro'),'codex windows, without the plan name');
+  assert.equal(await js('document.querySelector(".usage-section").getAttribute("aria-label")+"|"+document.querySelector(".usage-section-label").textContent'),'Usage|Usage','the limits section is titled Usage');
   assert.ok((await rowText('devin')).includes('75%') && (await rowText('devin')).includes('40%'),'devin daily and weekly quota');
   assert.ok((await rowText('antigravity')).includes('96%') && (await rowText('antigravity')).includes('94%'),'antigravity 5-hour and weekly windows');
   assert.equal(await js('document.querySelectorAll("[aria-label=\\"Tokens, last 30 days\\"] .usage-skeleton").length>0'),true,'ledger waits behind placeholders');
@@ -88,9 +89,16 @@ app.whenReady().then(async()=>{
   await shot('usage-loading');
   await js('qa.resolveClaude()');await until('document.querySelectorAll("[data-usage-provider]").length==='+ALL);
   assert.ok((await rowText('claude')).includes('72%') && (await rowText('claude')).includes('38%'),'claude 5-hour and weekly');
-  assert.equal(await js('document.querySelector('+JSON.stringify(row('claude')+' .usage-tier')+').textContent'),'Pro');
+  assert.equal(await js('document.querySelectorAll(".usage-tier,.usage-skeleton-tier").length'),0,'no plan name, badge or placeholder on any row');
+  assert.equal(await js('[...document.querySelector('+JSON.stringify(row('claude')+' .usage-plan-head')+').children].map(e=>e.className.split(" ")[0]).join()'),'usage-mark,usage-name,usage-status','the name line is the mark, the name and the status slot');
+  assert.equal(await js('document.querySelector('+JSON.stringify(row('claude'))+').getAttribute("title").split("\n")[0]'),'Claude Code','the tooltip opens with the agent alone');
   assert.equal(await js('document.querySelector('+JSON.stringify(row('claude')+' [data-tone]')+').dataset.tone'),'ok');
-  assert.equal(await js('[...document.querySelectorAll('+JSON.stringify(row('claude')+' [data-tone]')+')].map(e=>e.dataset.tone).join()'),'ok,watch','meter tone follows what is left');
+  assert.equal(await js('[...document.querySelectorAll('+JSON.stringify(row('claude')+' [data-tone]')+')].map(e=>e.dataset.tone).join()'),'ok,watch,watch','meter tone follows what is left');
+  // Fable's own weekly limit is a third line under Claude Code, in the same columns as the other two.
+  assert.equal(await js('[...document.querySelectorAll('+JSON.stringify(row('claude')+' .usage-window')+')].map(e=>e.dataset.usageWindow).join()'),'5-hour,Weekly,Fable');
+  assert.ok((await js('document.querySelector('+JSON.stringify(row('claude')+' [data-usage-model="Fable"]')+').textContent')).includes('31%'),'69% used is 31% left');
+  assert.ok((await js('document.querySelector('+JSON.stringify(row('claude'))+').getAttribute("title")')).includes('Fable weekly: 31% left'),'the tooltip names its period');
+  assert.equal(await js('(()=>{const edges=[...document.querySelectorAll('+JSON.stringify(row('claude')+' .usage-window')+')].map(line=>[...line.children].map(c=>Math.round(c.getBoundingClientRect().right)).join());return new Set(edges).size})()'),1,'its bar, percentage and reset column line up with the rows above');
   assert.ok((await rowText('bubble')).includes('1.2M'),'tokens in the ledger');
   assert.ok((await rowText('kimi')).includes('—'),'sessions without token counts');
   assert.ok((await rowText('deepseek')).includes('—') && (await rowStatus('deepseek')).includes('Unavailable'),'unavailable usage is flagged');
@@ -189,9 +197,14 @@ app.whenReady().then(async()=>{
   await js('(()=>{const id=qa.store.getState().createDraftSession("/projects/devin");const session=qa.store.getState().sessions[id];qa.store.setState({activeWorkspace:"chat",showNewSession:false,activeSessionId:id,sessions:{[id]:{...session,provider:"devin",title:"Quota test"}}})})()');
   const ringLabel='document.querySelector("[data-rail-usage]").getAttribute("aria-label")';
   await until(ringLabel+'.includes("40%")');
+  // A limit on one model reaches the ring only for a task on that model.
+  const claudeTask=model=>js('(()=>{const id=qa.store.getState().activeSessionId;const session=qa.store.getState().sessions[id];qa.store.setState({sessions:{[id]:{...session,provider:"claude",model:'+JSON.stringify(model)+'}}})})()');
+  await claudeTask('claude-sonnet-5-5');await until(ringLabel+'.includes("Weekly: 38% left")');
+  await claudeTask('claude-fable-5-2');await until(ringLabel+'.includes("Fable weekly: 31% left")');
+  await js('(()=>{const id=qa.store.getState().activeSessionId;const session=qa.store.getState().sessions[id];qa.store.setState({sessions:{[id]:{...session,provider:"devin",model:undefined}}})})()');await until(ringLabel+'.includes("40%")');
   await js('qa.devinLoggedOut=true;qa.refresh()');
   await until(ringLabel+'==="Usage"');
-  assert.deepEqual(errors,[]);console.log('PASS: lazy/independent usage with loading skeleton, plan windows with tiers and tones, token ledger and idle logos, dedicated usage ring and keyboard access, every provider routes, prefetched/persistent yearly details without loading flashes, shared quotas, cache reopen/failure, All agents prefetch, stable geometry throughout refresh/failure/recovery, Settings and small window scrolling');app.exit(0);
+  assert.deepEqual(errors,[]);console.log('PASS: lazy/independent usage with loading skeleton, plan windows without plan names, the Claude Fable line and tones, token ledger and idle logos, dedicated usage ring and keyboard access, every provider routes, prefetched/persistent yearly details without loading flashes, shared quotas, cache reopen/failure, All agents prefetch, stable geometry throughout refresh/failure/recovery, Settings and small window scrolling');app.exit(0);
  }catch(e){console.error(e,errors);await shot('failure');app.exit(1)}
 });
 `;

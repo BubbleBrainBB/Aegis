@@ -11,14 +11,20 @@ export interface UsageWindow {
   remaining: number;
   /** Epoch ms, or null when the provider does not say. */
   resetsAt: number | null;
+  /** The label spelled out for the row's tooltip, when the short one leaves the period unsaid ("Fable weekly"). */
+  title?: string;
+  /** Set when the limit covers one model only: the provider's name for it ("Fable"). */
+  model?: string;
 }
 
 /** A prepaid balance: an amount of money rather than a share of a window. */
 export interface UsageBalance {
   /** The line's label: "Balance", or the currency when the account holds several. */
   label: string;
-  /** The amount alone, e.g. "110.00"; its currency is the plan's tier or this line's label. */
+  /** The amount alone, e.g. "110.00". */
   amount: string;
+  /** What the amount is counted in, shown after it ("CNY"); null when the line's label already says. */
+  unit: string | null;
   /** The amount with its currency, e.g. "110.00 CNY". */
   value: string;
   /** What the balance is made of, for the row's tooltip; null when the provider does not say. */
@@ -33,7 +39,6 @@ export interface UsageBalance {
 
 /** A provider's plan as the usage menu shows it. */
 export interface UsagePlan {
-  tier: string | null;
   windows: UsageWindow[];
   /** Set instead of windows for a provider billed from a balance (DeepSeek Harness). */
   balances?: UsageBalance[];
@@ -50,21 +55,9 @@ function timestampMs(value: number | null | undefined): number | null {
   return value < 10_000_000_000 ? value * 1000 : value;
 }
 
-/** "pro" → "Pro", "claude_max" → "Claude Max"; tiers that are already names pass through. */
-export function formatTier(value: string | null | undefined): string | null {
-  const raw = value?.trim();
-  if (!raw) return null;
-  if (/[A-Z]/.test(raw)) return raw;
-  return raw
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-}
-
-function plan(tier: string | null | undefined, windows: Array<UsageWindow | null>): UsagePlan | null {
+function plan(windows: Array<UsageWindow | null>): UsagePlan | null {
   const present = windows.filter((window): window is UsageWindow => window !== null);
-  return present.length ? { tier: formatTier(tier), windows: present } : null;
+  return present.length ? { windows: present } : null;
 }
 
 function claudeWindow(label: string, window: ClaudePlanUsageWindow | null): UsageWindow | null {
@@ -72,17 +65,34 @@ function claudeWindow(label: string, window: ClaudePlanUsageWindow | null): Usag
   return { label, remaining: clampPercent(100 - window.utilization), resetsAt: timestampMs(window.resetsAt) };
 }
 
+/**
+ * Claude: the 5-hour and weekly windows, then one line for each model the
+ * account's plan limits on its own (today Fable). Those are weekly windows
+ * the usage endpoint reports per model, under the name it gives the model; a
+ * model it does not list, or lists without a figure, gets no line.
+ */
 export function claudePlan(report: ClaudePlanUsageReport | null): UsagePlan | null {
   if (!report?.rateLimitsAvailable) return null;
-  return plan(report.subscriptionType, [
+  return plan([
     claudeWindow('5-hour', report.fiveHour),
     claudeWindow('Weekly', report.sevenDay),
+    ...(report.modelScoped ?? []).map((entry) => {
+      const name = entry.displayName.trim();
+      const window = name ? claudeWindow(name, entry) : null;
+      return window && { ...window, title: `${name} weekly`, model: name };
+    }),
   ]);
+}
+
+/** Whether a limit on one model applies to a task running `model` ("claude-fable-5-2" runs Fable). */
+export function limitCoversModel(window: UsageWindow, model: string | null | undefined): boolean {
+  if (!window.model) return true;
+  return Boolean(model && model.toLowerCase().includes(window.model.toLowerCase()));
 }
 
 export function devinPlan(report: DevinPlanUsageReport | null): UsagePlan | null {
   if (!report) return null;
-  return plan(report.subscriptionTier, [
+  return plan([
     report.daily.remainingPercent === null ? null : {
       label: 'Daily',
       remaining: clampPercent(report.daily.remainingPercent),
@@ -133,12 +143,12 @@ export function minimaxPlan(report: MinimaxPlanUsageReport | null): UsagePlan | 
     credits.free !== null ? `${formatMinimaxCredits(credits.free)} free` : null,
   ].filter(Boolean) : [];
   return {
-    tier: windows.length ? formatTier(report.tier) ?? 'Token Plan' : null,
     windows,
     ...(credits ? {
       balances: [{
         label: 'Credits',
         amount: formatMinimaxCredits(credits.remaining),
+        unit: null,
         value: `${formatMinimaxCredits(credits.remaining)} credits`,
         detail: split.length ? split.join(', ') : null,
         available: true,
@@ -175,7 +185,7 @@ export function codexPlan(report: CodexRateLimitReport | null): UsagePlan | null
   const main = buckets.codex || Object.entries(buckets)
     .sort(([a, left], [b, right]) => (left.limitName || left.limitId || a).localeCompare(right.limitName || right.limitId || b))[0]?.[1];
   if (!main) return null;
-  return plan(main.planType, [codexWindow(main.primary, 'Primary'), codexWindow(main.secondary, 'Secondary')]);
+  return plan([codexWindow(main.primary, 'Primary'), codexWindow(main.secondary, 'Secondary')]);
 }
 
 function grokPeriodLabel(period: GrokPlanUsageReport['currentPeriod']): string {
@@ -191,7 +201,7 @@ function grokPeriodLabel(period: GrokPlanUsageReport['currentPeriod']): string {
 
 export function grokPlan(report: GrokPlanUsageReport | null): UsagePlan | null {
   if (!report || typeof report.creditUsagePercent !== 'number') return null;
-  return plan(report.subscriptionTier, [{
+  return plan([{
     label: grokPeriodLabel(report.currentPeriod),
     remaining: clampPercent(100 - report.creditUsagePercent),
     resetsAt: timestampMs(report.currentPeriod?.endsAt),
@@ -201,7 +211,7 @@ export function grokPlan(report: GrokPlanUsageReport | null): UsagePlan | null {
 export function qoderPlan(report: QoderPlanUsageReport | null): UsagePlan | null {
   const used = report?.totalUsagePercentage ?? report?.userQuota?.percentage;
   if (!report || typeof used !== 'number') return null;
-  return plan(report.userType, [{ label: 'Quota', remaining: clampPercent(100 - used), resetsAt: timestampMs(report.expiresAt) }]);
+  return plan([{ label: 'Quota', remaining: clampPercent(100 - used), resetsAt: timestampMs(report.expiresAt) }]);
 }
 
 function antigravityWindowOrder(bucket: AntigravityQuotaBucket): number {
@@ -228,7 +238,7 @@ export function antigravityPlan(report: AntigravityPlanUsageReport | null): Usag
   if (!report || report.quotasAvailable !== true || !Array.isArray(report.groups) || !report.groups.length) return null;
   const primary = report.groups.find((group) => /gemini/i.test(group.name)) ?? report.groups[0];
   const buckets = [...(primary?.buckets ?? [])].sort((a, b) => antigravityWindowOrder(a) - antigravityWindowOrder(b));
-  return plan(null, buckets.map((bucket) => (
+  return plan(buckets.map((bucket) => (
     typeof bucket.remainingPercent === 'number'
       ? { label: antigravityWindowLabel(bucket), remaining: clampPercent(bucket.remainingPercent), resetsAt: timestampMs(bucket.resetsAt) }
       : null
@@ -237,14 +247,12 @@ export function antigravityPlan(report: AntigravityPlanUsageReport | null): Usag
 
 /**
  * The DeepSeek API account balance, one line per currency; null when there is
- * none to show. One currency rides the tier badge beside the agent's name, so
- * the line's last column holds the bare amount and its bar lines up with the rest.
+ * none to show. One currency follows its amount; several each label their own line.
  */
 export function deepseekPlan(report: DeepseekBalanceReport | null): UsagePlan | null {
   if (report?.status !== 'ok' || !report.balances.length) return null;
   const single = report.balances.length === 1;
   return {
-    tier: single ? report.balances[0].currency : null,
     windows: [],
     balances: report.balances.map((balance) => {
       const parts = [
@@ -254,6 +262,7 @@ export function deepseekPlan(report: DeepseekBalanceReport | null): UsagePlan | 
       return {
         label: single ? 'Balance' : balance.currency,
         amount: balance.totalBalance,
+        unit: single ? balance.currency : null,
         value: `${balance.totalBalance} ${balance.currency}`,
         detail: parts.length ? parts.join(', ') : null,
         available: report.isAvailable,
