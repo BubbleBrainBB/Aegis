@@ -157,7 +157,7 @@
     "verify:sidebar-bots": "npx tsx scripts/tests/sidebar-bot-tasks.test.tsx && npx tsx scripts/tests/bot-sidebar-collapse.test.ts && npx tsx scripts/tests/window-focus.test.ts",
     "verify:sidebar-task-order": "npx tsx scripts/tests/sidebar-task-order-events.test.tsx",
     "verify:sidebar-view": "npx tsx scripts/tests/sidebar-view.test.ts && npx tsx scripts/tests/worktree-work.test.ts && node scripts/tests/sidebar-view-electron.test.mjs",
-    "verify:sidebar-my-tasks": "node scripts/tests/sidebar-my-tasks-electron.test.mjs",
+    "verify:sidebar-my-tasks": "npx tsx scripts/tests/task-filter-controls.test.tsx && node scripts/tests/sidebar-my-tasks-electron.test.mjs",
     "verify:assistant-preview": "npm run transpile:electron && node scripts/tests/assistant-preview.test.cjs",
     "verify:update-button": "node scripts/tests/sidebar-update-button-electron.test.mjs",
     "verify:app-updater": "npx tsx scripts/tests/app-updater.test.ts",

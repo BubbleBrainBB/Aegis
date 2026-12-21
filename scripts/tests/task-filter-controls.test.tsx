@@ -1,0 +1,357 @@
+// Lightweight verification for My Tasks 2b filter controls: pure-icon title-bar
+// Filter + Display triggers, conditional active filter bar, in-place chip triggers,
+// inline `+`, `matched / total` group ratios, bottom hidden-tasks recovery,
+// zero-match empty state, and `F` / `Shift+F` keyboard shortcut classification.
+import assert from 'node:assert/strict';
+import Module from 'node:module';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Tooltip } from '@base-ui-components/react/tooltip';
+import type { SessionView } from '../../src/ui/types';
+import { DEFAULT_SIDEBAR_VIEW } from '../../src/ui/utils/sidebar-view';
+
+// Outside the bundler, static media/CSS imports resolve to their path.
+const extensions = (Module as unknown as { _extensions: Record<string, (module: { exports: unknown }, filename: string) => void> })._extensions;
+for (const extension of ['.svg', '.png', '.jpg', '.webp', '.css']) {
+  extensions[extension] = (module, filename) => {
+    module.exports = filename;
+  };
+}
+
+async function main() {
+  const memory = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => void memory.set(key, value),
+      removeItem: (key: string) => void memory.delete(key),
+    },
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+      }),
+      electron: {
+        getSessionOrganization: async () => ({ sessions: {}, sections: [], projectSources: {} }),
+        onSessionOrganizationChanged: () => () => {},
+        listSidebarPullRequests: async () => ({}),
+        onSessionPullRequestsChanged: () => () => {},
+      },
+    },
+    configurable: true,
+  });
+
+  const {
+    classifyTaskFilterShortcut,
+    clearTaskFilters,
+    TaskActiveFilterBar,
+    TaskFilterTrigger,
+  } = await import('../../src/ui/components/TaskFilterControls');
+  const { TaskDisplayTriggerContent } = await import('../../src/ui/components/TaskDisplayMenu');
+  const { computeTasksFilterModel, TaskGroupCount, TasksView } = await import('../../src/ui/components/TasksView');
+  const { useSidebarViewStore } = await import('../../src/ui/store/useSidebarViewStore');
+
+  // --- 1. Keyboard shortcut classification (F / Shift+F) --------------------
+  const key = (overrides: Partial<Parameters<typeof classifyTaskFilterShortcut>[0]> = {}) => ({
+    key: 'f',
+    code: 'KeyF',
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    isComposing: false,
+    ...overrides,
+  });
+  const idleCtx = { isEditableTarget: false, hasModalDialog: false };
+
+  assert.equal(classifyTaskFilterShortcut(key(), idleCtx), 'open', 'unmodified F opens filter');
+  assert.equal(classifyTaskFilterShortcut(key({ key: 'F', shiftKey: true }), idleCtx), 'clear', 'Shift+F clears all filters');
+  assert.equal(classifyTaskFilterShortcut(key({ metaKey: true }), idleCtx), null, 'Cmd+F is left to find-in-conversation');
+  assert.equal(classifyTaskFilterShortcut(key({ ctrlKey: true }), idleCtx), null, 'Ctrl+F is ignored');
+  assert.equal(classifyTaskFilterShortcut(key({ altKey: true }), idleCtx), null, 'Option+F is ignored');
+  assert.equal(classifyTaskFilterShortcut(key({ isComposing: true }), idleCtx), null, 'IME composition is ignored');
+  assert.equal(classifyTaskFilterShortcut(key(), { isEditableTarget: true, hasModalDialog: false }), null, 'typing in inputs is ignored');
+  assert.equal(classifyTaskFilterShortcut(key(), { isEditableTarget: false, hasModalDialog: true }), null, 'modal dialogs suppress shortcut');
+  assert.equal(classifyTaskFilterShortcut(key({ key: 'g', code: 'KeyG' }), idleCtx), null, 'other keys are ignored');
+
+  // --- 2. Canonical 9-task dataset matching Round 2 2b design ---------------
+  const now = Date.now();
+  const makeSession = (
+    id: string,
+    title: string,
+    project: string,
+    extra: Partial<SessionView> = {}
+  ): [string, SessionView] => [
+    id,
+    {
+      id,
+      title,
+      status: 'completed',
+      permissionRequests: [],
+      messages: [],
+      hydrated: true,
+      cwd: `/projects/${project}`,
+      projectCwd: `/projects/${project}`,
+      updatedAt: now,
+      createdAt: now,
+      provider: 'claude',
+      ...extra,
+    } as SessionView,
+  ];
+
+  const sessions = Object.fromEntries([
+    makeSession('t1', '确认 My Tasks 筛选栏交互定稿方案', 'coworker', {
+      permissionRequests: [{ toolUseId: 'tu1', toolName: 'Bash', input: {} } as unknown as SessionView['permissionRequests'][number]],
+    }),
+    makeSession('t2', '侧边栏与悬浮卡片的 Worktree 标识设计', 'coworker', { status: 'running' }),
+    makeSession('t3', 'Usage 弹窗套餐名称样式对比', 'coworker', { runtimeNotice: 'completed' }),
+    makeSession('t4', '推文反馈整理', 'writing-notes', { runtimeNotice: 'completed' }),
+    makeSession('t5', 'Aegis Bot 对话页默认隐藏 Environment 卡片', 'coworker', { runtimeNotice: 'completed' }),
+    makeSession('t6', 'Aegis 正式发版准备', 'coworker', { runtimeNotice: 'completed', pinned: true }),
+    makeSession('t7', 'Aegis 发版更新与工作树改动盘点', 'coworker', { runtimeNotice: 'completed' }),
+    makeSession('t8', 'Aegis Bot 工作中与完成状态提示核查', 'coworker', { runtimeNotice: 'completed' }),
+    makeSession('t9', 'CloudFlare AI Insight Daily 项目现状', 'cloudflare-ai-insight'),
+  ]);
+  const organization = { sessions: {}, sections: [], projectSources: {} };
+  const sources = {
+    organization,
+    prsBySession: {},
+    worktrees: { settledWorktrees: new Set<string>(), settledCheckedAt: 0 },
+    workflowSessions: new Set<string>(),
+    workflowWaiting: new Set<string>(),
+  };
+
+  const runModel = (
+    viewPatch: Partial<typeof DEFAULT_SIDEBAR_VIEW>,
+    taskFilter: 'all' | 'needs-input' | 'running' | 'review' | 'completed'
+  ) =>
+    computeTasksFilterModel({
+      sessions,
+      mainBotSessionId: null,
+      organization,
+      subSessionParentMap: new Map(),
+      prsBySession: {},
+      sources,
+      view: { ...DEFAULT_SIDEBAR_VIEW, ...viewPatch },
+      taskFilter,
+      now,
+    });
+
+  // Unfiltered grouped by state: 9 total, 6 in review, 0 hidden, empty ratios map.
+  const unfiltered = runModel({ groupBy: 'state' }, 'all');
+  assert.equal(unfiltered.listed, 9);
+  assert.equal(unfiltered.hiddenByFilters, 0);
+  assert.equal(unfiltered.unfilteredGroupTotals.size, 0);
+  assert.deepEqual(unfiltered.stateCounts, { 'needs-input': 1, running: 1, review: 6, completed: 1 });
+
+  // Single state filter (Ready for review): 6 / 6, 3 hidden by filters.
+  const single = runModel({ groupBy: 'state' }, 'review');
+  assert.equal(single.listed, 6);
+  assert.equal(single.hiddenByFilters, 3);
+  assert.equal(single.groups.length, 1);
+  assert.equal(single.groups[0].tasks.length, 6);
+  assert.equal(single.unfilteredGroupTotals.get('state:review'), 6);
+
+  // Combined filters (Ready for review + coworker): 5 / 6, 4 hidden by filters, stateCounts scoped to coworker.
+  const both = runModel({ groupBy: 'state', project: '/projects/coworker' }, 'review');
+  assert.equal(both.listed, 5);
+  assert.equal(both.hiddenByFilters, 4);
+  assert.equal(both.groups.length, 1);
+  assert.equal(both.groups[0].tasks.length, 5);
+  assert.equal(both.unfilteredGroupTotals.get('state:review'), 6);
+  assert.deepEqual(both.stateCounts, { 'needs-input': 1, running: 1, review: 5, completed: 0 });
+
+  // Zero-match combination (Running + aegis-ios): 0 listed, 9 hidden.
+  const empty = runModel({ groupBy: 'state', project: '/projects/aegis-ios' }, 'running');
+  assert.equal(empty.listed, 0);
+  assert.equal(empty.hiddenByFilters, 9);
+
+  // --- 2b. Classification bar behavior when Display groupBy === 'none' ------
+  // Unfiltered + No grouping stays flat (no group bar).
+  const flatUnfiltered = runModel({ groupBy: 'none' }, 'all');
+  assert.equal(flatUnfiltered.effectiveGroupBy, 'none');
+
+  // Single state filter + No grouping yields one collapsible State group bar.
+  const flatSingleState = runModel({ groupBy: 'none' }, 'needs-input');
+  assert.equal(flatSingleState.effectiveGroupBy, 'state');
+  assert.equal(flatSingleState.groups.length, 1);
+  assert.equal(flatSingleState.groups[0].key, 'state:needs-input');
+  assert.equal(flatSingleState.groups[0].label, 'Needs input');
+  assert.equal(flatSingleState.groups[0].tasks.length, 1);
+
+  // Single project filter + No grouping yields one collapsible Project group bar
+  // including pinned tasks inside that project so count and fold stay accurate.
+  const flatSingleProject = runModel({ groupBy: 'none', project: '/projects/coworker' }, 'all');
+  assert.equal(flatSingleProject.effectiveGroupBy, 'project');
+  assert.equal(flatSingleProject.pinnedSessions.length, 0);
+  assert.equal(flatSingleProject.groups.length, 1);
+  assert.equal(flatSingleProject.groups[0].key, '/projects/coworker');
+  assert.equal(flatSingleProject.groups[0].label, 'coworker');
+  assert.equal(flatSingleProject.groups[0].tasks.length, 7);
+
+  // Combined state + project with No grouping yields one State group bar with ratio.
+  const flatCombined = runModel({ groupBy: 'none', project: '/projects/coworker' }, 'review');
+  assert.equal(flatCombined.effectiveGroupBy, 'state');
+  assert.equal(flatCombined.groups.length, 1);
+  assert.equal(flatCombined.groups[0].tasks.length, 5);
+  assert.equal(flatCombined.unfilteredGroupTotals.get('state:review'), 6);
+
+  // Existing Display grouping (e.g. groupBy: 'state') is kept without duplicate groups.
+  const explicitStateGrouped = runModel({ groupBy: 'state', project: '/projects/coworker' }, 'all');
+  assert.equal(explicitStateGrouped.effectiveGroupBy, 'state');
+  assert.equal(explicitStateGrouped.groups.length, 3);
+  assert.equal(empty.groups.length, 0);
+
+  // --- 3. Default TasksView SSR renders pure-icon triggers & no filter bar --
+  const defaultPageHtml = renderToStaticMarkup(createElement(Tooltip.Provider, null, createElement(TasksView)));
+  assert.ok(defaultPageHtml.includes('data-task-filter-trigger'), 'pure-icon Filter trigger renders in title bar');
+  assert.ok(defaultPageHtml.includes('aria-label="Filter tasks"'), 'Filter trigger exposes accessible label');
+  assert.ok(defaultPageHtml.includes('title="Filter · F"'), 'Filter trigger exposes shortcut tooltip');
+  assert.ok(defaultPageHtml.includes('aria-label="Display options"'), 'Display trigger exposes default accessible label');
+  assert.ok(!defaultPageHtml.includes('data-display-customized-dot'), 'default Display options show no customized dot');
+  assert.ok(!defaultPageHtml.includes('data-task-filter-bar'), 'default state renders no persistent filter bar');
+  assert.ok(!defaultPageHtml.includes('data-task-hidden-footer'), 'default state renders no hidden-by-filter footer');
+
+  // --- 4. Pure-icon Filter & Display trigger states -------------------------
+  const activeTriggerHtml = renderToStaticMarkup(
+    createElement(TaskFilterTrigger, {
+      open: false,
+      onOpenChange: () => {},
+      stateCounts: both.stateCounts,
+      allStateCount: both.allStateCount,
+      activeFilterCount: 2,
+    })
+  );
+  assert.ok(activeTriggerHtml.includes('aria-label="Filter tasks (2 active)"'), 'Filter trigger announces active count');
+  assert.ok(activeTriggerHtml.includes('title="Filter · F (Shift+F to clear)"'), 'Filter trigger tooltip hints Shift+F');
+  assert.ok(!activeTriggerHtml.includes('>Filter<'), '2b Filter trigger stays pure-icon without visible label');
+
+  const displayDefaultHtml = renderToStaticMarkup(createElement(TaskDisplayTriggerContent, { changed: false }));
+  const displayCustomHtml = renderToStaticMarkup(createElement(TaskDisplayTriggerContent, { changed: true }));
+  assert.ok(!displayDefaultHtml.includes('data-display-customized-dot'), 'untouched Display has no dot');
+  assert.ok(displayCustomHtml.includes('data-display-customized-dot'), 'customized Display shows corner dot');
+
+  // --- 5. Conditional Active Filter Bar & Segmented Chips -------------------
+  const noBarHtml = renderToStaticMarkup(
+    createElement(TaskActiveFilterBar, {
+      taskFilter: 'all',
+      project: null,
+      inlineAddOpen: false,
+      onInlineAddOpenChange: () => {},
+      stateCounts: unfiltered.stateCounts,
+      allStateCount: unfiltered.allStateCount,
+      onClearAll: () => {},
+    })
+  );
+  assert.equal(noBarHtml, '', 'no active filter bar when unfiltered');
+
+  const oneFilterBarHtml = renderToStaticMarkup(
+    createElement(TaskActiveFilterBar, {
+      taskFilter: 'review',
+      project: null,
+      inlineAddOpen: false,
+      onInlineAddOpenChange: () => {},
+      stateCounts: single.stateCounts,
+      allStateCount: single.allStateCount,
+      onClearAll: () => {},
+    })
+  );
+  assert.ok(oneFilterBarHtml.includes('data-task-filter-bar'), 'mounts conditional bar');
+  assert.ok(oneFilterBarHtml.includes('data-active-filter="state"'), 'State segmented chip renders');
+  assert.ok(oneFilterBarHtml.includes('data-filter-edit="state"'), 'State chip supports in-place editing');
+  assert.ok(oneFilterBarHtml.includes('data-filter-remove="state"'), 'State chip has single remove button');
+  assert.ok(oneFilterBarHtml.includes('data-task-filter-add'), 'inline + renders when 1 of 2 dimensions is active');
+  assert.ok(oneFilterBarHtml.includes('data-task-filter-clear'), 'Clear all button renders');
+  assert.ok(!oneFilterBarHtml.includes('⇧F') && !oneFilterBarHtml.includes('<kbd'), 'Clear all omits keyboard shortcut keycap');
+  assert.ok(!oneFilterBarHtml.includes('Shift+F'), 'Clear all tooltip omits shortcut hint');
+
+  const twoFilterBarHtml = renderToStaticMarkup(
+    createElement(TaskActiveFilterBar, {
+      taskFilter: 'review',
+      project: '/projects/coworker',
+      projectTabs: ['/projects/CloudFlare-AI-Insight-Daily', '/projects/coworker'],
+      inlineAddOpen: false,
+      onInlineAddOpenChange: () => {},
+      stateCounts: both.stateCounts,
+      allStateCount: both.allStateCount,
+      onClearAll: () => {},
+    })
+  );
+  assert.ok(twoFilterBarHtml.includes('data-active-filter="state"'), 'State chip present');
+  assert.ok(twoFilterBarHtml.includes('data-active-filter="project"'), 'Active project chip present');
+  assert.ok(twoFilterBarHtml.includes('data-filter-project-tab="/projects/CloudFlare-AI-Insight-Daily"'), 'Prior project tab stays in place');
+  assert.ok(twoFilterBarHtml.includes('data-selected="false"'), 'Prior project tab renders unselected');
+  assert.ok(twoFilterBarHtml.includes('data-filter-project-tab="/projects/coworker"'), 'Appended project tab renders on the right');
+  assert.ok(twoFilterBarHtml.includes('data-selected="true"'), 'Active project tab renders selected');
+  assert.ok(
+    twoFilterBarHtml.indexOf('/projects/CloudFlare-AI-Insight-Daily') < twoFilterBarHtml.indexOf('/projects/coworker'),
+    'Project tabs preserve original insertion order'
+  );
+  assert.ok(twoFilterBarHtml.includes('aria-label="State: Ready for review"'), 'State chip keeps accessible name');
+  assert.ok(twoFilterBarHtml.includes('aria-label="Project: coworker"'), 'Project chip keeps accessible name');
+  assert.ok(!twoFilterBarHtml.includes('>State<'), 'State chip omits redundant visible State prefix');
+  assert.ok(!twoFilterBarHtml.includes('>Project<'), 'Project chip omits redundant visible Project prefix');
+  assert.ok(twoFilterBarHtml.includes('data-task-filter-add'), 'inline + stays right after the pills so more projects can be added');
+
+  // --- 5b. Store project-tab single-select switching & removal --------------
+  useSidebarViewStore.getState().clearProjectTabs();
+  useSidebarViewStore.getState().selectProjectTab('/projects/CloudFlare-AI-Insight-Daily');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, ['/projects/CloudFlare-AI-Insight-Daily']);
+  assert.equal(useSidebarViewStore.getState().project, '/projects/CloudFlare-AI-Insight-Daily');
+
+  // Adding B keeps A in place and activates B on the right.
+  useSidebarViewStore.getState().selectProjectTab('/projects/coworker');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, ['/projects/CloudFlare-AI-Insight-Daily', '/projects/coworker']);
+  assert.equal(useSidebarViewStore.getState().project, '/projects/coworker');
+
+  // Re-selecting A activates A without duplicating or reordering tabs.
+  useSidebarViewStore.getState().selectProjectTab('/projects/CloudFlare-AI-Insight-Daily');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, ['/projects/CloudFlare-AI-Insight-Daily', '/projects/coworker']);
+  assert.equal(useSidebarViewStore.getState().project, '/projects/CloudFlare-AI-Insight-Daily');
+
+  // Removing inactive B keeps A selected; removing last A clears project.
+  useSidebarViewStore.getState().removeProjectTab('/projects/coworker');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, ['/projects/CloudFlare-AI-Insight-Daily']);
+  assert.equal(useSidebarViewStore.getState().project, '/projects/CloudFlare-AI-Insight-Daily');
+
+  // Removing active tab when another remains switches cleanly to neighbor.
+  useSidebarViewStore.getState().selectProjectTab('/projects/coworker');
+  useSidebarViewStore.getState().removeProjectTab('/projects/coworker');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, ['/projects/CloudFlare-AI-Insight-Daily']);
+  assert.equal(useSidebarViewStore.getState().project, '/projects/CloudFlare-AI-Insight-Daily');
+
+  useSidebarViewStore.getState().removeProjectTab('/projects/CloudFlare-AI-Insight-Daily');
+  assert.deepEqual(useSidebarViewStore.getState().projectTabs, []);
+  assert.equal(useSidebarViewStore.getState().project, null);
+
+  // --- 6. Group count ratio component ---------------------------------------
+  const plainCountHtml = renderToStaticMarkup(createElement(TaskGroupCount, { count: 6 }));
+  const ratioCountHtml = renderToStaticMarkup(createElement(TaskGroupCount, { count: 5, total: 6 }));
+  assert.ok(!plainCountHtml.includes('data-group-count-ratio'), 'plain count has no ratio wrapper');
+  assert.ok(ratioCountHtml.includes('data-group-count-ratio') && ratioCountHtml.includes('>5<') && ratioCountHtml.includes(' / 6'), 'filtered count renders 5 / 6');
+
+  // --- 7. Clear filters leaves Display options intact -----------------------
+  useSidebarViewStore.setState({ layout: 'board', groupBy: 'state', showEmptyGroups: true, taskFilter: 'running', project: '/projects/aegis-ios' });
+  clearTaskFilters();
+  const afterClear = useSidebarViewStore.getState();
+  assert.equal(afterClear.taskFilter, 'all', 'clearTaskFilters resets state filter');
+  assert.equal(afterClear.project, null, 'clearTaskFilters resets project filter');
+  assert.equal(afterClear.layout, 'board', 'clearTaskFilters preserves layout');
+  assert.equal(afterClear.groupBy, 'state', 'clearTaskFilters preserves grouping');
+  assert.equal(afterClear.showEmptyGroups, true, 'clearTaskFilters preserves showEmptyGroups');
+
+  console.log('PASS: My Tasks 2b filter controls, shortcuts, ratios, empty recovery, and Display independence');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

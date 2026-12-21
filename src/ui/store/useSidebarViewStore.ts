@@ -31,6 +31,14 @@ interface SidebarViewStore extends SidebarViewOptions {
   /** Which state the page lists. Not persisted: a restart starts from everything. */
   taskFilter: TaskFilter;
   setTaskFilter: (filter: TaskFilter) => void;
+  /**
+   * Ordered list of project filter pills currently open on My Tasks (single-select;
+   * `project` holds the active one). Not persisted beyond seeding from `project`.
+   */
+  projectTabs: string[];
+  selectProjectTab: (path: string | null) => void;
+  removeProjectTab: (path: string) => void;
+  clearProjectTabs: () => void;
   setOption: <K extends keyof SidebarViewOptions>(key: K, value: SidebarViewOptions[K]) => void;
   /**
    * Whether the sidebar's Active section is folded to its heading. Persisted,
@@ -71,7 +79,49 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
         })),
       taskFilter: 'all',
       setTaskFilter: (taskFilter) => set({ taskFilter }),
-      setOption: (key, value) => set({ [key]: value } as Partial<SidebarViewStore>),
+      projectTabs: [],
+      selectProjectTab: (path) =>
+        set((state) => {
+          if (!path) return { project: null, projectTabs: [] };
+          const baseTabs =
+            state.project && !state.projectTabs.includes(state.project)
+              ? [...state.projectTabs, state.project]
+              : state.projectTabs;
+          const nextTabs = baseTabs.includes(path) ? baseTabs : [...baseTabs, path];
+          return { project: path, projectTabs: nextTabs };
+        }),
+      removeProjectTab: (path) =>
+        set((state) => {
+          const baseTabs =
+            state.project && !state.projectTabs.includes(state.project)
+              ? [...state.projectTabs, state.project]
+              : state.projectTabs;
+          const index = baseTabs.indexOf(path);
+          if (index === -1) {
+            return state.project === path ? { project: null, projectTabs: baseTabs } : {};
+          }
+          const nextTabs = baseTabs.filter((item) => item !== path);
+          if (state.project !== path) {
+            return { projectTabs: nextTabs };
+          }
+          const fallback = nextTabs.length > 0 ? nextTabs[Math.max(0, index - 1)] : null;
+          return { project: fallback, projectTabs: nextTabs };
+        }),
+      clearProjectTabs: () => set({ project: null, projectTabs: [] }),
+      setOption: (key, value) =>
+        set((state) => {
+          if (key === 'project') {
+            const nextProject = value as string | null;
+            if (!nextProject) return { project: null, projectTabs: [] };
+            const baseTabs =
+              state.project && !state.projectTabs.includes(state.project)
+                ? [...state.projectTabs, state.project]
+                : state.projectTabs;
+            const nextTabs = baseTabs.includes(nextProject) ? baseTabs : [...baseTabs, nextProject];
+            return { project: nextProject, projectTabs: nextTabs };
+          }
+          return { [key]: value } as Partial<SidebarViewStore>;
+        }),
       activeSectionCollapsed: false,
       toggleActiveSectionCollapsed: () =>
         set((state) => ({ activeSectionCollapsed: !state.activeSectionCollapsed })),
@@ -110,11 +160,13 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
           : saved.showPullRequests === false
             ? current.properties.filter((property) => property !== 'pull-requests')
             : current.properties;
+        const restoredProject = typeof saved.project === 'string' && saved.project ? saved.project : null;
         return {
           ...current,
           layout: saved.layout === 'board' ? 'board' : 'list',
           status: pickValid(saved.status, SIDEBAR_STATUS_LABELS, current.status),
-          project: typeof saved.project === 'string' && saved.project ? saved.project : null,
+          project: restoredProject,
+          projectTabs: restoredProject ? [restoredProject] : [],
           activity: pickValid(saved.activity, SIDEBAR_ACTIVITY_LABELS, current.activity),
           groupBy: pickValid(saved.groupBy, SIDEBAR_GROUP_LABELS, current.groupBy),
           subGroupBy: pickValid(saved.subGroupBy, SIDEBAR_GROUP_LABELS, current.subGroupBy),
