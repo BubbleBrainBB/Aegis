@@ -655,7 +655,6 @@ const SessionItem = memo(function SessionItem({
   ) : null;
   const worktreeMarks = (
     <SessionWorktreeMarks
-      session={session}
       worktreeAction={worktreeAction}
       pullRequests={pullRequests}
       onPullRequestsOpenChange={setPullRequestsOpen}

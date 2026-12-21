@@ -363,7 +363,6 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
         <PinFilled role="img" aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
       )}
       <SessionWorktreeMarks
-        session={session}
         worktreeAction={worktreeAction}
         pullRequests={pullRequests}
         onPullRequestsOpenChange={setPullRequestsOpen}
@@ -387,6 +386,7 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
       disabled={menuOpen || pullRequestsOpen}
       side="right"
       sideOffset={8}
+      hoverable
       detail={compact && secondaryText ? { text: secondaryText, tone: attention?.tone ?? 'muted' } : undefined}
       trigger={
         <div
