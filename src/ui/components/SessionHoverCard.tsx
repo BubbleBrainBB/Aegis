@@ -1,8 +1,8 @@
 import { toast } from 'sonner';
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Tooltip as TooltipPrimitive } from '@base-ui-components/react/tooltip';
 import { PreviewCard } from '@base-ui-components/react/preview-card';
-import { FolderClosed, GitBranch, GitFork, Loader2, Monitor } from './icons';
+import { Check, FolderClosed, Folders, GitBranch, GitFork, Loader2, Monitor } from './icons';
 import { useAppStore } from '../store/useAppStore';
 import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStore';
 import { primaryPullRequest } from '../store/useSidebarPullRequests';
@@ -156,16 +156,15 @@ function SessionPullRequestsGlyph({
 }
 
 /**
- * A task row's git marks: a spinner while its worktree moves, then its PRs,
- * or the branch glyph while it runs on an isolated branch with none.
+ * A task row's git marks: a spinner while its worktree moves, then its PRs.
+ * A task with no PR shows nothing here, in a worktree or not: where it runs
+ * is said on its hover card.
  */
 export function SessionWorktreeMarks({
-  session,
   worktreeAction,
   pullRequests,
   onPullRequestsOpenChange,
 }: {
-  session: SessionView;
   worktreeAction: keyof typeof WORKTREE_ACTION_LABELS | null;
   pullRequests?: GitPullRequestSummary[] | null;
   onPullRequestsOpenChange: (open: boolean) => void;
@@ -182,15 +181,71 @@ export function SessionWorktreeMarks({
       ) : null}
       {pullRequests?.length ? (
         <SessionPullRequestsGlyph pullRequests={pullRequests} onOpenChange={onPullRequestsOpenChange} />
-      ) : session.envMode === 'worktree' && session.worktreePath ? (
-        <span
-          className="flex-shrink-0"
-          title={`Runs on an isolated branch${session.associatedWorktreeBranch ? ` · ${session.associatedWorktreeBranch}` : ''}`}
-        >
-          <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" aria-label="Runs on an isolated branch" />
-        </span>
       ) : null}
     </>
+  );
+}
+
+const FOLDER_ROW = 'flex min-w-0 items-start gap-2';
+
+/**
+ * The card's folder line: the project's name, with two folders when the task
+ * runs in a worktree of it. With `path`, resting on it shows the folder the
+ * task works in, and a click copies that path.
+ */
+function SessionFolderRow({ label, inWorktree, path }: { label: string; inWorktree: boolean; path: string | null }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => setCopied(false), [path]);
+
+  const Icon = copied ? Check : inWorktree ? Folders : FolderClosed;
+  const content = (
+    <>
+      <Icon className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+      <span className="min-w-0 flex-1 break-words">{label}</span>
+    </>
+  );
+  if (!path) {
+    return <div className={FOLDER_ROW} data-session-folder={inWorktree ? 'worktree' : 'project'}>{content}</div>;
+  }
+  return (
+    <TooltipPrimitive.Root>
+      <TooltipPrimitive.Trigger
+        delay={150}
+        render={
+          // Not a <button>, and no button role: a press on one inside a hover
+          // popup makes Base UI keep the card open after the pointer has left.
+          <div
+            data-session-folder={inWorktree ? 'worktree' : 'project'}
+            data-session-folder-path={path}
+            className={`${FOLDER_ROW} -mx-1.5 -my-0.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-md px-1.5 py-0.5 transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void navigator.clipboard
+                .writeText(path)
+                .then(() => setCopied(true))
+                .catch(() => toast.error('Unable to copy the path.'));
+            }}
+          >
+            {content}
+          </div>
+        }
+      />
+      <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Positioner side="top" align="start" sideOffset={4} collisionPadding={12} className="z-[96]">
+          <TooltipPrimitive.Popup
+            data-session-folder-tooltip
+            className="max-w-[min(360px,calc(100vw-24px))] break-all rounded-md bg-[var(--tooltip-bg)] px-2.5 py-1.5 text-left font-mono text-[11px] leading-4 text-[var(--tooltip-fg)] shadow-[0_6px_16px_rgba(0,0,0,0.18)]"
+          >
+            {copied ? 'Copied' : path}
+          </TooltipPrimitive.Popup>
+        </TooltipPrimitive.Positioner>
+      </TooltipPrimitive.Portal>
+    </TooltipPrimitive.Root>
   );
 }
 
@@ -205,6 +260,7 @@ export function SessionHoverCard({
   sideOffset,
   trigger,
   detail,
+  hoverable = false,
 }: {
   session: SessionView;
   disabled: boolean;
@@ -213,6 +269,11 @@ export function SessionHoverCard({
   trigger: ReactElement<Record<string, unknown>>;
   /** What a one-line row has no room for: what the task waits for, or the start of its last answer. */
   detail?: { text: string; tone: 'muted' | 'warning' | 'error' };
+  /**
+   * The pointer can move from the row onto the card and use it (copy the
+   * folder's path). Only where the card covers no other row: beside the sidebar.
+   */
+  hoverable?: boolean;
 }) {
   // A follow-up or sub-session names the conversation it came from (also when it is listed apart from it).
   const followUpParentId = useFollowUpStore(s => findProposalForChild(s.proposals, session.id)?.parentSessionId ?? null);
@@ -227,6 +288,10 @@ export function SessionHoverCard({
   const inWorktree = session.envMode === 'worktree' && Boolean(session.worktreePath);
   const projectPath = getSessionProjectPath(session);
   const projectLabel = session.isChat ? 'No project' : projectPath ? getProjectLabel(projectPath) : 'No Project';
+  // The folder the task works in. Another Mac's folders are not paths here, and a chat has no project folder to name.
+  const folderPath = !hoverable || session.device || session.isChat
+    ? null
+    : (inWorktree ? session.worktreePath?.trim() : projectPath) || null;
   // A chat's folder has no branch to look up.
   const branchCwd = session.isChat ? null : getSessionBranchCwd(session);
   const storedWorktreeBranch = session.associatedWorktreeBranch?.trim() || null;
@@ -270,8 +335,8 @@ export function SessionHoverCard({
   };
 
   return (
-    <TooltipPrimitive.Root disableHoverablePopup disabled={disabled} onOpenChange={handleOpenChange}>
-      <TooltipPrimitive.Trigger delay={420} closeDelay={80} render={trigger} />
+    <TooltipPrimitive.Root disableHoverablePopup={!hoverable} disabled={disabled} onOpenChange={handleOpenChange}>
+      <TooltipPrimitive.Trigger delay={420} closeDelay={hoverable ? 150 : 80} render={trigger} />
 
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Positioner
@@ -281,7 +346,7 @@ export function SessionHoverCard({
           collisionPadding={12}
           className="z-[90]"
         >
-          <TooltipPrimitive.Popup data-session-hover-card className="w-max min-w-[224px] max-w-[min(400px,calc(100vw-24px))] rounded-[var(--popover-radius)] border border-[var(--popover-border)] bg-[var(--popover-bg)] px-3 py-2.5 text-left text-[12px] text-[var(--text-secondary)] shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0">
+          <TooltipPrimitive.Popup data-session-hover-card={hoverable ? 'hoverable' : ''} className="w-max min-w-[224px] max-w-[min(400px,calc(100vw-24px))] rounded-[var(--popover-radius)] border border-[var(--popover-border)] bg-[var(--popover-bg)] px-3 py-2.5 text-left text-[12px] text-[var(--text-secondary)] shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0">
             <div className="flex min-w-0 items-baseline gap-3">
               <div className="line-clamp-3 min-w-0 flex-1 break-words text-[13px] font-medium leading-5 text-[var(--text-primary)]">
                 {session.title}
@@ -310,15 +375,10 @@ export function SessionHoverCard({
                   <span className="min-w-0 flex-1 break-words">{session.device.name}</span>
                 </div>
               ) : null}
-              <div className="flex min-w-0 items-start gap-2" title={session.device ? undefined : projectPath || undefined}>
-                <FolderClosed className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" />
-                <span className="min-w-0 flex-1 break-words">{projectLabel}</span>
-              </div>
+              <SessionFolderRow label={projectLabel} inWorktree={inWorktree} path={folderPath} />
               {branch || branchLoading ? (
                 <div className="flex min-w-0 items-start gap-2">
-                  <GitBranch
-                    className={`mt-0.5 h-3.5 w-3.5 flex-shrink-0 ${inWorktree ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}
-                  />
+                  <GitBranch className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)]" />
                   <span className={`min-w-0 flex-1 break-all ${branchLoading ? 'text-[var(--text-muted)]' : ''}`}>
                     {branchLoading ? 'Checking branch…' : branch}
                   </span>
