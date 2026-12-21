@@ -197,7 +197,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-session-hover-card]")?.dataset.sessionHoverCard'),'hoverable','the card stays while the pointer is on it');
   assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-folder]").dataset.sessionFolderPath'),'/projects/coworker','the folder line carries the path of the folder the task works in');
   // The folder line can be used, and says so by the pointer alone: no hint appears however long the pointer rests on it, and the card stays open.
-  await js('window.qaCopied=[];window.qaOpened=[];window.qaMenuItems=null;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.qaCopied.push(text)}}});window.electron.openPath=async folder=>{window.qaOpened.push(folder);return {ok:true}};window.qaSessionMenu=window.electron.showSessionMenu;window.electron.showSessionMenu=async request=>{window.qaMenuItems=request.items.map(item=>item.label);return "copy-cwd"}');
+  await js('window.qaCopied=[];window.qaOpened=[];window.qaMenuItems=null;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.qaCopied.push(text)}}});window.electron.openPath=async folder=>{window.qaOpened.push(folder);return {ok:true}};window.qaSessionMenu=window.electron.showSessionMenu;window.electron.showSessionMenu=async request=>{window.qaMenuItems=request.items.map(item=>item.label);return "copy-cwd"};0');
   const folderLine='document.querySelector("[data-session-hover-card] [data-session-folder]")';
   const folderAt=await js('(()=>{const r='+folderLine+'.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
   const openBeforeFolder=await js('qa.store.getState().activeSessionId');
@@ -220,7 +220,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('window.qaCopied.length'),1,'a click copies nothing');
   assert.equal(await js('!!'+folderLine),true,'the card stays after the click');
   assert.equal(await js('qa.store.getState().activeSessionId'),openBeforeFolder,'neither the menu nor the click opens the task');
-  await js('window.electron.showSessionMenu=window.qaSessionMenu');
+  await js('window.electron.showSessionMenu=window.qaSessionMenu;0');
   win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(cardRow.x+60),y:4});
   await until('!document.querySelector("[data-session-hover-card]")');
   assert.equal(await js(nav('My Tasks')+'.textContent.trim()'),'My Tasks2','the row counts tasks waiting on you');
