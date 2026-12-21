@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Tooltip as TooltipPrimitive } from '@base-ui-components/react/tooltip';
 import { PreviewCard } from '@base-ui-components/react/preview-card';
 import { Check, FolderClosed, Folders, GitBranch, GitFork, Loader2, Monitor } from './icons';
@@ -187,6 +187,7 @@ export function SessionWorktreeMarks({
 }
 
 const FOLDER_ROW = 'flex min-w-0 items-start gap-2';
+const FOLDER_HINT_DELAY_MS = 150;
 
 /**
  * The card's folder line: the project's name, with two folders when the task
@@ -195,12 +196,20 @@ const FOLDER_ROW = 'flex min-w-0 items-start gap-2';
  */
 function SessionFolderRow({ label, inWorktree, path }: { label: string; inWorktree: boolean; path: string | null }) {
   const [copied, setCopied] = useState(false);
+  const [hintShown, setHintShown] = useState(false);
+  const hintTimer = useRef<number | null>(null);
+  const clearHintTimer = () => {
+    if (hintTimer.current === null) return;
+    window.clearTimeout(hintTimer.current);
+    hintTimer.current = null;
+  };
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1500);
     return () => window.clearTimeout(timer);
   }, [copied]);
   useEffect(() => setCopied(false), [path]);
+  useEffect(() => clearHintTimer, []);
 
   const Icon = copied ? Check : inWorktree ? Folders : FolderClosed;
   const content = (
@@ -213,39 +222,54 @@ function SessionFolderRow({ label, inWorktree, path }: { label: string; inWorktr
     return <div className={FOLDER_ROW} data-session-folder={inWorktree ? 'worktree' : 'project'}>{content}</div>;
   }
   return (
-    <TooltipPrimitive.Root>
-      <TooltipPrimitive.Trigger
-        delay={150}
-        render={
-          // Not a <button>, and no button role: a press on one inside a hover
-          // popup makes Base UI keep the card open after the pointer has left.
-          <div
-            data-session-folder={inWorktree ? 'worktree' : 'project'}
-            data-session-folder-path={path}
-            className={`${FOLDER_ROW} -mx-1.5 -my-0.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-md px-1.5 py-0.5 transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]`}
-            onClick={(event) => {
-              event.stopPropagation();
-              void navigator.clipboard
-                .writeText(path)
-                .then(() => setCopied(true))
-                .catch(() => toast.error('Unable to copy the path.'));
-            }}
-          >
-            {content}
-          </div>
-        }
-      />
-      <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Positioner side="top" align="start" sideOffset={4} collisionPadding={12} className="z-[96]">
-          <TooltipPrimitive.Popup
-            data-session-folder-tooltip
-            className="max-w-[min(360px,calc(100vw-24px))] break-all rounded-md bg-[var(--tooltip-bg)] px-2.5 py-1.5 text-left font-mono text-[11px] leading-4 text-[var(--tooltip-fg)] shadow-[0_6px_16px_rgba(0,0,0,0.18)]"
-          >
-            {copied ? 'Copied' : path}
-          </TooltipPrimitive.Popup>
-        </TooltipPrimitive.Positioner>
-      </TooltipPrimitive.Portal>
-    </TooltipPrimitive.Root>
+    <div className="relative">
+      {/*
+        Not a <button>, and no button role: a press on one inside a hover
+        popup makes Base UI keep the card open after the pointer has left.
+      */}
+      <div
+        data-session-folder={inWorktree ? 'worktree' : 'project'}
+        data-session-folder-path={path}
+        className={`${FOLDER_ROW} -mx-1.5 -my-0.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-md px-1.5 py-0.5 transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]`}
+        onMouseEnter={() => {
+          clearHintTimer();
+          hintTimer.current = window.setTimeout(() => {
+            hintTimer.current = null;
+            setHintShown(true);
+          }, FOLDER_HINT_DELAY_MS);
+        }}
+        onMouseLeave={() => {
+          clearHintTimer();
+          setHintShown(false);
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          clearHintTimer();
+          setHintShown(false);
+          void navigator.clipboard
+            .writeText(path)
+            .then(() => setCopied(true))
+            .catch(() => toast.error('Unable to copy the path.'));
+        }}
+      >
+        {content}
+      </div>
+      {/*
+        The path hint is drawn here, inside the card, and is not a Tooltip of
+        its own: Base UI lets one tooltip be open at a time (they share a
+        delay group even without a Provider), so a second one opening closed
+        the card it sat on.
+      */}
+      {hintShown ? (
+        <span
+          role="tooltip"
+          data-session-folder-tooltip
+          className="pointer-events-none absolute bottom-full left-0 z-10 mb-1.5 w-max max-w-full break-all rounded-md bg-[var(--tooltip-bg)] px-2.5 py-1.5 text-left font-mono text-[11px] leading-4 text-[var(--tooltip-fg)] shadow-[0_6px_16px_rgba(0,0,0,0.18)]"
+        >
+          {path}
+        </span>
+      ) : null}
+    </div>
   );
 }
 

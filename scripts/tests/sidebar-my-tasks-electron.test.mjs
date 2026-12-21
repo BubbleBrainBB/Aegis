@@ -196,6 +196,20 @@ app.whenReady().then(async()=>{
   win.webContents.sendInputEvent({type:'mouseMove',...cardAt});await delay(400);
   assert.equal(await js('document.querySelector("[data-session-hover-card]")?.dataset.sessionHoverCard'),'hoverable','the card stays while the pointer is on it');
   assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-folder]").dataset.sessionFolderPath'),'/projects/coworker','the folder line carries the path of the folder the task works in');
+  // Resting on the folder line shows the path and the card stays under it (the hint once closed the card as it opened), so a click after the wait still copies.
+  await js('window.qaCopied=[];Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.qaCopied.push(text)}}})');
+  const folderAt=await js('(()=>{const r=document.querySelector("[data-session-hover-card] [data-session-folder]").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
+  win.webContents.sendInputEvent({type:'mouseMove',...folderAt});
+  await until('!!document.querySelector("[data-session-folder-tooltip]")');await delay(800);
+  assert.equal(await js('document.querySelector("[data-session-hover-card] [data-session-folder-tooltip]")?.textContent'),'/projects/coworker','after a rest the path still shows, on a card that is still open');
+  await shot('sidebar-hover-card-path');
+  const openBeforeCopy=await js('qa.store.getState().activeSessionId');
+  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...folderAt,button:'left',clickCount:1});
+  await until('window.qaCopied.length===1');
+  assert.deepEqual(await js('window.qaCopied'),['/projects/coworker'],'the click copies the path of the folder');
+  await until('!!document.querySelector("[data-session-hover-card] [data-session-folder] svg.tabler-icon-check")');
+  assert.equal(await js('!!document.querySelector("[data-session-hover-card]")'),true,'the card stays after the copy');
+  assert.equal(await js('qa.store.getState().activeSessionId'),openBeforeCopy,'copying does not open the task');
   win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(cardRow.x+60),y:4});
   await until('!document.querySelector("[data-session-hover-card]")');
   assert.equal(await js(nav('My Tasks')+'.textContent.trim()'),'My Tasks2','the row counts tasks waiting on you');
