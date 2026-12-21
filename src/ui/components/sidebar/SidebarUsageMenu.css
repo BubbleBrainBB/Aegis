@@ -52,7 +52,7 @@
   color: var(--warning);
 }
 
-/* Plan rows: agent, plan tier, then one line per limit window. */
+/* Plan rows: agent, then one line per limit window. */
 .usage-plan-head {
   display: flex;
   align-items: center;
@@ -65,51 +65,13 @@
   flex: 0 1 auto;
 }
 
-/* The tier sits on the agent's name, tinted by the provider's own brand. */
-.usage-tier {
-  margin-right: auto;
-  flex-shrink: 0;
-  border-radius: 4px;
-  padding: 0 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 16px;
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
-}
-
-.usage-tier[data-provider='claude'] {
-  color: #b5532f;
-  background: rgba(217, 119, 87, 0.15);
-}
-
-.usage-tier[data-provider='qoder'] {
-  color: #15803d;
-  background: rgba(34, 197, 94, 0.14);
-}
-
-.dark .usage-tier[data-provider='claude'] {
-  color: #e8a083;
-  background: rgba(217, 119, 87, 0.18);
-}
-
-.dark .usage-tier[data-provider='qoder'] {
-  color: #4ade80;
-  background: rgba(34, 197, 94, 0.16);
-}
-
 .usage-plan-head .usage-status {
   margin-left: auto;
 }
 
-.usage-tier + .usage-status,
-.usage-skeleton-tier + .usage-status {
-  margin-left: 0;
-}
-
 .usage-window {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 34px 62px;
+  grid-template-columns: 48px minmax(0, 1fr) 34px 70px;
   align-items: center;
   gap: 8px;
   padding-left: 24px;
@@ -118,6 +80,9 @@
 }
 
 .usage-window-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 
@@ -149,16 +114,25 @@
 .usage-window-pct { color: var(--text-primary); }
 .usage-window-reset { color: var(--text-muted); }
 
-/* A balance line is a window line with the amount where a reset would be. */
+/* A balance line is a window line with the amount, then its unit, where a
+   reset would be. An amount too long for that column widens it on its own
+   line, at the bar's cost, so it never runs into the percentage. */
+.usage-balance {
+  grid-template-columns: 48px minmax(0, 1fr) 34px minmax(70px, max-content);
+}
+
 .usage-balance-value {
-  /* End-aligned as an item, so an unusually long amount grows into the gap, not past the row. */
   justify-self: end;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--text-secondary);
 }
 
-.usage-balance[data-usage-balance='unavailable'] .usage-balance-value {
+.usage-balance-unit {
+  margin-left: 3px;
+}
+
+.usage-balance[data-usage-balance='unavailable'] .usage-balance-amount {
   color: var(--error);
 }
 
@@ -210,7 +184,6 @@
 }
 
 .usage-skeleton-logo { width: 16px; height: 16px; }
-.usage-skeleton-tier { width: 30px; height: 16px; margin-right: auto; }
 .usage-skeleton-end { justify-self: end; }
 
 @keyframes usage-skeleton-pulse {
