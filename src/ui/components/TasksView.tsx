@@ -552,7 +552,7 @@ export function TasksView() {
         <>
           <h1
             className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-primary)]"
-            data-titlebar-seamless={isBoard ? undefined : ''}
+            data-titlebar-seamless
           >
             My Tasks
           </h1>

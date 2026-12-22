@@ -4,7 +4,7 @@
 // zero-match empty state, and `F` / `Shift+F` keyboard shortcut classification.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
-import { createElement } from 'react';
+import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Tooltip } from '@base-ui-components/react/tooltip';
 import type { SessionView } from '../../src/ui/types';
@@ -347,6 +347,18 @@ async function main() {
   assert.equal(afterClear.layout, 'board', 'clearTaskFilters preserves layout');
   assert.equal(afterClear.groupBy, 'state', 'clearTaskFilters preserves grouping');
   assert.equal(afterClear.showEmptyGroups, true, 'clearTaskFilters preserves showEmptyGroups');
+
+  // --- 8. No divider under the title bar, in the list or on the board -------
+  // Server rendering reads a store's initial state; have it read the live one.
+  const useSyncExternalStore = React.useSyncExternalStore;
+  (React as { useSyncExternalStore: typeof React.useSyncExternalStore }).useSyncExternalStore = (subscribe, getSnapshot) =>
+    useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  for (const layout of ['list', 'board'] as const) {
+    useSidebarViewStore.setState({ layout });
+    const html = renderToStaticMarkup(createElement(Tooltip.Provider, null, createElement(TasksView)));
+    assert.ok(html.includes(layout === 'board' ? 'data-task-board' : 'data-task-list'), `${layout} layout renders`);
+    assert.match(html, /<h1[^>]*data-titlebar-seamless/, `${layout} layout marks its title bar seamless`);
+  }
 
   console.log('PASS: My Tasks 2b filter controls, shortcuts, ratios, empty recovery, and Display independence');
 }
