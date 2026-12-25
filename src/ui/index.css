@@ -443,40 +443,64 @@
   font-weight: 600;
 }
 
+/* A task named in the composer or in a sent message: its icon and its whole
+   title, set as part of the line it is in. Inline all the way down, so a title
+   that wraps ends where its last line does and the caret and the next words
+   follow it there; a box would end at the right edge of its widest line. */
 .composer-task-reference {
-  display: inline-block;
-  max-width: 100%;
-  vertical-align: middle;
-  line-height: 1;
   user-select: none;
 }
 
 .task-reference {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: min(100%, 28ch);
-  vertical-align: middle;
   color: inherit;
   font: inherit;
   font-weight: 500;
   text-decoration: none;
+  overflow-wrap: anywhere;
+  position: relative;
+  padding-inline-start: calc(1em + 4px);
 }
 
+/* The icon lies in the padding before the title: as a character of its own it
+   could be left alone at the end of the line above. */
 .task-reference > :first-child {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.15em;
   width: 1em;
   height: 1em;
-  flex: none;
 }
 
 .task-reference-title {
+  white-space: normal;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 0.17em;
+}
+
+/* A page named in a sent message stays on one line, cut short at 28ch in all.
+   The limit sits on the title: a max-width holding a percentage is ignored
+   while the bubble sizes to its content, which left a gap after a cut title. */
+.task-reference[data-page-reference] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0;
+  vertical-align: middle;
+}
+
+.task-reference[data-page-reference] > :first-child {
+  position: static;
+  flex: none;
+}
+
+.task-reference[data-page-reference] .task-reference-title {
+  max-width: calc(28ch - 1em - 4px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 1.45;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-  text-underline-offset: 0.17em;
 }
 
 a.task-reference:hover .task-reference-title,

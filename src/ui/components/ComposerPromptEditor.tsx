@@ -247,9 +247,12 @@ function getCollapsedCaretAnchor(range: Range): CaretAnchor | null {
   }
 
   if (range.startContainer instanceof HTMLElement) {
-    const rectOfNode = (node: Node): DOMRect => {
+    // A task reference can wrap: the caret is by its last line when it follows
+    // one and by its first when it precedes one, not by the box around them all.
+    const rectOfNode = (node: Node, side: 'first' | 'last'): DOMRect => {
       if (node instanceof HTMLElement) {
-        return node.getBoundingClientRect();
+        const rects = node.getClientRects();
+        return rects[side === 'first' ? 0 : rects.length - 1] ?? node.getBoundingClientRect();
       }
       const nodeRange = document.createRange();
       nodeRange.selectNodeContents(node);
@@ -262,13 +265,13 @@ function getCollapsedCaretAnchor(range: Range): CaretAnchor | null {
       return { left: rect.left, top: rect.top, height: rect.height };
     }
     if (before) {
-      const rect = rectOfNode(before);
+      const rect = rectOfNode(before, 'last');
       if (rect.width > 0 || rect.height > 0) {
         return { left: rect.right, top: rect.top, height: rect.height };
       }
     }
     if (after) {
-      const rect = rectOfNode(after);
+      const rect = rectOfNode(after, 'first');
       if (rect.width > 0 || rect.height > 0) {
         return { left: rect.left, top: rect.top, height: rect.height };
       }
