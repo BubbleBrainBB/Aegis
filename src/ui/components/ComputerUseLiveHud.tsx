@@ -32,15 +32,20 @@ export function ComputerUseGrantBadge({
 }
 
 export function ComputerUseLiveHud({
-  sessionId, frame, isForeground, detached, inSidebar = false,
+  sessionId, frame, isForeground, detached, inSidebar = false, hasSidebar = true,
 }: {
   sessionId: string;
   frame: ComputerUseLiveFrame | null;
   isForeground: boolean;
   detached: boolean;
   inSidebar?: boolean;
+  /** False where the conversation has no environment card to move the picture into. */
+  hasSidebar?: boolean;
 }) {
-  const placement = useEnvironmentPanelStore(s => s.computerUsePlacement[sessionId] ?? 'floating');
+  const placement = useEnvironmentPanelStore(s => {
+    const stored = s.computerUsePlacement[sessionId] ?? 'floating';
+    return stored === 'sidebar' && !hasSidebar ? 'floating' : stored;
+  });
   const place = useEnvironmentPanelStore(s => s.placeComputerUse);
   if (!isForeground || detached || !frame?.media || placement === 'hidden' || (placement === 'sidebar') !== inSidebar) return null;
   const open = () => void window.electron.openComputerUsePreview({ sessionId });
@@ -51,7 +56,7 @@ export function ComputerUseLiveHud({
       </button>
       <div className="computer-use-pip-controls">
         <button type="button" title="Move to floating window" aria-label="Move to floating window" onClick={open}><ExternalLink /></button>
-        <button type="button" title={inSidebar ? 'Move to chat' : 'Move to sidebar'} aria-label={inSidebar ? 'Move to chat' : 'Move to sidebar'} onClick={() => place(sessionId, inSidebar ? 'floating' : 'sidebar')}><PanelRight /></button>
+        {hasSidebar ? <button type="button" title={inSidebar ? 'Move to chat' : 'Move to sidebar'} aria-label={inSidebar ? 'Move to chat' : 'Move to sidebar'} onClick={() => place(sessionId, inSidebar ? 'floating' : 'sidebar')}><PanelRight /></button> : null}
         <button type="button" title="Stop Computer Use" aria-label="Stop Computer Use" onClick={() => void window.electron.stopComputerUse(sessionId)}><Square /></button>
         <button type="button" title="Hide picture in picture" aria-label="Hide picture in picture" onClick={() => place(sessionId, 'hidden')}><X /></button>
       </div>

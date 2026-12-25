@@ -300,25 +300,14 @@ export function EnvironmentHub({
   onOpenSources?: (path: string | null) => void;
 }) {
   const prs = useSessionPullRequests(context, git);
-  const mainBotSessionId = useAppStore(s => s.mainBotSessionId === context.sessionId ? context.sessionId : null);
-  // Ignore the previous visit's state until both modes have been reset.
-  // In particular, a persisted overlay must not mount and refresh on entry.
-  const [readyMainBotId, setReadyMainBotId] = useState<string | null>(null);
-  useLayoutEffect(() => {
-    if (mainBotSessionId) {
-      const panel = useEnvironmentPanelStore.getState();
-      if (panel.overlayBySession[mainBotSessionId]) panel.setOverlayOpen(mainBotSessionId, false);
-      if (panel.dockedClosedBySession[mainBotSessionId] === false) panel.setDockedOpen(mainBotSessionId, false);
-    }
-    setReadyMainBotId(mainBotSessionId);
-  }, [mainBotSessionId]);
+  // The main bot's conversation has no environment card and no way into one.
+  const isMainBot = useAppStore(s => Boolean(context.sessionId) && s.mainBotSessionId === context.sessionId);
   // A restored split pane can have an ID before the session list arrives.
-  const enteringMainBot = mainBotSessionId !== null && mainBotSessionId !== readyMainBotId;
-  const panelSessionId = context.session && !enteringMainBot ? context.sessionId : null;
+  const panelSessionId = context.session && !isMainBot ? context.sessionId : null;
   const overlayOpen = useEnvironmentPanelStore(s => !!panelSessionId && !!s.overlayBySession[panelSessionId]);
   const setOverlayOpen = useEnvironmentPanelStore(s => s.setOverlayOpen);
   const dockedClosed = useEnvironmentPanelStore(s => panelSessionId ? s.dockedClosedBySession[panelSessionId] : undefined);
-  const dockedOpen = !!panelSessionId && !(dockedClosed ?? !!mainBotSessionId);
+  const dockedOpen = !!panelSessionId && !dockedClosed;
   const setDockedOpen = useEnvironmentPanelStore(s => s.setDockedOpen);
   const setOpen = (value: boolean) => {
     if (context.sessionId) setOverlayOpen(context.sessionId, value);
@@ -410,7 +399,7 @@ export function EnvironmentHub({
 
   // A plain directory has no Git environment to summarize. Other task
   // sections remain available independently when they contain information.
-  if (!available) return null;
+  if (!available || isMainBot) return null;
 
   const card = open ? (
         <div
