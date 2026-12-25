@@ -131,6 +131,41 @@ app.whenReady().then(async()=>{
   await js(sentLink+'.click()');await delay(100);
   assert.equal(opened,'aegis://sessions/'+A);
 
+  // A long title shows whole and wraps, in the composer and once sent, and what
+  // follows it comes one space after its last character, not after a box around it.
+  const retitle=title=>js('qa.store.setState(s=>({sessions:{...s.sessions,"'+A+'":{...s.sessions["'+A+'"],title:'+JSON.stringify(title)+'}}}))');
+  const longTitle='Keep the whole title of a task in the composer 完整显示任务标题 '.repeat(5)+'x'.repeat(200);
+  const layout=async(scope,label)=>{
+   const seen=await js('('+function(scope){
+    const root=document.querySelector(scope),title=root.querySelector('.task-reference-title');
+    const chars=(node,from,to)=>{const r=document.createRange();r.setStart(node,from);r.setEnd(node,to);return [...r.getClientRects()].pop();};
+    const text=title.firstChild,walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    let next=null;while((next=walk.nextNode())&&(title.contains(next)||!(title.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING)||!next.textContent.trim()));
+    const last=chars(text,text.length-1,text.length),after=chars(next,next.textContent.search(/[^ ]/),next.textContent.search(/[^ ]/)+1),space=chars(next,0,1);
+    const icon=title.previousElementSibling.getBoundingClientRect(),first=chars(text,0,1),box=root.getBoundingClientRect();
+    return {text:title.textContent,lines:title.getClientRects().length,clipped:getComputedStyle(title).overflow!=='visible',gap:after.left-last.right-space.width,drop:Math.abs(after.top-last.top),
+     icon:Math.abs(icon.top+icon.height/2-first.top-first.height/2),over:Math.max(...[...title.getClientRects()].map(r=>r.right))-box.right};
+   }.toString()+')('+JSON.stringify(scope)+')');
+   const detail=label+' '+JSON.stringify(seen);
+   assert.equal(seen.text,longTitle,detail);assert.equal(seen.clipped,false,detail);assert.ok(seen.lines>1,detail);
+   assert.ok(Math.abs(seen.gap)<1.5&&seen.drop<4,detail);assert.ok(seen.icon<6,detail);assert.ok(seen.over<=1,detail);
+  };
+  await retitle(longTitle);
+  await type('aegis://sessions/'+A+' ok');
+  await until('qa.chips().length===1&&qa.chips()[0][1]==='+JSON.stringify(longTitle),'long title in the composer');
+  await layout('[role=textbox]','composer');
+  await snap('3b-long-title');
+  await layout('.user-message-content:has(.task-reference)','sent');
+  await clear();
+  // Right after a wrapped title the caret is on its last line, so Up does not recall an earlier prompt.
+  await type('aegis://sessions/'+A);
+  await until('qa.chips().length===1','reference with nothing after it');
+  await key('Up');
+  assert.deepEqual(await js('qa.chips()'),[[A,longTitle]]);
+  assert.equal(await js('qa.editor().textContent'),longTitle);
+  await clear();
+  await retitle('Sidebar search row');
+
   // Tab picks at once; titles match, and text written without spaces can lead.
   await type('接着#palette');
   await until('qa.rows().length===1','title match');
