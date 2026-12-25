@@ -7,6 +7,8 @@ import Module from 'node:module';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Tooltip } from '@base-ui-components/react/tooltip';
+import type { BotInfo } from '../../src/shared/bots';
+import type { FollowUpProposalView } from '../../src/shared/follow-up';
 import type { SessionView } from '../../src/ui/types';
 import { DEFAULT_SIDEBAR_VIEW } from '../../src/ui/utils/sidebar-view';
 
@@ -360,7 +362,79 @@ async function main() {
     assert.match(html, /<h1[^>]*data-titlebar-seamless/, `${layout} layout marks its title bar seamless`);
   }
 
-  console.log('PASS: My Tasks 2b filter controls, shortcuts, ratios, empty recovery, and Display independence');
+  // --- 9. Display > Agent uses the task's bot in List only ------------------
+  const { useAppStore } = await import('../../src/ui/store/useAppStore');
+  const { useBotStore } = await import('../../src/ui/store/useBotStore');
+  const { useFollowUpStore } = await import('../../src/ui/store/useFollowUpStore');
+  const local = '11111111-0000-0000-0000-000000000000';
+  const remote = `rh-aaaaaaaaaaaa-${local}`;
+  const otherMac = `rh-bbbbbbbbbbbb-${local}`;
+  const shortRemote = 'rh-aaaaaaaaaaaa-b1';
+  const conflictingMac = `rh-cccccccccccc-${local}`;
+  const ids = [
+    local, remote, otherMac, shortRemote, conflictingMac,
+    'started', 'nested', 'delegated', 'child', 'detached', 'plain', 'invalid', 'handoff',
+  ];
+  useAppStore.setState({
+    sessions: Object.fromEntries(ids.map((id) => makeSession(id, id, 'coworker', {
+      provider: 'codex', model: 'test-model',
+      device: id.startsWith('rh-') ? { id: id === conflictingMac ? 'aaaaaaaaaaaa' : id.slice(3, 15), name: 'Mini', online: true } : undefined,
+      handoffSourceProvider: id === 'handoff' ? 'claude' : undefined,
+    }))),
+  });
+  const bots = [
+    { id: 'd', sessionId: 'd-chat', name: 'DiDo', avatarShape: 'cat', avatarColor: 'indigo' },
+    { id: 'b', sessionId: 'b-chat', name: 'Bob', avatarShape: 'egg', avatarColor: 'teal' },
+    { id: 'x', sessionId: 'x-chat', name: 'Invalid', avatarShape: 'circle', avatarColor: 'unavailable' },
+  ] as BotInfo[];
+  const tasks = [
+    [local, 'b'], [remote, 'd'], [shortRemote, 'b'], [conflictingMac, 'd'], ['delegated', 'd'], ['invalid', 'x'],
+  ].map(([sessionId, botId]) => ({ sessionId, botId, givenBy: 'aegis' as const, createdAt: now }));
+  useBotStore.setState({ loaded: true, bots, tasks });
+  const links = [
+    ['nested', 'started'], ['started', 'b-chat'], ['delegated', 'b-chat'],
+    ['child', 'delegated'], ['detached', 'b-chat'], [otherMac, 'b-chat'],
+  ];
+  useFollowUpStore.setState({
+    loaded: true,
+    proposals: Object.fromEntries(links.map(([childSessionId, parentSessionId]) => [childSessionId, {
+      childSessionId, parentSessionId,
+      detachedAt: childSessionId === 'detached' ? now : null, botId: childSessionId === 'delegated' ? 'd' : null,
+    } as FollowUpProposalView])),
+  });
+  useSidebarViewStore.setState(DEFAULT_SIDEBAR_VIEW);
+  const renderTasks = () => renderToStaticMarkup(createElement(TasksView));
+  const rows = (html: string) => Object.fromEntries(html.split(/(?=<div[^>]*data-session-id=")/).slice(1)
+    .map((row) => [row.match(/data-session-id="([^"]+)"/)![1], row]));
+  const list = rows(renderTasks());
+  assert.match(list[local], /aria-label="Bob · Codex"/);
+  assert.match(list[remote], /aria-label="DiDo · Codex"/);
+  assert.match(list[remote], /data-bot-avatar="circle:indigo"[^>]*width:16px;height:16px/);
+  assert.match(list.started, /data-task-bot="b"/);
+  assert.match(list.nested, /data-task-bot="b"/);
+  assert.match(list.delegated, /data-task-bot="d"/);
+  assert.match(list[shortRemote], /aria-label="Bob · Codex"/, 'the host bridge also accepts non-UUID session ids');
+  for (const id of ['plain', 'invalid', 'child', 'detached', otherMac, conflictingMac]) {
+    assert.match(list[id], /data-task-provider[^>]*><img/);
+    assert.doesNotMatch(list[id], /data-task-bot/);
+  }
+  assert.match(list.handoff, /Handoff: Claude Code to Codex/);
+  useBotStore.setState({ tasks: tasks.map((task) => task.sessionId === 'delegated' ? { ...task, botId: 'b' } : task) });
+  assert.match(rows(renderTasks()).delegated, /data-task-bot="b"/, 'current assignment wins over the original delegation');
+  useBotStore.setState({ bots: bots.slice(1), tasks: tasks.filter((task) => task.botId !== 'd') });
+  const afterRemoval = rows(renderTasks());
+  for (const id of ['delegated', 'child', remote]) {
+    assert.match(afterRemoval[id], /data-task-provider[^>]*><img/, 'deleted recipient never becomes the requester');
+  }
+  useSidebarViewStore.setState({ layout: 'board' });
+  const board = renderTasks();
+  assert.match(board, /data-task-board/);
+  assert.match(board, /data-task-provider/);
+  assert.doesNotMatch(board, /data-task-bot/);
+  useSidebarViewStore.setState({ layout: 'list', properties: ['date'] });
+  assert.doesNotMatch(renderTasks(), /data-task-provider|data-task-bot|Handoff:/);
+
+  console.log('PASS: My Tasks filter controls, shortcuts, ratios, empty recovery, Display and list bot avatars');
 }
 
 main().catch((error) => {

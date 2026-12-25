@@ -21,6 +21,8 @@ import {
 } from './ui/dropdown-menu';
 import { MainSheet } from './MainSheet';
 import { TaskDisplayMenu } from './TaskDisplayMenu';
+import { TaskBotAvatar, useTaskListBots } from './TaskBotAvatar';
+import type { BotInfo } from '../../shared/bots';
 import { PROVIDERS } from '../utils/provider';
 import { groupTasks, type TaskGroup } from '../utils/task-groups';
 import { useAppStore } from '../store/useAppStore';
@@ -343,6 +345,7 @@ export function TasksView() {
   const foldSubSessions = useSidebarViewStore((state) => state.foldSubSessions);
   const isBoard = view.layout === 'board';
   const activeFilterCount = (taskFilter !== 'all' ? 1 : 0) + (view.project ? 1 : 0);
+  const botForRow = useTaskListBots(!isBoard && view.properties.includes('agent'), followUpProposals, subSessionParentMap);
   const hasFilters = activeFilterCount > 0;
   const [headerFilterOpen, setHeaderFilterOpen] = useState(false);
   const [inlineFilterOpen, setInlineFilterOpen] = useState(false);
@@ -473,6 +476,7 @@ export function TasksView() {
     withSubSessions(session, 0, key, (row, rowDepth, nest) => (
       <SessionItem
         session={row}
+        bot={botForRow?.(row)}
         state={taskStateOf(row, sources)}
         naturalState={naturalTaskStateOf(row, sources)}
         depth={rowDepth}
@@ -785,6 +789,7 @@ const ROW_INDENT = 24;
 
 const SessionItem = memo(function SessionItem({
   session,
+  bot,
   state,
   naturalState,
   depth,
@@ -797,6 +802,7 @@ const SessionItem = memo(function SessionItem({
   variant,
 }: {
   session: SessionView;
+  bot?: BotInfo;
   state: SidebarSessionState | null;
   /** The state without one set by hand (see TaskStatusMenu). */
   naturalState: SidebarSessionState | null;
@@ -815,6 +821,7 @@ const SessionItem = memo(function SessionItem({
   const { openMenu, menuOpen, worktreeAction } = useSessionActionsMenu(session, nest);
   // The PR list replaces the session preview while it is open.
   const [pullRequestsOpen, setPullRequestsOpen] = useState(false);
+  const [avatarHovered, setAvatarHovered] = useState(false);
   const projectPath = getSessionProjectPath(session);
 
   const attention = state === 'needs-input' ? taskAttention(session) : null;
@@ -856,7 +863,15 @@ const SessionItem = memo(function SessionItem({
   );
   // Only cards name the project; a list row leaves it to the hover card.
   const projectPill = isCard && showProject && projectPath && !session.isChat ? <ProjectChip path={projectPath} /> : null;
-  const providerMark = !properties.includes('agent') ? null : session.handoffSourceProvider ? (
+  const agent = bot && PROVIDERS.find((entry) => entry.id === session.provider);
+  const providerMark = !properties.includes('agent') ? null : bot && agent ? (
+    <TaskBotAvatar
+      bot={bot}
+      agent={agent}
+      onHoverChange={setAvatarHovered}
+      showPreview={avatarHovered && !menuOpen && !pullRequestsOpen}
+    />
+  ) : session.handoffSourceProvider ? (
     <SessionHandoffProviderRoute
       sourceProvider={session.handoffSourceProvider}
       targetProvider={session.provider ?? 'claude'}
@@ -873,7 +888,7 @@ const SessionItem = memo(function SessionItem({
   return (
     <SessionHoverCard
       session={session}
-      disabled={menuOpen || pullRequestsOpen}
+      disabled={menuOpen || pullRequestsOpen || avatarHovered}
       side={isCard ? 'right' : 'bottom'}
       sideOffset={isCard ? 8 : 2}
       trigger={
