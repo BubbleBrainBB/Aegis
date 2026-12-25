@@ -1,9 +1,13 @@
+import { useEffect } from 'react';
+import type { SessionContinuePayload } from '../../shared/types';
 import type { DirectoryReference } from '../../shared/directory-references';
 import { create } from 'zustand';
-import type { Attachment } from '../types';
+import type { AgentProvider, Attachment } from '../types';
 import type { CodexReferencePayload } from '../utils/codex-composer';
 import type { DesignSelectionRef } from '../../shared/types';
 import { sameDesignSelection } from '../../shared/design-selection';
+
+type ContinueSelection = Pick<SessionContinuePayload, 'model' | 'codexReasoningEffort' | 'codexFastMode'>;
 
 /**
  * A composer message captured while the agent was still running a turn.
@@ -15,6 +19,8 @@ import { sameDesignSelection } from '../../shared/design-selection';
  */
 export interface QueuedComposerMessage {
   id: string;
+  /** A bot may have changed its next model while the previous one was still running. */
+  botChoice?: { provider: AgentProvider; selection: ContinueSelection };
   /** Text shown on the chip and used as the transcript user bubble. */
   displayPrompt: string;
   /** Normalized prompt (file mentions resolved) actually sent to the agent. */
@@ -73,6 +79,40 @@ export function releaseQueueFlushOwner(sessionId: string): void {
   const count = (flushOwners.get(sessionId) || 0) - 1;
   if (count > 0) flushOwners.set(sessionId, count);
   else flushOwners.delete(sessionId);
+}
+
+export function useComposerQueueOwner(
+  targetSessionId: string | null | undefined,
+  botModelOwner: string | null | undefined,
+  runtimeProvider: AgentProvider,
+  { model, codexReasoningEffort, codexFastMode }: ContinueSelection,
+) {
+  useEffect(() => {
+    if (!targetSessionId) return;
+    claimQueueFlushOwner(targetSessionId);
+    return () => {
+      if (botModelOwner && model !== undefined) {
+        retainQueuedBotChoice(targetSessionId, runtimeProvider, runtimeProvider === 'codex'
+          ? { model, codexReasoningEffort, codexFastMode }
+          : { model });
+      }
+      releaseQueueFlushOwner(targetSessionId);
+    };
+  }, [targetSessionId, botModelOwner, runtimeProvider, model, codexReasoningEffort, codexFastMode]);
+}
+
+/** Hand the last visible selection to the background flusher for this batch only. */
+export function retainQueuedBotChoice(sessionId: string, provider: AgentProvider, selection: ContinueSelection): void {
+  useComposerQueueStore.setState(state => {
+    const queue = state.queues[sessionId];
+    if (!queue?.length) return state;
+    const items = queue.map(item => ({ ...item, botChoice: { provider, selection } }));
+    return { queues: { ...state.queues, [sessionId]: items } };
+  });
+}
+
+export function queuedBotModel(item: QueuedComposerMessage, provider: AgentProvider | undefined) {
+  return item.botChoice && item.botChoice.provider === provider ? item.botChoice.selection : {};
 }
 
 export function hasQueueFlushOwner(sessionId: string): boolean {

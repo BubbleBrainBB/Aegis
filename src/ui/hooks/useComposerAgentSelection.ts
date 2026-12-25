@@ -1,3 +1,4 @@
+import { resolveBotComposerModel, saveBotComposerModel, useBotComposerChoice } from '../utils/bot-composer-model';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentProvider, ClaudeModelConfig, MimoModelConfig, SettingsTab } from '../types';
@@ -789,6 +790,8 @@ function resolveConfiguredQoderModel(
 
 export function useComposerAgentSelection(input?: {
   selectionKey?: string | null;
+  /** The main conversation or named bot owning this composer. Excludes its tasks. */
+  botModelOwner?: string | null;
   provider?: AgentProvider | null;
   model?: string | null;
   // Accepts the wider access mode (includes 'fullAccess'); normalized internally.
@@ -814,14 +817,25 @@ export function useComposerAgentSelection(input?: {
   const grokModelConfig = useGrokModelConfig();
   const piModelConfig = usePiModelConfig();
   const bubbleModelConfig = useBubbleModelConfig();
-  const qoderModelConfig = useQoderModelConfig();
+  const botModelOwner = input?.botModelOwner;
+  const qoderCatalog = useQoderModelConfig();
+  const qoderModelConfig = useMemo(() => {
+    if (!botModelOwner) return qoderCatalog;
+    // Qoder's process-wide defaultModel can be another thread's current
+    // model. Only isDefault comes from the SDK. Use the same stable default
+    // for the menu description, the selected label and the request.
+    const enabled = qoderCatalog.models.filter(entry => entry.isEnabled !== false);
+    const defaultModel = enabled.find(entry => entry.isDefault)?.value ?? enabled[0]?.value ?? null;
+    return { ...qoderCatalog, defaultModel };
+  }, [botModelOwner, qoderCatalog]);
   const deepseekModelConfig = useDeepseekModelConfig();
   const devinModelConfig = useDevinModelConfig();
   const { config: mimoModelConfig, load: loadMimoModels } = useMimoModelConfig();
   const minimaxModelConfig = useMinimaxModelConfig();
   const antigravityModelConfig = useAntigravityModelConfig();
   const [provider, setProviderState] = useState<AgentProvider>(() => input?.provider || loadPreferredProvider());
-  const [model, setModelState] = useState<string | null>(() => {
+  const [taskModel, setModelState] = useState<string | null>(() => {
+    if (botModelOwner) return null;
     const initialProvider = input?.provider || loadPreferredProvider();
     const explicit = input?.model?.trim() || null;
     if (explicit && (initialProvider !== 'grok' || isGrokModelId(explicit))) return explicit;
@@ -890,85 +904,32 @@ export function useComposerAgentSelection(input?: {
     };
   }, [claudeModelConfig, codexModelConfig, opencodeModelConfig, kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig, devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig]);
 
-  const modelOptions = useMemo<ComposerModelOption[]>(() => {
-    if (provider === 'claude') {
-      const defaultOption: ComposerModelOption = {
-        key: 'claude:official:default',
-        value: '',
-        label: 'Default',
-        description: 'Do not override the default model',
-      };
-      const officialOptions = buildConfiguredClaudeModelValues(claudeModelConfig).map((option) => ({
-        key: `claude:official:${option}`,
-        value: option,
-        label: formatClaudeModelLabel(option, claudeModelConfig.listed),
-      }));
-      return [defaultOption, ...officialOptions];
-    }
-
-    if (provider === 'codex') {
-      return buildCodexModelOptions(codexModelConfig).map((option) => {
-        const meta = codexModelConfig.availableModels.find((entry) => entry.name === option);
-        return {
-          key: `codex:${option}`,
-          value: option,
-          label: formatCodexModelLabel(option, meta?.label),
-        };
-      });
-    }
-
-    if (provider === 'opencode') {
-      return buildOpencodeComposerModelOptions(opencodeModelConfig);
-    }
-
-    if (provider === 'kimi') {
-      return buildKimiModelOptions(kimiModelConfig);
-    }
-
-    if (provider === 'grok') {
-      return buildGrokModelOptions(grokModelConfig);
-    }
-
-    if (provider === 'pi') {
-      return buildPiModelOptions(piModelConfig);
-    }
-
-    if (provider === 'bubble') {
-      return buildBubbleModelOptions(bubbleModelConfig);
-    }
-
-    if (provider === 'qoder') {
-      return buildQoderModelOptions(qoderModelConfig);
-    }
-
-    if (provider === 'deepseek') {
-      return buildDeepseekModelOptions(deepseekModelConfig);
-    }
-
-    if (provider === 'devin') {
-      return buildDevinModelOptions(devinModelConfig);
-    }
-
-    if (provider === 'mimo') {
-      return buildMimoModelOptions(mimoModelConfig);
-    }
-
-    if (provider === 'minimax') {
-      return buildMinimaxModelOptions(minimaxModelConfig);
-    }
-
-    if (provider === 'antigravity') {
-      return buildAntigravityModelOptions(antigravityModelConfig);
-    }
-
-    return [];
-  }, [claudeModelConfig, codexModelConfig, opencodeModelConfig, kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig, devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig, provider]);
+  const modelOptions = allAgentModelOptions[provider];
+  // Resolve synchronously so the first paint and send use the same choice,
+  // even when the same pane is rebound to a different conversation.
+  const botChoice = useBotComposerChoice(botModelOwner, provider);
+  const botModel = useMemo(() => {
+    if (!botModelOwner) return undefined;
+    const configs = {
+      claude: claudeModelConfig, codex: codexModelConfig, opencode: opencodeModelConfig,
+      kimi: kimiModelConfig, grok: grokModelConfig, pi: piModelConfig, bubble: bubbleModelConfig,
+      qoder: qoderModelConfig, deepseek: deepseekModelConfig, devin: devinModelConfig,
+      mimo: mimoModelConfig, minimax: minimaxModelConfig, antigravity: antigravityModelConfig,
+    };
+    return resolveBotComposerModel(
+      provider, botChoice?.model ?? input?.model, modelOptions, configs[provider].defaultModel, qoderModelConfig.models
+    );
+  }, [botModelOwner, botChoice, provider, input?.model, modelOptions, claudeModelConfig, codexModelConfig, opencodeModelConfig,
+    kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig,
+    devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig]);
+  const model = botModel === undefined ? taskModel : botModel;
 
   const resolveModelForProvider = useCallback(
     (
       nextProvider: AgentProvider,
       requestedModel?: string | null
     ): { model: string | null } => {
+      if (botModel !== undefined) return { model: nextProvider === provider ? botModel : null };
       const normalizedRequestedModel = requestedModel?.trim() || null;
       if (nextProvider === 'claude') {
         return { model: resolveConfiguredClaudeModel(normalizedRequestedModel, claudeModelConfig) };
@@ -1058,7 +1019,7 @@ export function useComposerAgentSelection(input?: {
         model: null,
       };
     },
-    [claudeModelConfig, codexModelConfig, opencodeModelConfig, kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig, devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig]
+    [botModel, provider, claudeModelConfig, codexModelConfig, opencodeModelConfig, kimiModelConfig, grokModelConfig, piModelConfig, bubbleModelConfig, qoderModelConfig, deepseekModelConfig, devinModelConfig, mimoModelConfig, minimaxModelConfig, antigravityModelConfig]
   );
 
   const decorateAgentSelection = useCallback(
@@ -1244,7 +1205,7 @@ export function useComposerAgentSelection(input?: {
   }, [input?.model, model, provider, resolveModelForProvider]);
 
   useEffect(() => {
-    if (!grokModelConfig.loaded) {
+    if (botModelOwner || !grokModelConfig.loaded) {
       return;
     }
     const preferredModel = loadPreferredGrokModel();
@@ -1260,7 +1221,7 @@ export function useComposerAgentSelection(input?: {
     if (confirmedModel && confirmedModel !== preferredModel) {
       savePreferredGrokModel(confirmedModel);
     }
-  }, [grokModelConfig]);
+  }, [botModelOwner, grokModelConfig]);
 
   useEffect(() => {
     const normalizedModel = model?.trim() || null;
@@ -1295,6 +1256,7 @@ export function useComposerAgentSelection(input?: {
 
   const selectAgent = useCallback(
     (nextProvider: AgentProvider) => {
+      if (botModelOwner) return;
       savePreferredProvider(nextProvider);
       const nextSelection = decorateAgentSelection({
         provider: nextProvider,
@@ -1304,7 +1266,7 @@ export function useComposerAgentSelection(input?: {
       setModelState(nextSelection.model);
       input?.onSelectionChange?.(nextSelection);
     },
-    [decorateAgentSelection, input?.onSelectionChange, resolveModelForProvider]
+    [botModelOwner, decorateAgentSelection, input?.onSelectionChange, resolveModelForProvider]
   );
 
   // A new-session composer follows preferred-agent changes made elsewhere
@@ -1323,6 +1285,7 @@ export function useComposerAgentSelection(input?: {
 
   const selectModel = useCallback(
     (option: ComposerModelOption, targetProvider: AgentProvider = provider) => {
+      if (botModelOwner && targetProvider !== provider) return;
       if (!option.key.startsWith(`${targetProvider}:`)) {
         console.error('Ignored cross-provider model selection', {
           optionKey: option.key,
@@ -1341,7 +1304,9 @@ export function useComposerAgentSelection(input?: {
       }
       setModelState(nextModel);
 
-      if (targetProvider === 'claude') {
+      if (botModelOwner) {
+        saveBotComposerModel(botModelOwner, nextSelection);
+      } else if (targetProvider === 'claude') {
         savePreferredClaudeModel(nextModel);
       } else if (targetProvider === 'codex') {
         savePreferredCodexModel(nextModel);
@@ -1371,7 +1336,7 @@ export function useComposerAgentSelection(input?: {
 
       input?.onSelectionChange?.(nextSelection);
     },
-    [decorateAgentSelection, input?.onSelectionChange, provider]
+    [botModelOwner, decorateAgentSelection, input?.onSelectionChange, provider]
   );
 
   const selectedModelOption = useMemo(() => {
@@ -1452,7 +1417,7 @@ export function useComposerAgentSelection(input?: {
               : model
       : provider === 'grok'
         ? formatGrokModelLabel(
-            resolveConfiguredGrokModel(null, grokModelConfig) || '',
+            (botModelOwner ? null : resolveConfiguredGrokModel(null, grokModelConfig)) || '',
             grokModelConfig
           ) || 'Grok'
         : 'Default');
@@ -1462,7 +1427,7 @@ export function useComposerAgentSelection(input?: {
     return input?.claudeReasoningEffort || loadPreferredClaudeReasoningEffort(model) || getDefaultClaudeReasoningEffort(model);
   });
 
-  const [codexReasoningEffort, setCodexReasoningEffortState] = useState<CodexReasoningEffort | null>(() => {
+  const [taskCodexReasoningEffort, setCodexReasoningEffortState] = useState<CodexReasoningEffort | null>(() => {
     if (provider !== 'codex' || !model) return null;
     if (input?.codexReasoningEffort) return input.codexReasoningEffort;
     return getDefaultCodexReasoningEffort(codexModelConfig, model) || null;
@@ -1613,7 +1578,7 @@ export function useComposerAgentSelection(input?: {
     [provider, codexModelConfig, model]
   );
 
-  const [codexFastMode, setCodexFastModeState] = useState<boolean>(() => {
+  const [taskCodexFastMode, setCodexFastModeState] = useState<boolean>(() => {
     if (!supportsCodexFastModeCheck || !model) return false;
     if (input?.provider === 'codex' && input.codexFastMode != null) {
       return input.codexFastMode;
@@ -1875,8 +1840,23 @@ export function useComposerAgentSelection(input?: {
     savePreferredBubblePermissionMode(mode);
   }, []);
 
+  // Bot model resolution is synchronous. Derive its controls in the same
+  // render, including on a session switch or a temporary catalog fallback.
+  const botCodex = botModelOwner && provider === 'codex';
+  const picked = botCodex && botChoice?.model === model ? botChoice : null;
+  const sameRow = botCodex && input?.model === model;
+  const effort = picked?.codexReasoningEffort ?? (sameRow ? input?.codexReasoningEffort : null);
+  const supported = codexModelConfig.availableModels.find(entry => entry.name === model)?.supportedReasoningLevels;
+  const codexReasoningEffort = !botCodex ? taskCodexReasoningEffort
+    : effort && (!supported || supported.some(level => level.effort === effort))
+      ? effort : getDefaultCodexReasoningEffort(codexModelConfig, model) ?? null;
+  const codexFastMode = !botCodex ? taskCodexFastMode : supportsCodexFastModeCheck && (
+    picked?.codexFastMode ?? (sameRow ? input?.codexFastMode : null) ?? loadPreferredCodexFastMode(codexModelConfig, model)
+  );
+
   const selectAgentConfiguration = useCallback(
     (change: ComposerAgentConfigurationChange) => {
+      if (botModelOwner && change.provider !== provider) return;
       const resolved = resolveModelForProvider(change.provider);
       const nextModel = resolved.model;
 
@@ -1927,7 +1907,11 @@ export function useComposerAgentSelection(input?: {
           provider: change.provider,
           model: nextModel,
         },
-        change
+        botCodex ? {
+          ...change,
+          codexReasoningEffort: change.codexReasoningEffort ?? codexReasoningEffort ?? undefined,
+          codexFastMode: change.codexFastMode ?? codexFastMode,
+        } : change
       );
 
       // Persist against the resolved TARGET model before React commits the
@@ -1939,6 +1923,10 @@ export function useComposerAgentSelection(input?: {
           savePreferredClaudeReasoningEffort(nextModel, change.claudeReasoningEffort);
         }
       } else if (change.provider === 'codex' && nextModel) {
+        // Adjusting a temporary fallback must not replace a missing pick.
+        if (botModelOwner && (!botChoice || picked)) {
+          saveBotComposerModel(botModelOwner, nextSelection);
+        }
         if (nextSelection.codexReasoningEffort) {
           setCodexReasoningEffortState(nextSelection.codexReasoningEffort);
         }
@@ -1961,12 +1949,19 @@ export function useComposerAgentSelection(input?: {
         }
       }
 
-      savePreferredProvider(change.provider);
+      if (!botModelOwner) savePreferredProvider(change.provider);
       setProviderState(change.provider);
       setModelState(nextModel);
       input?.onSelectionChange?.(nextSelection);
     },
     [
+      botModelOwner,
+      botChoice,
+      picked,
+      botCodex,
+      codexReasoningEffort,
+      codexFastMode,
+      provider,
       bubbleModelConfig.availableModels,
       codexModelConfig,
       decorateAgentSelection,
@@ -1976,9 +1971,16 @@ export function useComposerAgentSelection(input?: {
     ]
   );
 
+  // Omission resumes the row's last model. Empty explicitly requests the agent default.
+  const continueModel = model ?? (botModelOwner ? '' : undefined);
   return {
     provider,
     model,
+    continueSelection: {
+      model: continueModel,
+      codexReasoningEffort: provider === 'codex' ? codexReasoningEffort ?? (botCodex ? '' : undefined) : undefined,
+      codexFastMode: provider === 'codex' ? codexFastMode : undefined,
+    },
     allAgentModelOptions,
     modelValueByProvider,
     modelOptions,

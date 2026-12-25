@@ -1,3 +1,4 @@
+import { MAIN_BOT_ROLE } from '../../shared/main-bot';
 import { mergeDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import type { DesignPromptRef, DesignSelectionRef } from '../../shared/types';
 import { acquireStart, markStartSent, releaseUnsentStart, startLeaseFor, useStartLease } from '../utils/start-lease';
@@ -31,8 +32,7 @@ import { getSessionReferenceCapabilityError, supportsSessionReferences } from '.
 import { useAppStore } from '../store/useAppStore';
 import { useBotStore } from '../store/useBotStore';
 import {
-  claimQueueFlushOwner,
-  releaseQueueFlushOwner,
+  useComposerQueueOwner,
   selectQueuedMessages,
   useComposerQueueStore,
 } from '../store/useComposerQueueStore';
@@ -225,9 +225,6 @@ export function PromptInput({
   const injectedDraftRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
   const targetSessionId = sessionId ?? activeSessionId;
-  const isMainBotConversation = useAppStore((state) => Boolean(targetSessionId) && state.mainBotSessionId === targetSessionId);
-  // A bot is the agent it was made on for good: its composer offers that agent's models only.
-  const isBotConversation = useBotStore((state) => Boolean(targetSessionId) && state.bots.some((bot) => bot.sessionId === targetSessionId));
   const imageStudio = useImageStudioStore(state => targetSessionId ? state.sessions[targetSessionId] || EMPTY_IMAGE_STUDIO : EMPTY_IMAGE_STUDIO);
   // What is selected on this chat's open design canvas; the next message is about it.
   const designSelection = useDesignStore(state => targetSessionId ? state.selections[targetSessionId] : undefined);
@@ -239,6 +236,15 @@ export function PromptInput({
   const activeSession = useAppStore((s) =>
     targetSessionId ? s.sessions[targetSessionId] ?? null : null
   );
+
+  // The session snapshot arrives before sidebar metadata on a cold start.
+  // Once loaded, the live bot list also reflects conversions and removals.
+  const isMainBotConversation = useAppStore((state) => Boolean(targetSessionId) && state.mainBotSessionId === targetSessionId)
+    || activeSession?.botConversationId === MAIN_BOT_ROLE;
+  const namedBotId = useBotStore((state) => state.loaded
+    ? state.bots.find((bot) => bot.sessionId === targetSessionId)?.id
+    : activeSession?.botConversationId);
+  const botModelOwner = isMainBotConversation ? targetSessionId : namedBotId;
 
   const promptHistory = useMemo(
     () => collectPromptHistory(activeSession?.messages ?? []),
@@ -336,6 +342,7 @@ export function PromptInput({
   );
 
   const agentSelection = useComposerAgentSelection({
+    botModelOwner,
     selectionKey: activeSession?.id || targetSessionId || '__composer__',
     provider: activeSession?.provider || null,
     model: activeSession?.model || null,
@@ -1282,7 +1289,7 @@ export function PromptInput({
         directoryReferences: outgoing.directoryReferences?.length ? outgoing.directoryReferences : undefined,
         ...(remoteTarget ? { remoteSettings: remoteSelection.settings } : {}),
         provider: runtimeProvider,
-        model: selectedModel || undefined,
+        ...agentSelection.continueSelection,
         claudeAccessMode:
           runtimeProvider === 'claude'
             ? agentSelection.claudePermissionMode
@@ -1302,12 +1309,6 @@ export function PromptInput({
           runtimeProvider === 'codex'
             ? agentSelection.codexPermissionMode
             : undefined,
-        codexReasoningEffort:
-          runtimeProvider === 'codex'
-            ? agentSelection.codexReasoningEffort || undefined
-            : undefined,
-        codexFastMode:
-          runtimeProvider === 'codex' ? agentSelection.codexFastMode : undefined,
         kimiPermissionMode:
           runtimeProvider === 'kimi' || runtimeProvider === 'grok'
             ? agentSelection.kimiPermissionMode
@@ -1477,15 +1478,7 @@ export function PromptInput({
     useComposerQueueStore.getState().remove(targetSessionId, itemId);
   };
 
-  // While mounted and bound, this composer OWNS the session's queue flush —
-  // the store-level watcher (queue-auto-flush.ts) covers sessions no pane is
-  // showing, with session-sticky config instead of the live composer
-  // selection used here.
-  useEffect(() => {
-    if (!targetSessionId) return;
-    claimQueueFlushOwner(targetSessionId);
-    return () => releaseQueueFlushOwner(targetSessionId);
-  }, [targetSessionId]);
+  useComposerQueueOwner(targetSessionId, botModelOwner, runtimeProvider, agentSelection.continueSelection);
 
   // Auto-flush: when the running turn finishes normally, queued messages are
   // sent as the next turn (in queue order, combined into one dispatch). An
@@ -2234,7 +2227,7 @@ export function PromptInput({
                 modelValue={selectedModel}
                 modelValueByProvider={agentSelection.modelValueByProvider}
                 allAgentModelOptions={agentSelection.allAgentModelOptions}
-                onlyAgent={isBotConversation || isMainBotConversation ? runtimeProvider : undefined}
+                onlyAgent={botModelOwner ? runtimeProvider : undefined}
                 disabled={isBusy}
                 onAgentChange={handleAgentChange}
                 onModelChange={handleModelChange}

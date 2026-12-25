@@ -1,7 +1,7 @@
 import { mergeDirectoryReferences } from '../../shared/directory-references';
 import type { AgentProvider } from '../types';
 import { useAppStore } from '../store/useAppStore';
-import { hasQueueFlushOwner, useComposerQueueStore } from '../store/useComposerQueueStore';
+import { hasQueueFlushOwner, queuedBotModel, useComposerQueueStore } from '../store/useComposerQueueStore';
 import { sendEvent } from '../hooks/useIPC';
 import { sessionContinuePermissions } from '../utils/session-continue-permissions';
 
@@ -63,6 +63,7 @@ function flushIfUnowned(sessionId: string, provider: AgentProvider | undefined):
       attachments: attachments.length > 0 ? attachments : undefined,
       directoryReferences: directories.length ? directories : undefined,
       provider,
+      ...queuedBotModel(items[0], provider),
       ...sessionContinuePermissions(useAppStore.getState().sessions[sessionId] ?? { provider }),
       codexSkills: items.flatMap((item) => item.references.codexSkills ?? []),
       codexMentions: items.flatMap((item) => item.references.codexMentions ?? []),

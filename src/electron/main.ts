@@ -1,3 +1,4 @@
+import { BOT_COMPOSER_MODEL_PREFIX } from '../shared/bots';
 import { setupSessionWindowsIPC, sessionWindows } from './ipc/session-windows';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, Menu, dialog, screen, shell, ipcMain, nativeTheme, powerMonitor, safeStorage, session } from 'electron';
 import { queueSessionLink } from './ipc/session-links';
@@ -1075,7 +1076,18 @@ app.whenReady().then(() => {
   ipcMainOn('renderer-state:set', (_event, key: string, value: string) => {
     if (typeof key !== 'string' || typeof value !== 'string') return;
     const secondary = sessionWindows.get(_event.sender.id);
-    if (secondary) { secondary.rendererState[key] = value; return; }
+    if (key.startsWith(BOT_COMPOSER_MODEL_PREFIX)) {
+      // Only this preference belongs to the conversation even in a detached window.
+      for (const entry of sessionWindows.values()) entry.rendererState[key] = value;
+      for (const win of [mainWindow, ...Array.from(sessionWindows.values(), (entry) => entry.window)]) {
+        if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send('bot-composer-model', key, value);
+        }
+      }
+    } else if (secondary) {
+      secondary.rendererState[key] = value;
+      return;
+    }
     loadRendererState()[key] = value;
     scheduleRendererStateWrite();
   });

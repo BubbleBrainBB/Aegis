@@ -364,6 +364,8 @@ export type SessionRightPanelLiveFields = {
 
 // UI 会话视图状态
 export interface SessionView {
+  /** Identity at hydration, before the sidebar loads. Only a bot's own conversation has one. */
+  botConversationId?: string;
   id: string;
   /** The short number the task is named by (#128); only tasks on this Mac have one. */
   number?: number;

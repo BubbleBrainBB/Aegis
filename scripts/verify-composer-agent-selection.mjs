@@ -52,6 +52,10 @@ const promptInput = read('src/ui/components/PromptInput.tsx');
 assert.ok(
   promptInput.includes('handoffSessionToProvider,\n    setSessionAgentSelection,') &&
   promptInput.includes('onSelectionChange: handleSessionAgentSelectionChange') &&
+    promptInput.includes('...agentSelection.continueSelection,') &&
+    hook.includes('model: continueModel,') &&
+    hook.includes("codexFastMode: provider === 'codex' ? codexFastMode") &&
+    promptInput.includes('botModelOwner,') &&
     promptInput.includes('setSessionAgentSelection(activeSession.id, selection)') &&
     promptInput.includes('onModelChange={handleModelChange}') &&
     (promptInput.match(/codexReasoningEffort:/g) ?? []).length >= 3 &&

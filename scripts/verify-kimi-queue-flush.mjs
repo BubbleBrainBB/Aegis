@@ -18,8 +18,8 @@ assert.ok(
   'store-level flush must defer to a mounted owner and drain atomically'
 );
 assert.ok(
-  !/model:/.test(flusher),
-  'background flush must not carry composer overrides — session-sticky config applies'
+  !/model:/.test(flusher) && flusher.includes('...queuedBotModel(items[0], provider)'),
+  'only an explicit bot queue handoff may override the stored model in a background flush'
 );
 assert.ok(
   flusher.includes("status === 'completed'") && flusher.includes("=== 'running'"),
@@ -28,8 +28,8 @@ assert.ok(
 
 const promptInput = read('src/ui/components/PromptInput.tsx');
 assert.ok(
-  promptInput.includes('claimQueueFlushOwner(targetSessionId)') &&
-    promptInput.includes('releaseQueueFlushOwner(targetSessionId)'),
+  promptInput.includes('useComposerQueueOwner(targetSessionId, botModelOwner, runtimeProvider, agentSelection.continueSelection)') &&
+    read('src/ui/store/useComposerQueueStore.ts').includes('releaseQueueFlushOwner(targetSessionId)'),
   'the mounted composer must claim/release flush ownership for its session'
 );
 
