@@ -1689,6 +1689,8 @@ export interface GitSessionHandoffInput {
 export type SessionTeamMode = 'channel_default' | 'solo' | 'team' | 'manual';
 
 export interface SessionInfo {
+  /** Identity at hydration, before the sidebar loads. Only a bot's own conversation has one. */
+  botConversationId?: string;
   id: string;
   /** The short number the task is named by (#128). Counted on the Mac that runs it, so only its own tasks have one here. */
   number?: number;

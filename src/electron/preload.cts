@@ -503,6 +503,11 @@ contextBridge.exposeInMainWorld('electron', {
       }
       return cache;
     };
+    ipcRenderer.on('bot-composer-model', (_event: unknown, key: string, value: string) => {
+      if (!cache || cache[key] === value) return;
+      cache[key] = value;
+      window.dispatchEvent(new Event('bot-composer-model'));
+    });
     return {
       getItem: (key: string): string | null => {
         const value = load()[key];

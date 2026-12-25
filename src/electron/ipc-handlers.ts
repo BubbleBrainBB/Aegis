@@ -62,7 +62,7 @@ import { designContextText, designEmbeddedResource } from './design/focus';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
 import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, deliverMainBotPending, ensureMainBotSession, handOffMainBot, isMainBotHandingOff, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotHandoffMessage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
-import { isMainBotHandoffPromptMessage, stripMainBotHandoffTurns, type MainBotWaitView } from '../shared/main-bot';
+import { MAIN_BOT_ROLE, isMainBotHandoffPromptMessage, stripMainBotHandoffTurns, type MainBotWaitView } from '../shared/main-bot';
 import { setDesignProjectRoot } from './design/styles';
 import { setDesignAgentNamer, setDesignPromptSource } from './design/tools';
 import { setDesignCanFollowUp, setDesignFollowUp } from './design/project/tools';
@@ -413,7 +413,7 @@ import type {
 } from '../shared/types';
 import { buildSessionUserPromptSummaries } from '../shared/outline-summary';
 import { collectSessionSources, type SessionSourcePreview } from '../shared/session-sources';
-import { isGrokModelId } from '../shared/provider-model';
+import { normalizeCodexFastMode, normalizeProviderModel, resolveContinueModel } from './libs/continue-model';
 import { getProviderService } from './libs/provider/service';
 import { isKimiServerRuntimeConfirmed, warmKimiCapabilityProbe } from './libs/provider/kimi-adapter-facade';
 import { disposeTerminalRuntime, terminalManager } from './libs/terminal-runtime';
@@ -672,10 +672,6 @@ const normalizeCodexReasoningEffort = (
   value?: string | null
 ): import('../shared/types').CodexReasoningEffort | undefined =>
   normalizeCodexReasoningEffortShared(value) ?? undefined;
-
-function normalizeCodexFastMode(value: unknown): boolean {
-  return value === true || value === 1 || value === '1';
-}
 
 function normalizeOpenCodePermissionMode(
   value?: string | null
@@ -1890,17 +1886,6 @@ function getAttachmentSpec(filePath: string): { kind: Attachment['kind']; mimeTy
 
 function normalizeModel(model?: string | null): string | undefined {
   return normalizeClaudeRequestedModel(model);
-}
-
-function normalizeProviderModel(
-  provider: AgentProvider | null | undefined,
-  model?: string | null
-): string | undefined {
-  const normalized = normalizeModel(model);
-  if (provider === 'grok' && normalized && !isGrokModelId(normalized)) {
-    return undefined;
-  }
-  return normalized;
 }
 
 function normalizeBetas(betas?: string[] | null): string[] | undefined {
@@ -10671,10 +10656,15 @@ async function handleClientEvent(
 // Map a stored session row to the renderer-facing SessionInfo shape.
 function buildSessionInfoFromRow(
   row: ReturnType<typeof sessions.listSessions>[number],
-  latestClaudeModelUsage?: ReturnType<typeof sessions.getLatestClaudeModelUsageBySession>[string]
+  latestClaudeModelUsage?: ReturnType<typeof sessions.getLatestClaudeModelUsageBySession>[string],
+  botIds?: ReadonlyMap<string, string>
 ): SessionInfo {
+  const botConversationId = row.session_role === MAIN_BOT_ROLE
+    ? MAIN_BOT_ROLE
+    : botIds ? botIds.get(row.id) : bots()?.ofSession(row.id)?.id;
   return {
     id: row.id,
+    ...(botConversationId ? { botConversationId } : {}),
     title: row.title,
     ...(titlePendingSessions.has(row.id) ? { titlePending: true } : {}),
     status: row.status as SessionInfo['status'],
@@ -10841,8 +10831,9 @@ function handleSessionList(mainWindow: BrowserWindow, replyOnly = false): void {
   const emit = replyOnly ? sendSessionReply : broadcast;
   const rows = sessions.listSessions();
   const latestClaudeModelUsageBySession = sessions.getLatestClaudeModelUsageBySession();
+  const botIds = new Map((bots()?.list() ?? []).map((bot) => [bot.sessionId, bot.id]));
   const sessionInfos: SessionInfo[] = rows.map((row) =>
-    buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id])
+    buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id], botIds)
   );
 
   emit(mainWindow, {
@@ -11627,15 +11618,12 @@ async function handleSessionContinueImpl(
     workflowPrompt,
     attachments,
     provider,
-    model,
     betas,
     claudeAccessMode,
     claudeExecutionMode,
     claudeReasoningEffort,
     codexExecutionMode,
     codexPermissionMode,
-    codexReasoningEffort,
-    codexFastMode,
     codexSkills,
     codexMentions,
     kimiPermissionMode,
@@ -11731,7 +11719,7 @@ async function handleSessionContinueImpl(
   const previousProvider = session.provider || 'claude';
   const nextProvider = provider || previousProvider;
   const sessionAgentId = session.agent_id || null;
-  const nextModel = normalizeProviderModel(nextProvider, model ?? session.model ?? undefined);
+  const { nextModel, nextCodexReasoningEffort, nextCodexFastMode } = resolveContinueModel(nextProvider, payload, session);
   const previousBetas = parseStoredBetas(session.betas);
   const nextBetas = nextProvider === 'claude'
     ? normalizeBetas(betas ?? previousBetas)
@@ -11775,13 +11763,7 @@ async function handleSessionContinueImpl(
     ? normalizeCodexPermissionMode(codexPermissionMode || previousCodexPermissionMode)
     : undefined;
   const previousCodexReasoningEffort = normalizeCodexReasoningEffort(session.codex_reasoning_effort);
-  const nextCodexReasoningEffort = nextProvider === 'codex'
-    ? normalizeCodexReasoningEffort(codexReasoningEffort || previousCodexReasoningEffort)
-    : undefined;
   const previousCodexFastMode = normalizeCodexFastMode(session.codex_fast_mode);
-  const nextCodexFastMode = nextProvider === 'codex'
-    ? normalizeCodexFastMode(codexFastMode ?? previousCodexFastMode)
-    : undefined;
   const planImplementationPrompt =
     nextProvider === 'codex' && nextCodexExecutionMode === 'execute'
       ? maybeBuildPlanImplementationPrompt(effectiveRunnerPrompt, findLatestProposedPlan(historyBeforeContinue))

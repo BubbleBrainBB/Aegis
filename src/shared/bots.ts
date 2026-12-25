@@ -7,6 +7,9 @@
 // opens a work session there (start_session). What it does on a schedule is an
 // automation it runs (the Automations page), each run a task of its own.
 
+// Unlike window layout, the bot's chosen model follows it across windows.
+export const BOT_COMPOSER_MODEL_PREFIX = 'cowork.botComposerModel.';
+
 // Keep the name-based defaults stable as the picker grows. Black is also opt-in.
 const DEFAULT_SHAPES = ['circle', 'squircle', 'blob', 'egg'] as const;
 const DEFAULT_COLORS = ['orange', 'amber', 'green', 'blue', 'purple'] as const;

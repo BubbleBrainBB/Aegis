@@ -3,6 +3,8 @@ import {
   claimQueueFlushOwner,
   hasQueueFlushOwner,
   releaseQueueFlushOwner,
+  queuedBotModel,
+  retainQueuedBotChoice,
   useComposerQueueStore,
 } from '../../src/ui/store/useComposerQueueStore';
 
@@ -36,5 +38,20 @@ assert.deepEqual(
   'queue order preserved'
 );
 assert.equal(useComposerQueueStore.getState().takeAll('s2').length, 0, 'second drain gets nothing');
+
+store.enqueue('bot', item('a'));
+store.enqueue('bot', item('b'));
+store.enqueue('task', item('c'));
+const choice = { model: 'B', codexReasoningEffort: 'high', codexFastMode: false };
+retainQueuedBotChoice('bot', 'codex', choice);
+const batch = store.takeNextBatch('bot');
+assert.equal(batch.length, 2);
+for (const message of batch) {
+  assert.deepEqual(queuedBotModel(message, 'codex'), choice);
+  assert.deepEqual(queuedBotModel(message, 'claude'), {}, 'do not carry a choice across an agent switch');
+}
+assert.deepEqual(queuedBotModel(store.takeNextBatch('task')[0], 'codex'), {}, 'ordinary tasks inherit their session');
+store.enqueue('bot', item('d'));
+assert.deepEqual(queuedBotModel(store.takeNextBatch('bot')[0], 'codex'), {}, 'no choice leaks to another batch');
 
 console.log('kimi-queue-flush store semantics OK');
