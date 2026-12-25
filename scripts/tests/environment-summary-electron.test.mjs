@@ -46,6 +46,7 @@ const {EnvironmentHub}=await import('/src/ui/components/environment/EnvironmentH
 const {useEnvironmentPanelStore}=await import('/src/ui/store/useEnvironmentPanelStore.ts');qa.panelStore=useEnvironmentPanelStore;
 const {useGitEnvironment,gitSignature,gitSignaturesMatch}=await import('/src/ui/components/environment/useGitEnvironment.ts');qa.signaturesMatch=gitSignaturesMatch;
 const {useAppStore}=await import('/src/ui/store/useAppStore.ts');
+qa.app=useAppStore;
 const {useSessionOrganizationStore}=await import('/src/ui/store/useSessionOrganizationStore.ts');
 qa.organization=useSessionOrganizationStore;
 const draft=useAppStore.getState().createDraftSession('/projects/podcast');
@@ -377,6 +378,17 @@ app.whenReady().then(async()=>{
  await js('qa.preferences.setState({reduceMotion:"on"})');await delay(100);
  assert.equal(await js('getComputedStyle(document.querySelector("[data-chat-scroll-container]")).transitionDuration'),'0s');
  assert.equal(await js('getComputedStyle(document.querySelector("[data-environment-panel]")).animationName'),'none');
+ // The main bot's conversation has no Environment button and no card, wide or narrow.
+ const headerState=()=>js('(()=>{const h=document.querySelector("header");return {children:h.children.length,reachable:h.querySelectorAll("button,a,[tabindex],[title]").length}})()');
+ assert.deepEqual(await headerState(),{children:2,reachable:1});
+ await js('qa.app.setState({mainBotSessionId:"third-task"})');await delay(350);
+ assert.deepEqual(await headerState(),{children:1,reachable:0},'the main bot header holds no button, wrapper or tooltip');
+ assert.equal(await panel(),null);assert.equal(await layoutMode(),'overlay','the main bot reserves no card space');await snap('main-bot-wide');
+ await js('qa.panelStore.getState().setOverlayOpen("third-task",true);qa.panelStore.getState().setDockedOpen("third-task",true)');await delay(200);
+ assert.equal(await panel(),null,'a saved open card stays closed for the main bot');
+ await js('qa.setLayoutWidth(1095)');await delay(350);assert.deepEqual(await headerState(),{children:1,reachable:0});assert.equal(await panel(),null,'a narrow pane shows none either');await snap('main-bot-narrow');
+ await js('qa.setSessionId("second-task")');await delay(200);assert.deepEqual(await headerState(),{children:2,reachable:1},'other conversations keep the button');
+ await js('qa.setSessionId("third-task");qa.app.setState({mainBotSessionId:null});qa.panelStore.getState().setOverlayOpen("third-task",false);qa.setLayoutWidth(1600)');await delay(350);assert.equal(await panel(),'pinned','and it is back once the conversation is not the main bot');
  // Clicking Changes again asks for the branch as it is now, not the patch
  // fetched for the first click.
  await js('qa.patchText=qa.patches.before;qa.setDiffProbe(true)');await delay(200);

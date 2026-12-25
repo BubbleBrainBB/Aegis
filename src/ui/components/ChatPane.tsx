@@ -2225,6 +2225,7 @@ export function ChatPane({
               frame={session?.computerUseLive || null}
               isForeground={isActive && activeSessionId === sessionId}
               detached={computerUsePreviewSessionId === sessionId}
+              hasSidebar={!isMainBotPane}
             />
           ) : null}
           {sessionId && showOutline ? (
