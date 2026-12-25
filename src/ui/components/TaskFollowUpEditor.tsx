@@ -204,7 +204,6 @@ export const TaskFollowUpEditor = forwardRef<
 
   return (
     <div className="relative" {...attachmentImport.dropProps} data-composer-drop-zone>
-      {attachmentImport.isImporting && <div role="status" className="px-4 pt-3 text-xs text-[var(--text-muted)]">Adding attachments…</div>}
       {projectFileMentions.hasMentionQuery ? (
         <div className={`absolute inset-x-0 z-40 ${menuPosition}`}>
           <ProjectFileMentionMenu

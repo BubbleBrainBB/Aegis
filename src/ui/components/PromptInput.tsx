@@ -1897,7 +1897,6 @@ export function PromptInput({
               </button>
             </div>
           )}
-          {attachmentImport.isImporting && <div role="status" className="px-5 pt-3 text-xs text-[var(--text-muted)]">Adding attachments…</div>}
           {imageAttachmentsLoading && <span className="sr-only" role="status">Adding selected images…</span>}
           {hasAttachments && (
             <div className="px-5 pt-4">

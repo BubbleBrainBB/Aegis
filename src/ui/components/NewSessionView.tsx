@@ -666,7 +666,6 @@ export function NewSessionView() {
               />
 
               <div {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-new-thread-composer-surface">
-                {attachmentImport.isImporting && <div role="status" className="px-4 pt-3 text-xs text-[var(--text-muted)]">Adding attachments…</div>}
                 {hasAttachments && (
                   <div className="px-4 pt-4">
                     <AttachmentChips
