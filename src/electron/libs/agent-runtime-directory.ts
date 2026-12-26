@@ -17,7 +17,7 @@ import { getGrokRuntimeStatus } from './grok-runtime-status';
 import { DEVIN_DOCS_URL, DEVIN_INSTALL_COMMAND, getDevinRuntimeStatus } from './devin-cli';
 import { getMimoRuntimeStatus, MIMO_DOCS_URL } from './mimo-cli';
 import { getMinimaxRuntimeStatus, MINIMAX_DOCS_URL, MINIMAX_INSTALL_COMMAND } from './minimax-cli';
-import { ANTIGRAVITY_DOCS_URL, getAntigravityRuntimeStatus } from './antigravity-cli';
+import { ANTIGRAVITY_DOCS_URL, ANTIGRAVITY_INSTALL_COMMAND, getAntigravityRuntimeStatus } from './antigravity-cli';
 import { resolvePiAgentDir } from './provider/pi-sdk-loader';
 import { resolveBubbleHome } from './provider/bubble-sdk-loader';
 import { findMachineQoderCli } from './provider/qoder-sdk-loader';
@@ -34,7 +34,13 @@ import {
 // ever names a provider — never a command.
 const PROVIDER_META: Record<
   AgentProvider,
-  { title: string; npmPackage: string | null; docsUrl: string | null }
+  {
+    title: string;
+    npmPackage: string | null;
+    docsUrl: string | null;
+    /** The vendor's own installer, for the user to run in a terminal. */
+    installCommand?: string;
+  }
 > = {
   claude: {
     title: 'Claude Code',
@@ -85,6 +91,7 @@ const PROVIDER_META: Record<
     title: 'Devin',
     npmPackage: null,
     docsUrl: DEVIN_DOCS_URL,
+    installCommand: DEVIN_INSTALL_COMMAND,
   },
   mimo: {
     title: 'MiMo Code',
@@ -95,16 +102,19 @@ const PROVIDER_META: Record<
     title: 'MiniMax Code',
     npmPackage: null,
     docsUrl: MINIMAX_DOCS_URL,
+    installCommand: MINIMAX_INSTALL_COMMAND,
   },
   antigravity: {
     title: 'Antigravity',
     npmPackage: null,
     docsUrl: ANTIGRAVITY_DOCS_URL,
+    installCommand: ANTIGRAVITY_INSTALL_COMMAND,
   },
 };
 
-function installCommandFor(npmPackage: string | null): string | null {
-  return npmPackage ? `npm install -g ${npmPackage}` : null;
+function installCommandFor(provider: AgentProvider): string | null {
+  const { npmPackage, installCommand } = PROVIDER_META[provider];
+  return npmPackage ? `npm install -g ${npmPackage}` : installCommand ?? null;
 }
 
 function entry(
@@ -120,7 +130,7 @@ function entry(
     version: fields.version ?? null,
     summary: fields.summary || defaultSummary(meta.title, state),
     detail: fields.detail ?? null,
-    installCommand: installCommandFor(meta.npmPackage),
+    installCommand: installCommandFor(provider),
     canAutoInstall: meta.npmPackage !== null,
     loginCommand: fields.loginCommand ?? null,
     docsUrl: meta.docsUrl,
@@ -200,8 +210,8 @@ async function probeOpencode(): Promise<AgentRuntimeEntry> {
   return entry('opencode', 'ready', {});
 }
 
-async function probeKimi(): Promise<AgentRuntimeEntry> {
-  const status = await getKimiRuntimeStatus();
+async function probeKimi(force = false): Promise<AgentRuntimeEntry> {
+  const status = await getKimiRuntimeStatus(force);
   if (!status.cliAvailable) {
     return entry('kimi', 'not_installed', {
       detail: 'Install the Kimi CLI so `kimi` is available on PATH, then re-detect.',
@@ -220,8 +230,8 @@ async function probeKimi(): Promise<AgentRuntimeEntry> {
   });
 }
 
-async function probeGrok(): Promise<AgentRuntimeEntry> {
-  const status = await getGrokRuntimeStatus();
+async function probeGrok(force = false): Promise<AgentRuntimeEntry> {
+  const status = await getGrokRuntimeStatus(force);
   if (!status.cliAvailable) {
     return entry('grok', 'not_installed', {
       detail: 'Install the Grok CLI so `grok` is available on PATH, then re-detect.',
@@ -443,8 +453,8 @@ export function probeAgentRuntime(provider: AgentProvider, force = false): Promi
     case 'claude': return probeClaude(force);
     case 'codex': return probeCodex();
     case 'opencode': return probeOpencode();
-    case 'kimi': return probeKimi();
-    case 'grok': return probeGrok();
+    case 'kimi': return probeKimi(force);
+    case 'grok': return probeGrok(force);
     case 'pi': return probePi();
     case 'qoder': return probeQoder();
     case 'bubble': return probeBubble();
@@ -453,6 +463,21 @@ export function probeAgentRuntime(provider: AgentProvider, force = false): Promi
     case 'mimo': return probeMimo(force);
     case 'minimax': return probeMinimax(force);
     case 'antigravity': return probeAntigravity(force);
+  }
+}
+
+/** A check that itself fails is that agent's answer, not an error of the caller. */
+function failedProbe(provider: AgentProvider, error: unknown): AgentRuntimeEntry {
+  return entry(provider, 'error', { detail: error instanceof Error ? error.message : String(error) });
+}
+
+/** "Check again" for one agent: looks past every cache and always answers. */
+export async function checkAgentRuntime(provider: AgentProvider): Promise<AgentRuntimeEntry> {
+  if (!Object.hasOwn(PROVIDER_META, provider)) throw new Error('Unknown agent.');
+  try {
+    return await probeAgentRuntime(provider, true);
+  } catch (error) {
+    return failedProbe(provider, error);
   }
 }
 
@@ -478,10 +503,7 @@ export async function getAgentRuntimeDirectory(force = false): Promise<AgentRunt
       try {
         return await probe;
       } catch (error) {
-        return entry(provider, 'error', {
-          summary: defaultSummary(PROVIDER_META[provider].title, 'error'),
-          detail: error instanceof Error ? error.message : String(error),
-        });
+        return failedProbe(provider, error);
       }
     })
   );

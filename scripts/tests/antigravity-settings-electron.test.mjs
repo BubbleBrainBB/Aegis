@@ -3,11 +3,11 @@ import {mkdtemp,writeFile,rm,mkdir} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 
-// Antigravity on the real Agents grid (Settings) and in the composer's mode
-// picker: what the cell offers when agy is missing, signed out and ready; the
-// setup panel (install command, agy's own sign-in command, the executable
-// override, what agy offers over ACP, the usage notes); and that the mode
-// picker lists exactly the modes agy reported, under agy's own names.
+// Antigravity in the real Providers table (Settings) and in the composer's mode
+// picker: what the row offers when agy is missing, signed out and ready (the
+// install command, agy's own sign-in command, the executable override, what agy
+// offers over ACP, the usage notes); and that the mode picker lists exactly the
+// modes agy reported, under agy's own names.
 // QA_CAPTURE=<dir> saves a screenshot of each state.
 const root=process.cwd();
 await mkdir('.aegis-design-qa',{recursive:true});
@@ -40,9 +40,10 @@ const qa=window.qa={state:'missing',override:null,calls:[],opened:[],notes:ANTIG
  status(){return {...STATES[qa.state],...(qa.override?{cliPathOverride:qa.override,cliPath:qa.override}:{})}},
  modeOptions:catalog=>buildAntigravityPermissionModeOptions(catalog),
  resolveMode:(preferred,catalog)=>resolveAntigravityPermissionMode(preferred,catalog)};
-const entry=()=>{const s=qa.status();return {provider:'antigravity',title:'Antigravity',state:s.ready?'ready':s.authState==='login_required'?'login_required':s.cliAvailable?'error':'not_installed',version:s.cliVersion,summary:s.summary,detail:s.detail,installCommand:null,canAutoInstall:false,loginCommand:s.cliAvailable?s.loginCommand:null,docsUrl:s.docsUrl,checkedAt:Date.now()}};
+const entry=()=>{const s=qa.status();return {provider:'antigravity',title:'Antigravity',state:s.ready?'ready':s.authState==='login_required'?'login_required':s.cliAvailable?'error':'not_installed',version:s.cliVersion,summary:s.summary,detail:s.detail,installCommand:s.installCommand,canAutoInstall:false,loginCommand:s.cliAvailable?s.loginCommand:null,docsUrl:s.docsUrl,checkedAt:Date.now()}};
 const stubs={
  getAgentRuntimeDirectory:async force=>{qa.calls.push('directory:'+Boolean(force));return {checkedAt:Date.now(),readyCount:1,entries:[{provider:'claude',title:'Claude Code',state:'ready',version:'2.1.0',summary:'Claude Code is ready.',detail:null,installCommand:null,canAutoInstall:true,loginCommand:null,docsUrl:null,checkedAt:Date.now()},entry()]}},
+ checkAgentRuntime:async provider=>{qa.calls.push('check:'+provider);return entry()},
  getAntigravityRuntimeStatus:async refresh=>{qa.calls.push('status:'+Boolean(refresh));return qa.status()},
  getAntigravityModelConfig:async()=>{qa.calls.push('catalog');return CATALOG},
  setAntigravityCliPath:async value=>{qa.calls.push('path:'+value);if(value&&!value.startsWith('/opt/'))return {ok:false,message:'No file exists at this path.'};qa.override=value||null;return {ok:true,status:qa.status()}},
@@ -53,7 +54,7 @@ function Modes({catalog,name}){const [mode,setMode]=React.useState('default');re
 function App(){const [round,setRound]=React.useState(0);qa.remount=()=>setRound(n=>n+1);
  return <Tooltip.Provider><div style={{minHeight:'100vh',padding:24,background:'var(--bg-primary)',color:'var(--text-primary)'}}>
   <div style={{display:'flex',gap:24,marginBottom:20}}><Modes name="modes-agy" catalog={CATALOG}/><Modes name="modes-unknown" catalog={null}/></div>
-  <div className="providers-settings" style={{maxWidth:720}}><AgentRuntimeSettings key={round}/></div>
+  <div className="aegis-settings-panel" style={{maxWidth:720}}><div className="providers-settings"><AgentRuntimeSettings key={round}/></div></div>
  </div></Tooltip.Provider>}
 createRoot(document.getElementById('root')).render(<App/>);
 `;
@@ -70,27 +71,27 @@ app.whenReady().then(async()=>{
  const shot=async name=>{if(!process.env.QA_CAPTURE)return;await delay(250);fs.mkdirSync(process.env.QA_CAPTURE,{recursive:true});fs.writeFileSync(path.join(process.env.QA_CAPTURE,name+'.png'),(await win.webContents.capturePage()).toPNG())};
  const click=async selector=>{win.focus();win.webContents.focus();const box=await js('(()=>{const e='+selector+';e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');win.webContents.sendInputEvent({type:'mouseMove',...box});win.webContents.sendInputEvent({type:'mouseDown',...box,button:'left',clickCount:1});win.webContents.sendInputEvent({type:'mouseUp',...box,button:'left',clickCount:1});await delay(120)};
  const type=async text=>{for(const ch of text){win.webContents.sendInputEvent({type:'char',keyCode:ch});}await delay(80)};
- const CELL='document.querySelector("[data-settings-id=\\"Agents:Antigravity\\"]")';
- const PANEL='document.querySelector("[data-testid=antigravity-settings-panel]")';
+ const ROW='document.querySelector("[data-agent=antigravity]")';
  const text=sel=>js('('+sel+')?.innerText||""');
- const state=async name=>{await js('qa.state='+JSON.stringify(name)+';qa.override=null;qa.calls=[];qa.remount()');await until('!!'+CELL,'the Antigravity cell');await delay(120)};
+ const inRow=label=>'[...'+ROW+'.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+')';
+ const commands=()=>js('[...'+ROW+'.querySelectorAll(".agent-command")].map(e=>e.textContent)');
+ const field=label=>js('[...'+ROW+'.querySelectorAll(".agent-field")].find(e=>e.querySelector(".agent-field-label").textContent==='+JSON.stringify(label)+')?.querySelector(".agent-field-value")?.textContent??null');
+ const status=()=>text(ROW+'.querySelector(".agent-status")');
+ const state=async(name,shown)=>{await js('qa.state='+JSON.stringify(name)+';qa.override=null;qa.calls=[];qa.remount()');await delay(120);await until('('+ROW+')?.querySelector(".agent-status").innerText==='+JSON.stringify(shown),'the row saying '+shown)};
+ const openRow=async label=>{await click(inRow(label));await until('!!document.querySelector("[data-testid=antigravity-settings-panel]")','the open row')};
  try{
-  await win.loadURL(process.env.QA_URL);
+  await win.loadURL(process.env.QA_URL);await until('!!window.qa?.remount','the page');
 
-  // agy is not installed: the cell offers setup, the panel says how.
-  await state('missing');
-  assert.equal(await text(CELL+'.querySelector(".agent-cell-action")'),'Set up');
-  assert.ok(await js(CELL+'.classList.contains("is-attention")'));
-  await click(CELL+'.querySelector("button")');
-  await until('!!'+PANEL,'the setup panel');
-  let panel=await text(PANEL);
-  assert.ok(panel.includes('Antigravity CLI (agy) was not found.'));
-  assert.ok(panel.includes('curl -fsSL https://antigravity.google/cli/install.sh | bash'),'the official install command');
-  assert.ok(!panel.includes('Sign in'),'no sign-in step before agy exists');
-  assert.ok(!await js('!!document.querySelector("[data-testid=antigravity-offers]")'),'nothing is listed that agy did not report');
-  await click('[...'+PANEL+'.querySelectorAll("button")].find(b=>b.textContent.includes("Antigravity CLI guide"))');
+  // agy is not installed: the row says how to get it.
+  await state('missing','Not installed');
+  await openRow('Set up');
+  assert.deepEqual(await commands(),['curl -fsSL https://antigravity.google/cli/install.sh | bash'],'the official install command, and no sign-in step before agy exists');
+  assert.ok(!(await js('qa.calls')).includes('catalog'),'agy is not asked for models');
+  assert.equal(await field('Models'),null,'nothing is listed that agy did not report');
+  await click(ROW+'.querySelector(".agent-guide")');
   assert.deepEqual(await js('qa.opened'),['https://antigravity.google/docs/cli']);
-  // The usage notes are always there, word for word from the policy module.
+  // The usage notes are there in every state, word for word from the policy module.
+  await click(inRow('How Aegis uses Antigravity'));
   const notes=await js('[...document.querySelectorAll("[data-testid=antigravity-usage-notes] li")].map(e=>e.innerText)');
   assert.equal(notes.length,await js('qa.notes.length'));
   assert.deepEqual(notes,(await js('qa.notes')).map(n=>n.replaceAll(String.fromCharCode(96),'')),'the notes shown are the policy notes');
@@ -103,60 +104,49 @@ app.whenReady().then(async()=>{
   await shot('missing');
 
   // Installed but signed out: agy's own sign-in command, to run in a terminal.
-  await state('signedOut');
-  assert.equal(await text(CELL+'.querySelector(".agent-cell-action")'),'Sign in');
-  await click(CELL+'.querySelector("button")');
-  await until('!!'+PANEL);
-  panel=await text(PANEL);
-  assert.ok(panel.includes('Antigravity needs sign-in.')&&panel.includes('agy 1.5.14'));
-  assert.ok(await js('[...'+PANEL+'.querySelectorAll(".agent-command code")].some(c=>c.textContent==="/Users/qa/.local/bin/agy acp --login")'),'the sign-in command');
-  assert.ok(panel.includes('keeps the credentials itself'));
-  assert.ok(!panel.includes('install.sh'),'no install step once agy is found');
-  assert.ok(!await js('!!document.querySelector("[data-testid=antigravity-offers]")'),'the catalog is not read while signed out');
-  assert.ok(!(await js('qa.calls')).includes('catalog'));
+  await state('signedOut','Not signed in');
+  await openRow('Sign in');
+  assert.deepEqual(await commands(),['/Users/qa/.local/bin/agy acp --login'],'the sign-in command, and no install step once agy is found');
+  assert.equal(await field('Models'),null);
+  assert.ok(!(await js('qa.calls')).includes('catalog'),'the catalog is not read while signed out');
   await shot('signed-out');
-  // "Check again" asks for a fresh answer and tells the grid.
+  // "Check again" asks for a fresh answer; signed in, the row has nothing left to do and closes its step.
   await js('qa.state="ready";qa.calls=[]');
-  await click('[...'+PANEL+'.querySelectorAll("button")].find(b=>b.textContent.includes("Check again"))');
-  await until('('+PANEL+')?.innerText.includes("Antigravity ACP is ready.")','the refreshed status');
-  assert.ok((await js('qa.calls')).includes('status:true'),'a fresh check, not the cached one');
-  await until('('+CELL+'.querySelector(".agent-cell-action")).innerText==="Ready"','the grid following');
+  await click(inRow('Check again'));
+  await until(ROW+'.querySelector(".agent-status").innerText==="Ready"','the refreshed status');
+  assert.ok((await js('qa.calls')).includes('check:antigravity'),'a fresh check, not the cached one');
+  assert.deepEqual(await commands(),[],'no sign-in step when signed in');
 
-  // Ready: the cell opens the same panel; it lists what agy reported.
-  await state('ready');
-  assert.equal(await text(CELL+'.querySelector(".agent-cell-action")'),'Ready');
-  assert.ok(!await js('!!'+PANEL));
-  await click(CELL+'.querySelector(".agent-cell-name")');
-  await until('!!document.querySelector("[data-testid=antigravity-offers]")','what agy offers');
-  const offers=await text('document.querySelector("[data-testid=antigravity-offers]")');
-  assert.ok(offers.includes('Gemini 4 Neon, Gemini 3.8 Flash'));
-  assert.ok(offers.includes('Default, Accept edits, Auto, Plan'));
-  assert.ok(offers.includes('Log in with Google, Gemini API key'));
-  panel=await text(PANEL);
-  assert.ok(panel.includes('Detected at /Users/qa/.local/bin/agy'));
-  assert.ok(!panel.includes('acp --login')||!panel.includes('Run this in your terminal'),'no sign-in step when signed in');
+  // Ready: the row lists what agy reported.
+  await state('ready','Ready');
+  await openRow('Setup');
+  await until('('+ROW+').innerText.includes("Gemini 4 Neon")','what agy offers');
+  assert.equal(await field('Models'),'Gemini 4 Neon, Gemini 3.8 Flash');
+  assert.equal(await field('Modes'),'Default, Accept edits, Auto, Plan');
+  assert.equal(await field('Version'),'agy 1.5.14');
+  const INPUT='document.querySelector("#antigravity-cli-path")';
+  assert.equal(await js(INPUT+'.placeholder'),'/Users/qa/.local/bin/agy','the detected executable');
   await shot('ready');
 
   // The executable override: a bad path is reported and not saved.
-  const INPUT='document.querySelector("#antigravity-cli-path")';
-  const SAVE='[...'+PANEL+'.querySelectorAll("button")].find(b=>b.textContent==="Save")';
-  assert.ok(await js(SAVE+'.disabled'),'nothing to save yet');
+  const ALERT=ROW+'.querySelector("[role=alert]")';
+  assert.ok(await js(inRow('Save')+'.disabled'),'nothing to save yet');
   await click(INPUT);await type('/nope/agy');
-  await click(SAVE);
-  await until('!!document.querySelector(".antigravity-panel [role=alert]")','the path error');
-  assert.equal(await text('document.querySelector(".antigravity-panel [role=alert]")'),'No file exists at this path.');
+  await click(inRow('Save'));
+  await until('!!'+ALERT,'the path error');
+  assert.equal(await text(ALERT),'No file exists at this path.');
   assert.equal(await js('qa.override'),null);
-  // A good one is saved, shown as the file Aegis runs, and can be cleared.
+  // A good one is saved, and can be cleared.
   await js('(()=>{const e='+INPUT+';const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;set.call(e,"");e.dispatchEvent(new Event("input",{bubbles:true}))})()');
   await click(INPUT);await type('/opt/google/agy');
-  await click(SAVE);
+  await click(inRow('Save'));
   await until('qa.override==="/opt/google/agy"','the saved override');
-  await until('('+PANEL+').innerText.includes("Aegis runs this file as is, with acp.")');
-  assert.ok(!await js('!!document.querySelector(".antigravity-panel [role=alert]")'));
+  await until('!!('+inRow('Detect')+')','the way back to the detected one');
+  assert.ok(!await js('!!'+ALERT));
   await shot('override');
-  await click('[...'+PANEL+'.querySelectorAll("button")].find(b=>b.textContent==="Detect")');
+  await click(inRow('Detect'));
   await until('qa.override===null','the override cleared');
-  assert.equal(await js(INPUT+'.value'),'');
+  await until(INPUT+'.value===""','the empty path');
 
   // The composer's mode picker: exactly agy's modes, with agy's own words.
   assert.deepEqual(await js('qa.modeOptions({modes:[]})'),[{mode:'default',label:'Default',description:'Antigravity asks before edits and commands'}],'before agy has answered: the one mode every session starts in');

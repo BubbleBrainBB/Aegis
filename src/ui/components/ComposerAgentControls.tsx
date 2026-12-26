@@ -10,6 +10,7 @@ import { Check, ChevronDown, ChevronRight, Copy, FastModeIcon, Search, RotateCcw
 import type { AgentProvider } from '../types';
 import type { ComposerModelOption } from '../hooks/useComposerAgentSelection';
 import { PROVIDERS } from '../utils/provider';
+import { composerMenuAgents, useHiddenAgents } from '../utils/composer-agents';
 import type {
   ClaudeReasoningEffort,
   CodexReasoningEffort,
@@ -205,6 +206,7 @@ export function ComposerAgentPicker({
     return map;
   }, [entries]);
   const currentReadiness = readinessByProvider.get(value);
+  const agents = composerMenuAgents(useHiddenAgents(), value);
   const [copiedProvider, setCopiedProvider] = useState<AgentProvider | null>(null);
 
   useEffect(() => {
@@ -261,7 +263,7 @@ export function ComposerAgentPicker({
           sideOffset={8}
           className="z-50 w-[280px] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
         >
-          {PROVIDERS.map((provider) => {
+          {agents.map((provider) => {
             const selected = provider.id === value;
             const readiness = readinessByProvider.get(provider.id);
             const hint = readiness ? readinessHint(readiness) : null;
@@ -1126,6 +1128,8 @@ export function ComposerAgentModelPicker({
     return map;
   }, [entries]);
   const currentReadiness = readinessByProvider.get(agentProvider);
+  const shownAgents = composerMenuAgents(useHiddenAgents(), agentProvider);
+  const agents = onlyAgent ? PROVIDERS.filter(({ id }) => id === onlyAgent) : shownAgents;
 
   const handleAgentAndModelChange = (provider: AgentProvider, option?: ComposerModelOption) => {
     if (provider !== agentProvider) {
@@ -1236,7 +1240,7 @@ export function ComposerAgentModelPicker({
           sideOffset={8}
           className="z-50 w-[220px] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
         >
-          {PROVIDERS.filter((providerItem) => !onlyAgent || providerItem.id === onlyAgent).map((providerItem) => {
+          {agents.map((providerItem) => {
             const provider = providerItem.id;
             const readiness = readinessByProvider.get(provider);
             const hint = readiness ? readinessHint(readiness) : null;

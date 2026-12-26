@@ -80,7 +80,7 @@ import {
   shouldAcceptComputerUseLive,
 } from '../../shared/computer-use';
 import { getMessageContentBlocks } from '../utils/message-content';
-import { loadPreferredProvider } from '../utils/provider';
+import { loadNewTaskProvider } from '../utils/composer-agents';
 import {
   DEFAULT_SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_VERSION,
@@ -686,7 +686,7 @@ function createDraftSessionView(
     channelId: normalizeWorkspaceChannelId(channelId),
     teamMode: options?.teamMode || 'channel_default',
     teamId: options?.teamId || null,
-    provider: options?.provider || loadPreferredProvider(),
+    provider: options?.provider || loadNewTaskProvider(),
     model: options?.model,
     claudeAccessMode: options?.claudeAccessMode,
     claudeExecutionMode: options?.claudeExecutionMode || 'execute',
@@ -2683,6 +2683,16 @@ export const useAppStore = create<Store>()(
     if (!unsent) return get().createDraftSession(cwd, channelId, workspace);
     get().setActiveSession(unsent.id);
     return unsent.id;
+  },
+
+  moveUnsentDraftsOffAgent: (provider) => {
+    const next = loadNewTaskProvider();
+    const { sessions, pendingDraftSessionId, setSessionAgentSelection } = get();
+    for (const session of Object.values(sessions)) {
+      if (!session.isDraft || session.provider !== provider || next === provider) continue;
+      if (session.messages.length > 0 || session.id === pendingDraftSessionId) continue;
+      setSessionAgentSelection(session.id, { provider: next, model: null });
+    }
   },
 
   createDetachedDraftSession: (cwd, title) => {

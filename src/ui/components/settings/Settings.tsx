@@ -10,7 +10,6 @@ import { BotsSettingsContent } from './BotsSettings';
 import { useAppStore } from '../../store/useAppStore';
 import { ClaudeUsageSettingsContent } from './ClaudeUsageSettings';
 import { AgentRuntimeSettings } from './AgentRuntimeSettings';
-import { BubbleProviderSettings } from './BubbleProviderSettings';
 import { BrowserUseSettings } from './BrowserUseSettings';
 import { ComputerUseSettings } from './ComputerUseSettings';
 import { MCP_RUNTIMES, McpSettingsContent } from './McpSettings';
@@ -299,7 +298,7 @@ export function Settings() {
         >
           {/* The MCP page renders its own header (runtime name). */}
           {resolvedActiveSettingsTab !== 'mcp' ? (
-            <header className="mb-10">
+            <header className={resolvedActiveSettingsTab === 'providers' ? 'mb-7' : 'mb-10'}>
               <h1 data-settings-label={activeMeta.title} className="settings-page-title text-[var(--text-primary)]">
                 {activeMeta.title}
               </h1>
@@ -336,8 +335,7 @@ export function Settings() {
           )}
           {resolvedActiveSettingsTab === 'providers' && (
             <div className="providers-settings">
-              <AgentRuntimeSettings />
-              <BubbleProviderSettings revealTarget={target?.tab === 'providers' ? target.id : undefined} />
+              <AgentRuntimeSettings revealTarget={target?.tab === 'providers' ? target : undefined} />
             </div>
           )}
           {resolvedActiveSettingsTab === 'usage' && <ClaudeUsageSettingsContent />}
