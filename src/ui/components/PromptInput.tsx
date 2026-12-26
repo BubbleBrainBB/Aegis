@@ -2,7 +2,7 @@ import { MAIN_BOT_ROLE } from '../../shared/main-bot';
 import { mergeDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import type { DesignPromptRef, DesignSelectionRef } from '../../shared/types';
 import { acquireStart, markStartSent, releaseUnsentStart, startLeaseFor, useStartLease } from '../utils/start-lease';
-import { saveDraftComposer, takeDraftComposer } from '../utils/draft-composer';
+import { clearDraftComposer, draftComposerSent, readDraftComposer, sameDraftComposer, saveDraftComposer, watchSentDraftComposer, type DraftComposerContent } from '../utils/draft-composer';
 import { useImageStudioAttachments } from '../hooks/useImageStudioAttachments';
 import { useImageStudioStore, EMPTY_IMAGE_STUDIO } from '../store/useImageStudioStore';
 import { resolveImageStudioReferences } from '../lib/image-studio';
@@ -19,6 +19,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useCallback,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -207,24 +208,58 @@ export function PromptInput({
       setSessionBubblePermissionMode: s.setSessionBubblePermissionMode,
     }))
   );
-  const [prompt, setPrompt] = useState('');
+  const targetSessionId = sessionId ?? activeSessionId;
+  // What is typed and not sent belongs to its conversation, by session id: a
+  // task, the main bot's or a named bot's own conversation, a draft not started
+  // yet. Two tasks of one bot (or on one agent) are two conversations.
+  const [prompt, setPrompt] = useState(() => readDraftComposer(targetSessionId)?.prompt ?? '');
   // ArrowUp/ArrowDown history navigation. historyNavRef tracks the browsing
   // position + stashed draft; historyAppliedTextRef remembers the last text WE
   // put in the composer, so any user edit detectably exits history mode.
   const historyNavRef = useRef<PromptHistoryNav>(EMPTY_PROMPT_HISTORY_NAV);
   const historyAppliedTextRef = useRef<string | null>(null);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>([]);
-  const hasAttachments = attachments.length > 0 || directoryReferences.length > 0;
-  const [cursorIndex, setCursorIndex] = useState(0);
+  const [attachments, setAttachments] = useState<Attachment[]>(() => readDraftComposer(targetSessionId)?.attachments ?? []);
+  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>(() => readDraftComposer(targetSessionId)?.directoryReferences ?? []);
+  const [cursorIndex, setCursorIndex] = useState(() => prompt.length);
+  // A pane is rebound to another conversation without remounting. The composer
+  // changes hands during that render, so the old conversation's text is never
+  // drawn (or sent) under the new one: it shows the new one's own unsent
+  // content, or nothing. The old one's was kept as it was typed (below).
+  const [draftOwner, setDraftOwner] = useState(targetSessionId ?? null);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  /** The keyboard was in the editor when the pane changed hands: it stays there. */
+  const keepEditorFocusRef = useRef(false);
+  if (draftOwner !== (targetSessionId ?? null)) {
+    keepEditorFocusRef.current = editorRef.current?.hasFocus() ?? false;
+    const unsent = readDraftComposer(targetSessionId);
+    setDraftOwner(targetSessionId ?? null);
+    setPrompt(unsent?.prompt ?? '');
+    setCursorIndex(unsent?.prompt.length ?? 0);
+    setAttachments(unsent?.attachments ?? []);
+    setDirectoryReferences(unsent?.directoryReferences ?? []);
+  }
+  const hasAttachments = attachments.length > 0 || directoryReferences.length > 0;
+  const unsentRef = useRef<DraftComposerContent>({ prompt, attachments, directoryReferences });
+  unsentRef.current = { prompt, attachments, directoryReferences };
+  /** Set when the composer was emptied because its content went out: that content is no draft any more. */
+  const sentRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  // Each conversation gets an editor element of its own (keyed below), so the
+  // browser's undo cannot bring text typed or deleted in one conversation into
+  // another. The new element takes the keyboard when the old one had it.
+  useLayoutEffect(() => {
+    if (!keepEditorFocusRef.current) return;
+    keepEditorFocusRef.current = false;
+    editorRef.current?.focus();
+    editorRef.current?.setCursorIndex(unsentRef.current.prompt.length);
+  }, [draftOwner]);
   const submitInjectedPromptRef = useRef<(text: string, extras?: InjectedPromptExtras) => void>(() => {});
   /** Starts a conversation that has not begun with a message sent from elsewhere; false when this one has begun. */
   const startInjectedDraftRef = useRef<(text: string) => boolean>(() => false);
   /** That message, from when it was put in the composer until it is sent from there. */
   const injectedDraftRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
-  const targetSessionId = sessionId ?? activeSessionId;
   const imageStudio = useImageStudioStore(state => targetSessionId ? state.sessions[targetSessionId] || EMPTY_IMAGE_STUDIO : EMPTY_IMAGE_STUDIO);
   // What is selected on this chat's open design canvas; the next message is about it.
   const designSelection = useDesignStore(state => targetSessionId ? state.selections[targetSessionId] : undefined);
@@ -269,13 +304,15 @@ export function PromptInput({
     setDirectoryReferences(nav.draftDirectories ?? []);
   }, []);
 
-  // Switching sessions exits history mode (restoring the stashed draft);
-  // editing the recalled text exits too, keeping the edit.
+  // Switching sessions ends history mode: the recalled prompt was the old
+  // conversation's, whose own draft (the stashed one) is what was kept for it,
+  // and the composer already holds the new conversation's. Editing the
+  // recalled text exits too, keeping the edit.
   useEffect(() => {
-    exitHistoryBrowse(historyNavRef.current);
-    // A pane can be rebound without remounting. Never carry paths to its next session.
-    setDirectoryReferences([]);
-  }, [exitHistoryBrowse, targetSessionId]);
+    historyNavRef.current = EMPTY_PROMPT_HISTORY_NAV;
+    historyAppliedTextRef.current = null;
+    isComposingRef.current = false;
+  }, [targetSessionId]);
 
   useEffect(() => {
     if (
@@ -639,28 +676,39 @@ export function PromptInput({
     () => isSessionEffectivelyBusy(activeSession?.status, activeSession?.messages ?? []),
     [activeSession?.status, activeSession?.messages]
   );
-  // Each draft has its own composer (keyed in ChatPane): what was typed there
-  // and not sent is kept while another chat is on screen and comes back with
-  // the draft. Runs before the lease below, which takes precedence.
-  const draftComposerKey = activeSession?.isDraft ? activeSession.id : null;
-  const unsentRef = useRef({ prompt, attachments, directoryReferences });
-  unsentRef.current = { prompt, attachments, directoryReferences };
+  // Keeps what this conversation's composer holds, as it changes and once more
+  // when the composer leaves it (another conversation takes the pane, or the
+  // pane closes), so it is there when the conversation is back on screen.
+  // Declared after the history effect above: by now a browse belongs to this
+  // conversation. Runs before the lease below, which takes precedence.
   useEffect(() => {
-    if (!draftComposerKey) return;
-    const unsent = takeDraftComposer(draftComposerKey);
-    if (unsent) {
-      setPrompt(unsent.prompt);
-      setCursorIndex(unsent.prompt.length);
-      setAttachments(unsent.attachments);
-      setDirectoryReferences(unsent.directoryReferences ?? []);
-    }
-    return () => {
-      // A start in progress (or failed) holds its own text; a sent or closed draft keeps nothing.
-      if (startLeaseFor(draftComposerKey)) return;
-      if (!useAppStore.getState().sessions[draftComposerKey]?.isDraft) return;
-      saveDraftComposer(draftComposerKey, unsentRef.current);
+    if (!draftOwner) return;
+    sentRef.current = false;
+    // While a sent message is recalled, the draft is the one set aside for it.
+    const browse = historyNavRef.current;
+    const unsent: DraftComposerContent = browse.index !== null
+      ? { prompt: browse.draft ?? '', attachments: browse.draftAttachments ?? [], directoryReferences: browse.draftDirectories ?? [] }
+      : { prompt, attachments, directoryReferences };
+    const keep = () => {
+      // A start in progress (or failed) holds its own text; a sent, closed or deleted conversation keeps nothing.
+      if (sentRef.current || startLeaseFor(draftOwner) || !useAppStore.getState().sessions[draftOwner]) {
+        clearDraftComposer(draftOwner);
+        return;
+      }
+      saveDraftComposer(draftOwner, unsent);
     };
-  }, [draftComposerKey]);
+    keep();
+    return keep;
+  }, [draftOwner, prompt, attachments, directoryReferences]);
+  // A message of this conversation that went out from a composer no longer on
+  // it (the pane had moved on mid-send): if this one still shows that message, it empties.
+  useEffect(() => {
+    if (!draftOwner) return;
+    return watchSentDraftComposer(draftOwner, (sent) => {
+      if (sameDraftComposer(unsentRef.current, sent)) resetComposer();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftOwner]);
   // A draft's first message stays in the composer, locked, until its
   // conversation exists; a failed start just unlocks it.
   const draftStartLocked = useStartLease(activeSession?.isDraft ? activeSession.id : null, {
@@ -812,6 +860,8 @@ export function PromptInput({
 
 
   const resetComposer = useCallback(() => {
+    sentRef.current = true;
+    if (goalTargetRef.current) clearDraftComposer(goalTargetRef.current);
     setPrompt('');
     setCursorIndex(0);
     setAttachments([]);
@@ -823,6 +873,15 @@ export function PromptInput({
       editorRef.current?.setCursorIndex(0);
     });
   }, []);
+
+  // A send that waited on something may finish after the pane moved on to
+  // another conversation. The composer empties only if it is still the sending
+  // conversation's; otherwise just the copy kept for that conversation goes,
+  // and what is on screen (another conversation's draft) is left alone.
+  const settleSent = useCallback((sentFrom: string | null | undefined, sent: DraftComposerContent) => {
+    if (!sentFrom || (mountedRef.current && goalTargetRef.current === sentFrom)) resetComposer();
+    else draftComposerSent(sentFrom, sent);
+  }, [resetComposer]);
 
   const applyStarterSuggestion = useCallback((text: string) => {
     if (isBusy || prompt.trim() || hasAttachments || reviewComments.length > 0 || designSelection || sessionGoal.drafting) return;
@@ -925,6 +984,9 @@ export function PromptInput({
   const handleSend = async (invertFollowUp = false) => {
     if (remoteOffline) return;
     if (hideLocalControls && directoryReferences.length) { toast.error(REMOTE_DIRECTORY_ERROR); return; }
+    // What goes out, and from which conversation: both fixed before any await.
+    const sent: DraftComposerContent = { prompt, attachments, directoryReferences };
+    const sentFrom = targetSessionId;
     const goalInput = parseGoalInput(prompt, sessionGoal.drafting);
     const isGoal = supportsGoalUI(agentSelection.provider) && goalInput.isGoal;
     if (isGoal && (agentSelection.provider === 'claude' || agentSelection.provider === 'kimi') && isClaudeGoalClearObjective(goalInput.objective) && !hasAttachments) {
@@ -933,7 +995,7 @@ export function PromptInput({
       try {
         if (activeSession && !activeSession.isDraft) await sessionGoal.change({ type: 'clear' });
         sessionGoal.setDraft(false);
-        resetComposer();
+        settleSent(sentFrom, sent);
       } catch (error) { toast.error(error instanceof Error ? error.message : 'Failed to clear goal'); }
       finally { setGoalSubmitting(false); }
       return;
@@ -1064,7 +1126,7 @@ export function PromptInput({
             setSessionCodexExecutionMode(activeSession.id, 'execute');
           }
           sessionGoal.setDraft(false);
-          if (goalTargetRef.current === activeSession.id) resetComposer();
+          settleSent(activeSession.id, sent);
         } catch (error) { toast.error(error instanceof Error ? error.message : 'Failed to set goal'); }
         finally { setGoalSubmitting(false); }
         return;
@@ -1241,7 +1303,7 @@ export function PromptInput({
           ...(outgoingReviewComments.length ? { reviewComments: outgoingReviewComments } : {}),
         });
         useReviewCommentStore.getState().clear(activeSession.id);
-        resetComposer();
+        settleSent(activeSession.id, sent);
         return;
       }
 
@@ -1255,7 +1317,7 @@ export function PromptInput({
         ...(outgoingReviewComments.length ? { reviewComments: outgoingReviewComments } : {}),
       });
       useReviewCommentStore.getState().clear(activeSession.id);
-      resetComposer();
+      settleSent(activeSession.id, sent);
     } finally {
       if (draftStartId) releaseUnsentStart(draftStartId);
     }
@@ -1561,6 +1623,7 @@ export function PromptInput({
   ): Promise<boolean> => {
     if (isBusy || images.length === 0) return false;
 
+    const pastedInto = goalTargetRef.current;
     const created: Attachment[] = [];
     let failed = 0;
     for (const image of images) {
@@ -1580,7 +1643,7 @@ export function PromptInput({
     }
 
     if (created.length > 0) {
-      setAttachments((prev) => {
+      const add = (prev: Attachment[]) => {
         const existingPaths = new Set(prev.map((a) => a.path));
         const next = [...prev];
         for (const a of created) {
@@ -1589,7 +1652,13 @@ export function PromptInput({
           }
         }
         return next;
-      });
+      };
+      if (goalTargetRef.current === pastedInto) setAttachments(add);
+      else if (pastedInto && useAppStore.getState().sessions[pastedInto]) {
+        // The pane moved on while the image was read: it goes with the draft it was pasted into.
+        const kept = readDraftComposer(pastedInto);
+        saveDraftComposer(pastedInto, { prompt: kept?.prompt ?? '', directoryReferences: kept?.directoryReferences, attachments: add(kept?.attachments ?? []) });
+      }
     }
 
     if (failed > 0) {
@@ -1939,6 +2008,7 @@ export function PromptInput({
           )}
 
           <ComposerPromptEditor
+            key={draftOwner ?? 'none'}
             ref={editorRef}
             value={capabilityMenu.displayPrompt}
             cursorIndex={cursorIndex}

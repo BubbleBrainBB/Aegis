@@ -59,7 +59,8 @@ import { buildCodexReferencePayload } from '../utils/codex-composer';
 import { insertProjectFileMention, type ProjectFileSuggestion } from '../utils/project-file-mentions';
 import { buildPromptWithProjectFileMentions } from '../utils/project-file-mention-context';
 import { removeSelectedSlashCommandPrompt } from '../utils/claude-slash';
-import { acquireStart, isStartLocked, markStartSent, releaseUnsentStart, useStartLease } from '../utils/start-lease';
+import { acquireStart, isStartLocked, markStartSent, releaseUnsentStart, startLeaseFor, useStartLease } from '../utils/start-lease';
+import { NEW_TASK_DRAFT, clearDraftComposer, readDraftComposer, saveDraftComposer, type DraftComposerContent } from '../utils/draft-composer';
 
 const NEW_SESSION_COMPOSER = 'new-session';
 
@@ -85,9 +86,11 @@ export function NewSessionView() {
     setShowSettings,
     setActiveSettingsTab,
   } = useAppStore();
-  const [prompt, setPrompt] = useState('');
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>([]);
+  // This page has no conversation behind it yet: what is typed here and not
+  // sent is its own, kept while a task or a bot is on screen and back with the page.
+  const [prompt, setPrompt] = useState(() => readDraftComposer(NEW_TASK_DRAFT)?.prompt ?? '');
+  const [attachments, setAttachments] = useState<Attachment[]>(() => readDraftComposer(NEW_TASK_DRAFT)?.attachments ?? []);
+  const [directoryReferences, setDirectoryReferences] = useState<DirectoryReference[]>(() => readDraftComposer(NEW_TASK_DRAFT)?.directoryReferences ?? []);
   const hasAttachments = attachments.length > 0 || directoryReferences.length > 0;
   // 启动模式 pill：worktree = 提交时先建隔离 worktree
   const [startMode, setStartMode] = useState<'local' | 'worktree'>('local');
@@ -96,9 +99,22 @@ export function NewSessionView() {
   // A message shown again after a failed start keeps the folder it was going
   // to, without changing the last project for new messages.
   const [cwdOverride, setCwdOverride] = useState<string | null>(null);
-  const [cursorIndex, setCursorIndex] = useState(0);
+  const [cursorIndex, setCursorIndex] = useState(() => prompt.length);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const isComposingRef = useRef(false);
+  // Set once the message became a conversation: what the page still shows of it is no draft.
+  const startedRef = useRef(false);
+  useEffect(() => {
+    startedRef.current = false;
+    const unsent: DraftComposerContent = { prompt, attachments, directoryReferences };
+    const keep = () => {
+      // A start in progress (or failed) holds its own text.
+      if (startedRef.current || startLeaseFor(NEW_SESSION_COMPOSER)) clearDraftComposer(NEW_TASK_DRAFT);
+      else saveDraftComposer(NEW_TASK_DRAFT, unsent);
+    };
+    keep();
+    return keep;
+  }, [prompt, attachments, directoryReferences]);
   // The message stays here, locked, until its conversation exists; a failed
   // start just unlocks it. Shown again if this page was away meanwhile.
   const startLocked = useStartLease(NEW_SESSION_COMPOSER, {
@@ -115,6 +131,8 @@ export function NewSessionView() {
       }
     },
     onCreated: () => {
+      startedRef.current = true;
+      clearDraftComposer(NEW_TASK_DRAFT);
       setPrompt('');
       setCursorIndex(0);
       setAttachments([]);
