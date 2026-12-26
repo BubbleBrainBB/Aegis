@@ -54,6 +54,8 @@ export interface ComposerCaretInfo {
 
 export interface ComposerPromptEditorHandle {
   focus: () => void;
+  /** Whether the keyboard is in this editor right now. */
+  hasFocus: () => boolean;
   setCursorIndex: (index: number) => void;
   /** Current caret position and visual-line placement. */
   getCaretInfo: () => ComposerCaretInfo;
@@ -827,6 +829,7 @@ export const ComposerPromptEditor = forwardRef<
       focus: () => {
         editorRef.current?.focus();
       },
+      hasFocus: () => Boolean(editorRef.current) && document.activeElement === editorRef.current,
       setCursorIndex: (index: number) => {
         if (editorRef.current) {
           setCursorIndex(editorRef.current, index);

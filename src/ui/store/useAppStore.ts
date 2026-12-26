@@ -1,5 +1,6 @@
 import { useWorkflowStore } from './useWorkflowStore';
 import { startFailed, startSucceeded } from '../utils/start-lease';
+import { clearDraftComposer } from '../utils/draft-composer';
 import { useFollowUpStore } from './useFollowUpStore';
 import { useBotStore } from './useBotStore';
 import { usePageStore } from './usePageStore';
@@ -1151,6 +1152,8 @@ export const useAppStore = create<Store>()(
         streamDeltaCoalescer.discardSession(event.payload.sessionId);
         useWidgetDraftStore.getState().clear(event.payload.sessionId);
         useDesignDraftStore.getState().clear(event.payload.sessionId);
+        // What was typed for it and never sent goes with it.
+        clearDraftComposer(event.payload.sessionId);
         handleSessionDeleted(event.payload.sessionId, set, get);
         break;
 

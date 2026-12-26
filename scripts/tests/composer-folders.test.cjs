@@ -188,3 +188,64 @@ test('composer drop → native import, draft/queue/restore, local dispatch and r
   assert.match(errors.at(-1).message, /changed or is inaccessible/);
   assert.equal(calls.length, 3, 'do not rewrite history for a replaced folder');
 });
+
+test('each conversation keeps its own unsent composer content', () => {
+  const drafts = require('../../src/ui/utils/draft-composer');
+  const file = (name) => ({ id: name, path: `/tmp/${name}`, name, size: 1, mimeType: 'text/plain', kind: 'file' });
+  const notes = file('notes.txt');
+  const folder = { id: 'dir', path: '/projects/assets', name: 'assets' };
+
+  // Two tasks of one bot are two conversations; neither sees the other's.
+  drafts.saveDraftComposer('task-a', { prompt: 'for A', attachments: [notes], directoryReferences: [folder] });
+  drafts.saveDraftComposer('task-b', { prompt: 'for B', attachments: [] });
+  assert.equal(drafts.readDraftComposer('task-a').prompt, 'for A');
+  assert.deepEqual(drafts.readDraftComposer('task-a').attachments, [notes]);
+  assert.deepEqual(drafts.readDraftComposer('task-a').directoryReferences, [folder]);
+  assert.equal(drafts.readDraftComposer('task-b').prompt, 'for B');
+  assert.deepEqual(drafts.readDraftComposer('task-b').attachments, []);
+  assert.equal(drafts.readDraftComposer('main-bot'), undefined);
+  assert.equal(drafts.readDraftComposer(null), undefined);
+  // Reading does not hand the content over: it is still there for the next visit.
+  assert.equal(drafts.readDraftComposer('task-a').prompt, 'for A');
+
+  // What was kept is a copy of the list: adding a file to the composer later does not change it.
+  const live = [notes];
+  drafts.saveDraftComposer('task-c', { prompt: '', attachments: live });
+  live.push(file('later.txt'));
+  assert.equal(drafts.readDraftComposer('task-c').attachments.length, 1);
+
+  // An emptied composer keeps nothing.
+  drafts.saveDraftComposer('task-b', { prompt: '', attachments: [], directoryReferences: [] });
+  assert.equal(drafts.readDraftComposer('task-b'), undefined);
+
+  // A send that finished off screen removes only the message that was sent.
+  const sent = drafts.readDraftComposer('task-a');
+  drafts.draftComposerSent('task-c', sent);
+  assert.equal(drafts.readDraftComposer('task-c').attachments.length, 1, 'another conversation is left alone');
+  drafts.saveDraftComposer('task-a', { ...sent, prompt: 'for A, and more typed since' });
+  drafts.draftComposerSent('task-a', sent);
+  assert.equal(drafts.readDraftComposer('task-a').prompt, 'for A, and more typed since', 'words typed since the send stay');
+  drafts.saveDraftComposer('task-a', { ...sent, attachments: [notes, file('added.txt')] });
+  drafts.draftComposerSent('task-a', sent);
+  assert.equal(drafts.readDraftComposer('task-a').attachments.length, 2, 'a file added since the send stays');
+  drafts.saveDraftComposer('task-a', sent);
+  // A composer showing that conversation again hears of it; one showing another does not.
+  const heard = [];
+  const stopA = drafts.watchSentDraftComposer('task-a', (message) => heard.push(['a', message.prompt]));
+  const stopC = drafts.watchSentDraftComposer('task-c', (message) => heard.push(['c', message.prompt]));
+  drafts.draftComposerSent('task-a', { ...sent, attachments: [...sent.attachments] });
+  assert.equal(drafts.readDraftComposer('task-a'), undefined, 'the sent message itself goes');
+  assert.deepEqual(heard, [['a', 'for A']]);
+  stopA(); stopC();
+  drafts.draftComposerSent('task-a', sent);
+  assert.equal(heard.length, 1, 'a composer that left no longer hears');
+  assert.equal(drafts.sameDraftComposer(sent, { ...sent, directoryReferences: [] }), false);
+  assert.equal(drafts.sameDraftComposer({ prompt: 'x', attachments: [] }, { prompt: 'x', attachments: [], directoryReferences: [] }), true);
+
+  drafts.saveDraftComposer(drafts.NEW_TASK_DRAFT, { prompt: 'a new task', attachments: [] });
+  assert.equal(drafts.readDraftComposer(drafts.NEW_TASK_DRAFT).prompt, 'a new task');
+  drafts.clearDraftComposer(drafts.NEW_TASK_DRAFT);
+  drafts.clearDraftComposer('task-c');
+  assert.equal(drafts.readDraftComposer(drafts.NEW_TASK_DRAFT), undefined);
+  assert.equal(drafts.readDraftComposer('task-c'), undefined);
+});
