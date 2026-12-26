@@ -28,11 +28,11 @@ async function getKimiVersion(binaryPath: string): Promise<string | null> {
 const STATUS_CACHE_TTL_MS = 10_000;
 let statusCache: { status: KimiRuntimeStatus; fetchedAt: number } | null = null;
 
-export async function getKimiRuntimeStatus(): Promise<KimiRuntimeStatus> {
+export async function getKimiRuntimeStatus(force = false): Promise<KimiRuntimeStatus> {
   // Turn starts gate on this per send — cache briefly so a turn does not pay
   // repeated probe spawns (and legacy machines don't pay the 5s auth
   // handshake per message).
-  if (statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
+  if (!force && statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
     return statusCache.status;
   }
   const status = await computeKimiRuntimeStatus();

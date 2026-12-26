@@ -218,7 +218,7 @@ assert.ok(
 // required): registry-backed CRUD over ~/.bubble/config.json + a panel on the
 // providers tab.
 const bubbleSettings = read('src/electron/libs/bubble-settings.ts');
-const settingsPage = read('src/ui/components/settings/Settings.tsx');
+const settingsPage = read('src/ui/components/settings/AgentRuntimeSettings.tsx');
 assert.ok(
   bubbleSettings.includes('getBubbleProvidersConfig') &&
     bubbleSettings.includes('setBubbleProviderKey') &&
@@ -230,7 +230,7 @@ assert.ok(
 assert.ok(
   read('src/electron/ipc-handlers.ts').includes("ipcMainHandle('set-bubble-provider-key'") &&
     preload.includes('getBubbleProvidersConfig') &&
-    settingsPage.includes('BubbleProviderSettings'),
+    settingsPage.includes('<BubbleProviderSettings '),
   'Bubble provider keys must be configurable from the settings page over IPC'
 );
 

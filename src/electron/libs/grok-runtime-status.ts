@@ -196,7 +196,12 @@ let inflight: Promise<GrokRuntimeStatus> | null = null;
  * so one glance at the composer cannot fan out into several CLI spawns
  * competing for the same machine.
  */
-export async function getGrokRuntimeStatus(): Promise<GrokRuntimeStatus> {
+export async function getGrokRuntimeStatus(force = false): Promise<GrokRuntimeStatus> {
+  if (force) {
+    // A probe already under way may predate the sign-in this check is about.
+    await inflight?.catch(() => {});
+    statusCache = null;
+  }
   if (statusCache && Date.now() - statusCache.fetchedAt < STATUS_CACHE_TTL_MS) {
     return statusCache.status;
   }

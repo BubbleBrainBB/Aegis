@@ -727,6 +727,8 @@ export interface AppActions {
     channelId?: string | null,
     workspace?: { projectCwd?: string | null }
   ) => string;
+  /** The agent was taken out of the composer's menu: unsent new tasks on it start on one that shows. */
+  moveUnsentDraftsOffAgent: (provider: AgentProvider) => void;
   createDetachedDraftSession: (cwd?: string | null, title?: string) => string;
   createDraftSession: (
     cwd?: string | null,

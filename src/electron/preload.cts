@@ -503,11 +503,14 @@ contextBridge.exposeInMainWorld('electron', {
       }
       return cache;
     };
-    ipcRenderer.on('bot-composer-model', (_event: unknown, key: string, value: string) => {
-      if (!cache || cache[key] === value) return;
-      cache[key] = value;
-      window.dispatchEvent(new Event('bot-composer-model'));
-    });
+    // Values every window shares (see renderer-state:set in main.ts).
+    for (const channel of ['bot-composer-model', 'composer-hidden-agents']) {
+      ipcRenderer.on(channel, (_event: unknown, key: string, value: string) => {
+        if (!cache || cache[key] === value) return;
+        cache[key] = value;
+        window.dispatchEvent(new Event(channel));
+      });
+    }
     return {
       getItem: (key: string): string | null => {
         const value = load()[key];
@@ -985,6 +988,9 @@ contextBridge.exposeInMainWorld('electron', {
   // 本机 agent 运行时检测
   getAgentRuntimeDirectory: (force?: boolean) => {
     return ipcRenderer.invoke('get-agent-runtime-directory', force);
+  },
+  checkAgentRuntime: (provider: string) => {
+    return ipcRenderer.invoke('check-agent-runtime', provider);
   },
   installAgentRuntime: (provider: string) => {
     return ipcRenderer.invoke('install-agent-runtime', provider);

@@ -1,6 +1,6 @@
 import { resolveBotComposerModel, saveBotComposerModel, useBotComposerChoice } from '../utils/bot-composer-model';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentProvider, ClaudeModelConfig, MimoModelConfig, SettingsTab } from '../types';
 import {
   resolveConfirmedListedPreference,
@@ -37,6 +37,7 @@ import {
   savePreferredAntigravityPermissionMode,
 } from '../utils/antigravity-permission';
 import { loadPreferredProvider, PREFERRED_PROVIDER_EVENT, savePreferredProvider } from '../utils/provider';
+import { loadNewTaskProvider, useHiddenAgents } from '../utils/composer-agents';
 import {
   canonicalizeClaudeModel,
   buildClaudeModelOptions,
@@ -833,10 +834,10 @@ export function useComposerAgentSelection(input?: {
   const { config: mimoModelConfig, load: loadMimoModels } = useMimoModelConfig();
   const minimaxModelConfig = useMinimaxModelConfig();
   const antigravityModelConfig = useAntigravityModelConfig();
-  const [provider, setProviderState] = useState<AgentProvider>(() => input?.provider || loadPreferredProvider());
+  const [provider, setProviderState] = useState<AgentProvider>(() => input?.provider || loadNewTaskProvider());
   const [taskModel, setModelState] = useState<string | null>(() => {
     if (botModelOwner) return null;
-    const initialProvider = input?.provider || loadPreferredProvider();
+    const initialProvider = input?.provider || loadNewTaskProvider();
     const explicit = input?.model?.trim() || null;
     if (explicit && (initialProvider !== 'grok' || isGrokModelId(explicit))) return explicit;
     // Draft/new sessions often have no model field yet — seed from preferred
@@ -1158,7 +1159,7 @@ export function useComposerAgentSelection(input?: {
   const selectionKey = input?.selectionKey ?? '__default__';
   if (appliedSelectionKey !== selectionKey) {
     setAppliedSelectionKey(selectionKey);
-    const nextProvider = input?.provider || loadPreferredProvider();
+    const nextProvider = input?.provider || loadNewTaskProvider();
     const nextSelection = resolveModelForProvider(nextProvider, input?.model);
     setProviderState(nextProvider);
     setModelState(nextSelection.model);
@@ -1273,15 +1274,31 @@ export function useComposerAgentSelection(input?: {
   // (first-run setup picks one while this composer is already mounted).
   // Session composers pass an explicit provider and keep it.
   const followsPreferredProvider = !input?.provider;
+  const hiddenAgents = useHiddenAgents();
   useEffect(() => {
     if (!followsPreferredProvider) return;
     const handle = (event: Event) => {
       const next = (event as CustomEvent<AgentProvider>).detail;
-      if (next && next !== provider) selectAgent(next);
+      if (next && next !== provider && !hiddenAgents.has(next)) selectAgent(next);
     };
     window.addEventListener(PREFERRED_PROVIDER_EVENT, handle);
     return () => window.removeEventListener(PREFERRED_PROVIDER_EVENT, handle);
-  }, [followsPreferredProvider, provider, selectAgent]);
+  }, [followsPreferredProvider, hiddenAgents, provider, selectAgent]);
+
+  // It also leaves an agent that gets hidden, and returns to the last one used
+  // when that one shows again. Neither is a pick, so nothing is saved.
+  const standsIn = useRef(followsPreferredProvider && provider !== loadPreferredProvider() ? provider : null);
+  useEffect(() => {
+    if (!followsPreferredProvider || botModelOwner) return;
+    if (!hiddenAgents.has(provider) && standsIn.current !== provider) return;
+    const next = loadNewTaskProvider();
+    standsIn.current = next === loadPreferredProvider() ? null : next;
+    if (next === provider) return;
+    setProviderState(next);
+    setModelState(resolveModelForProvider(next).model);
+    // Only a change of what is shown moves the composer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenAgents]);
 
   const selectModel = useCallback(
     (option: ComposerModelOption, targetProvider: AgentProvider = provider) => {

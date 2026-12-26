@@ -1,4 +1,5 @@
 import { BOT_COMPOSER_MODEL_PREFIX } from '../shared/bots';
+import { COMPOSER_HIDDEN_AGENTS_EVENT, COMPOSER_HIDDEN_AGENTS_KEY } from '../shared/composer-agents';
 import { setupSessionWindowsIPC, sessionWindows } from './ipc/session-windows';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, Menu, dialog, screen, shell, ipcMain, nativeTheme, powerMonitor, safeStorage, session } from 'electron';
 import { queueSessionLink } from './ipc/session-links';
@@ -1076,12 +1077,15 @@ app.whenReady().then(() => {
   ipcMainOn('renderer-state:set', (_event, key: string, value: string) => {
     if (typeof key !== 'string' || typeof value !== 'string') return;
     const secondary = sessionWindows.get(_event.sender.id);
-    if (key.startsWith(BOT_COMPOSER_MODEL_PREFIX)) {
-      // Only this preference belongs to the conversation even in a detached window.
+    const sharedChannel = key.startsWith(BOT_COMPOSER_MODEL_PREFIX) ? 'bot-composer-model'
+      : key === COMPOSER_HIDDEN_AGENTS_KEY ? COMPOSER_HIDDEN_AGENTS_EVENT : null;
+    if (sharedChannel) {
+      // Only these belong to every window, a detached one too: a bot's model
+      // and the agents the composer lists.
       for (const entry of sessionWindows.values()) entry.rendererState[key] = value;
       for (const win of [mainWindow, ...Array.from(sessionWindows.values(), (entry) => entry.window)]) {
         if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-          win.webContents.send('bot-composer-model', key, value);
+          win.webContents.send(sharedChannel, key, value);
         }
       }
     } else if (secondary) {

@@ -43,6 +43,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     ['bridge', 'App ID', 'feishu lark credentials secret existing app 飞书 凭证 密钥'],
     ['usage', 'Usage provider', 'cost tokens limits agent 用量 费用 额度'],
     ['mcp', 'Add server', 'connect command url 添加 服务器'],
+    ['providers', 'Show in Composer', 'agent picker menu hide show visible agents 显示 隐藏 选择 代理 菜单'],
     ['providers', 'Claude Code', 'anthropic api key 密钥'],
     ['providers', 'Bubble', 'api key default 密钥 默认'],
     ['providers', 'DeepSeek Harness', 'deepseek api key 密钥'],

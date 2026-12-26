@@ -215,7 +215,7 @@ import {
   saveFontSelections,
 } from './libs/font-settings';
 import { getUserProfile, saveUserProfile } from './libs/user-profile';
-import { getAgentRuntimeDirectory, installAgentRuntime, probeAgentRuntime } from './libs/agent-runtime-directory';
+import { checkAgentRuntime, getAgentRuntimeDirectory, installAgentRuntime, probeAgentRuntime } from './libs/agent-runtime-directory';
 import { machineName } from './remote/relay-auth';
 import type { RemoteTaskSettings } from '../shared/remote/protocol';
 import {
@@ -8238,6 +8238,10 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
   // RPC: 本机 agent 运行时检测目录(onboarding / provider 状态)
   ipcMainHandle('get-agent-runtime-directory', async (_event, force?: boolean) => {
     return getAgentRuntimeDirectory(force === true);
+  });
+
+  ipcMainHandle('check-agent-runtime', async (_event, provider: AgentProvider) => {
+    return checkAgentRuntime(provider);
   });
 
   ipcMainHandle('install-agent-runtime', async (_event, provider: AgentProvider) => {

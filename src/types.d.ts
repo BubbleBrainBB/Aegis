@@ -435,6 +435,9 @@ declare global {
     getAgentRuntimeDirectory: (
       force?: boolean
     ) => Promise<import('./shared/types').AgentRuntimeDirectoryReport>;
+    checkAgentRuntime: (
+      provider: import('./shared/types').AgentProvider
+    ) => Promise<import('./shared/types').AgentRuntimeEntry>;
     installAgentRuntime: (
       provider: import('./shared/types').AgentProvider
     ) => Promise<import('./shared/types').AgentRuntimeInstallResult>;
