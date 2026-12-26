@@ -23,10 +23,11 @@ app.whenReady().then(async()=>{
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
  const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const js=async code=>{try{return await win.webContents.executeJavaScript(code,true)}catch(error){console.error('Failed evaluation:',code);throw error}};
- const until=async(code,label)=>{for(let i=0;i<200;i++){if(await js(code))return;await delay(50)}throw Error('Timed out: '+(label||code))};
+ const until=async(code,label,tries=200)=>{for(let i=0;i<tries;i++){if(await js(code))return;await delay(50)}throw Error('Timed out: '+(label||code))};
  const shot=async name=>{await delay(250);fs.mkdirSync(process.env.QA_CAPTURE,{recursive:true});fs.writeFileSync(path.join(process.env.QA_CAPTURE,name+'.png'),(await win.webContents.capturePage()).toPNG())};
  const size=async(width,height)=>{win.setContentSize(width,height);await until('innerWidth==='+width,'a window '+width+' wide');await delay(150)};
- const open=async query=>{nativeTheme.themeSource=query.includes('dark')?'dark':'light';await win.loadURL(process.env.QA_URL+'?'+query);await until('document.documentElement.dataset.qaReady==="true"','the app');await until('document.querySelector("[data-agent=claude] .agent-status")?.textContent==="Ready"||!document.querySelector(".agents-table")','the directory')};
+ // The first load builds the whole app from a cold cache, which takes a slow runner well over ten seconds.
+ const open=async query=>{nativeTheme.themeSource=query.includes('dark')?'dark':'light';await win.loadURL(process.env.QA_URL+'?'+query);await until('document.documentElement.dataset.qaReady==="true"','the app',1200);await until('document.querySelector("[data-agent=claude] .agent-status")?.textContent==="Ready"||!document.querySelector(".agents-table")','the directory')};
  // A real click, where the element is on screen.
  const click=async selector=>{
   const at=await js('(()=>{const e='+selector+';e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
