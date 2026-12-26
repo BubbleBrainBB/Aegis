@@ -740,11 +740,9 @@ body {
   pointer-events: none;
 }
 
-/* The line between the rail and the panel starts under the title-bar row.
-   Both sides are the same colour, so it is half a point: one device pixel
-   on a Retina display, and still one pixel on a 1x display. */
+/* Keep the panel content aligned at both 1x and 2x without drawing a divider. */
 .aegis-sidebar-panel {
-  border-left: 0.5px solid var(--panel-soft-divider);
+  border-left: 0.5px solid transparent;
 }
 
 .aegis-window-shell--rounded .aegis-window-left-surface {
