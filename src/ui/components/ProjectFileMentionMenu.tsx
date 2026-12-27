@@ -15,7 +15,7 @@ export function ProjectFileMentionMenu({ suggestions, selectedIndex, loading = f
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => { selected.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
   return (
-    <div role="listbox" aria-label="Mention an agent or project file" className="mx-4 mb-3 max-h-72 overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-md">
+    <div role="listbox" aria-label="Mention an agent or project file" className="mx-4 mb-3 max-h-[var(--composer-menu-max-height,18rem)] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-md">
       {suggestions.map((item, index) => {
         const agent = item.agent;
         const active = selectedIndex === index;

@@ -73,7 +73,7 @@ export function ClaudeSkillMenu({
       className="mx-1 mb-2 overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--border)_82%,transparent)] bg-[var(--bg-primary)] shadow-[0_1px_0_rgba(255,255,255,0.04)_inset,0_18px_46px_rgba(15,23,42,0.12)]"
       aria-label={title}
     >
-      <div className="max-h-72 overflow-y-auto py-1">
+      <div className="max-h-[var(--composer-menu-max-height,18rem)] overflow-y-auto py-1">
         {groups.map((group, groupIndex) => (
           <div
             key={group.id}

@@ -9,6 +9,7 @@ import { resolveImageStudioReferences } from '../lib/image-studio';
 import { imageCommentPrompt, imageEditEffectivePrompt, supportsImageStudio } from '../utils/image-studio';
 import { composerEnterAction } from '../../shared/app-preferences';
 import { useAppPreferences } from '../store/useAppPreferences';
+import { leaveComposerAt } from '../utils/composer-handoff';
 import { focusComposerFromSurface } from '../utils/composer-surface-focus';
 import { deepseekImageInputError } from '../../shared/deepseek-images';
 import { confirmDialog } from './ui/confirm-dialog';
@@ -54,7 +55,6 @@ import { TaskReferenceText } from './TaskReference';
 import { RemoteModelControl, RemotePermissionControl, useRemoteSelection } from './RemoteAgentPicker';
 import { useRemoteTarget } from '../hooks/useRemoteHosts';
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from './ComposerPromptEditor';
-import { NewThreadStarterSuggestions, type NewThreadStarterSuggestion } from './NewThreadStarterSuggestions';
 import {
   EMPTY_PROMPT_HISTORY_NAV,
   collectPromptHistory,
@@ -148,7 +148,6 @@ export function PromptInput({
   composerSurface = 'chat',
   footer,
   leadingControls,
-  starterSuggestions,
   idlePlaceholder = 'message to agent',
 }: {
   sessionId?: string | null;
@@ -167,7 +166,6 @@ export function PromptInput({
   /** Extra controls after the attach button (the design dock's style and variations). */
   leadingControls?: ReactNode;
   /** Suggested prompts shown above a landing composer. */
-  starterSuggestions?: NewThreadStarterSuggestion[];
   /** The empty composer's prompt when nothing else is going on. */
   idlePlaceholder?: string;
 } = {}) {
@@ -709,6 +707,7 @@ export function PromptInput({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftOwner]);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   // A draft's first message stays in the composer, locked, until its
   // conversation exists; a failed start just unlocks it.
   const draftStartLocked = useStartLease(activeSession?.isDraft ? activeSession.id : null, {
@@ -720,6 +719,7 @@ export function PromptInput({
       if (sent.goal) sessionGoal.setDraft(true);
     },
     onCreated: () => {
+      leaveComposerAt(surfaceRef.current);
       resetComposer();
     },
   });
@@ -882,16 +882,6 @@ export function PromptInput({
     if (!sentFrom || (mountedRef.current && goalTargetRef.current === sentFrom)) resetComposer();
     else draftComposerSent(sentFrom, sent);
   }, [resetComposer]);
-
-  const applyStarterSuggestion = useCallback((text: string) => {
-    if (isBusy || prompt.trim() || hasAttachments || reviewComments.length > 0 || designSelection || sessionGoal.drafting) return;
-    setPrompt(text);
-    setCursorIndex(text.length);
-    window.requestAnimationFrame(() => {
-      editorRef.current?.focus();
-      editorRef.current?.setCursorIndex(text.length);
-    });
-  }, [isBusy, prompt, hasAttachments, reviewComments.length, designSelection, sessionGoal.drafting]);
 
   const openModelSetup = useCallback(() => {
     const setup = agentSelection.modelSetup;
@@ -1901,13 +1891,6 @@ export function PromptInput({
           model: selectedModel || undefined, codexPermissionMode: agentSelection.codexPermissionMode,
           codexReasoningEffort: agentSelection.codexReasoningEffort || undefined, codexFastMode: agentSelection.codexFastMode,
         })} />}
-        {isLandingSurface && starterSuggestions?.length ? (
-          <NewThreadStarterSuggestions
-            items={starterSuggestions}
-            disabled={isBusy || Boolean(prompt.trim()) || hasAttachments || reviewComments.length > 0 || Boolean(designSelection) || sessionGoal.drafting}
-            onSelect={applyStarterSuggestion}
-          />
-        ) : null}
         <div className={composerOuterClass}>
           {projectFileMentions.hasMentionQuery ? (
             <div className="absolute inset-x-0 bottom-full z-40">
@@ -1949,6 +1932,7 @@ export function PromptInput({
             approvalPanel
           ) : (
           <div
+            ref={surfaceRef}
             className={composerInnerClass}
             onMouseDown={isLandingSurface ? focusComposerFromSurface : undefined}
             data-composer-drop-zone

@@ -42,9 +42,8 @@ import { LiveWidgetDrafts, WorkingFooter } from './AssistantWorkstream';
 import { CodexQuestionCard } from './CodexQuestionCard';
 import { pendingCodexQuestions } from '../../shared/codex-async-questions';
 import { PromptInput } from './PromptInput';
-import { NewThreadLanding } from './NewThreadLanding';
-import { NewThreadProjectHeading } from './NewThreadProjectHeading';
-import { buildNewThreadStarterSuggestions } from './NewThreadStarterSuggestions';
+import { NEW_TASK_PLACEHOLDER, NewThreadLanding } from './NewThreadLanding';
+import { enterComposer } from '../utils/composer-handoff';
 import { openNoProjectChat, openProjectNewChat } from '../utils/project-new-chat';
 import { SessionHandoffProviderRoute } from './SessionHandoffIndicator';
 import { ComposerContextPills } from './ComposerContextPills';
@@ -2064,9 +2063,11 @@ export function ChatPane({
   // Panes the workspace lays out have plain ids; a hosted one names its host.
   const isHostedPane = /^(sidechat|task|workflow-member|design-dock):/.test(paneId);
   // A freshly created draft thread with no messages shows the centered landing
-  // (title + composer + starter suggestions), matching the first-entry screen.
+  // (the composer alone, above the middle), matching the first-entry screen.
   // The main bot works across projects: its conversation has none to pick or change.
   const isMainBotPane = useAppStore((state) => Boolean(sessionId) && state.mainBotSessionId === sessionId);
+  // Aegis's and every other bot's: a long chat, with no project to pick.
+  const isBotPane = isMainBotPane || isBotChat;
   // Aegis's empty conversation asks once which agent it runs on, before its landing.
   useEffect(() => (isMainBotPane ? subscribeAppPreferences() : undefined), [isMainBotPane]);
   const mainBotAgentChosen = useAppPreferences((state) => state.mainBotAgentChosen);
@@ -2189,16 +2190,16 @@ export function ChatPane({
           {showMainBotAgentSetup ? (
             <MainBotAgentSetup />
           ) : showThreadStarter ? (
-            <NewThreadLanding heading={isMainBotPane ? <>What needs doing?</> : <NewThreadProjectHeading cwd={threadStarterCwd} sessionId={sessionId} onSelectProject={switchDraftFolder} onSelectNoProject={switchDraftToChat} disabled={pendingStart} />}>
+            <NewThreadLanding bot={isBotPane}>
               <div className="mx-auto w-full max-w-3xl">
                 {/* One composer per draft: a draft's unsent or starting message is its own. */}
                 <PromptInput
                   key={sessionId ?? 'draft'}
                   sessionId={sessionId}
-                  menuSide="top"
+                  menuSide={isBotPane ? 'top' : 'bottom'}
                   composerSurface="landing"
-                  starterSuggestions={isMainBotPane ? undefined : buildNewThreadStarterSuggestions(threadStarterProject)}
-                  footer={isMainBotPane ? undefined : (
+                  idlePlaceholder={isBotPane ? undefined : NEW_TASK_PLACEHOLDER}
+                  footer={isBotPane ? undefined : (
                     <ComposerContextPills
                       cwd={threadStarterCwd || null}
                       projectName={threadStarterProject}
@@ -2689,7 +2690,7 @@ export function ChatPane({
             ) : null
           ) : (
             <ImageStudioComposerHome sessionId={sessionId!}>
-            <div className="aegis-chat-composer px-8 pb-4">
+            <div ref={enterComposer} className="aegis-chat-composer px-8 pb-4">
               {sessionId && session.computerUseLive && !session.computerUseLive.media && (
                 <button type="button" className="mb-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   onClick={() => void window.electron.stopComputerUse(sessionId)}>Stop Computer Use</button>

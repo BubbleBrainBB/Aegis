@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// All bottom-anchored composers open upward. Reusable controls still accept
-// either direction and portal their menus outside the composer surface.
+// Bottom composers open their menus upward; New Task's mid-page composer opens
+// them downward. Reusable controls still accept either direction and portal
+// their menus outside the composer surface.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,35 +48,35 @@ assert.equal(
   13,
   'PromptInput: model, preset and permission pickers should receive menuSide={menuSide}'
 );
-// PromptInput supports a 'landing' surface that wraps the input in a gray tray
-// and renders the context-pill footer inside it.
+// PromptInput supports a 'landing' surface that keeps the context-pill footer with
+// the input.
 assert.ok(
   /composerSurface\??:\s*'chat'\s*\|\s*'landing'/.test(prompt),
   'PromptInput: must support a composerSurface prop'
 );
 assert.ok(
   prompt.includes('aegis-new-thread-composer-tray') && prompt.includes('isLandingSurface'),
-  'PromptInput: landing surface must apply the gray tray background'
+  'PromptInput: landing surface must use the new-thread composer wrapper'
 );
 assert.ok(
   prompt.includes('footer && isLandingSurface'),
   'PromptInput: the footer (context pills) must render inside the landing tray'
 );
 
-// 4. The bottom-anchored new-thread landing (NewSessionView) opens every picker upward.
+// 4. The mid-page new-thread landing (NewSessionView) opens every picker downward.
 const newSession = read('src/ui/components/NewSessionView.tsx');
 assert.equal(
-  (newSession.match(/menuSide="top"/g) || []).length,
+  (newSession.match(/menuSide="bottom"/g) || []).length,
   13,
-  'NewSessionView: model, preset and permission pickers should pass menuSide="top"'
+  'NewSessionView: model, preset and permission pickers should pass menuSide="bottom"'
 );
 
-// 5. The empty-draft landing in ChatPane opens the composer upward, while the
-//    bottom chat composers keep the default (no menuSide).
+// 5. The empty-draft landing in ChatPane opens downward (a bot's, at the
+//    bottom, upward), while the bottom chat composers keep the default (no menuSide).
 const chatPane = read('src/ui/components/ChatPane.tsx');
 assert.ok(
-  /composerSurface="landing"/.test(chatPane) && /menuSide="top"/.test(chatPane),
-  'ChatPane: the bottom-anchored NewThreadLanding composer should open upward (landing surface)'
+  /composerSurface="landing"/.test(chatPane) && chatPane.includes("menuSide={isBotPane ? 'top' : 'bottom'}"),
+  'ChatPane: the landing composer should open away from the edge it sits on'
 );
 assert.ok(
   /<PromptInput sessionId=\{sessionId\}(?:(?!menuSide)[\s\S])*?\/>/.test(chatPane),

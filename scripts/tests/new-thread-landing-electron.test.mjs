@@ -16,6 +16,8 @@ import {NewSessionView} from '/src/ui/components/NewSessionView';
 import {ChatPane} from '/src/ui/components/ChatPane';
 import {useAppStore} from '/src/ui/store/useAppStore';
 import {startLeaseFor} from '/src/ui/utils/start-lease.ts';
+import {useBotStore} from '/src/ui/store/useBotStore';
+import {useAppPreferences,useAppPreferencesLoaded} from '/src/ui/store/useAppPreferences';
 import {useSessionGoalStore} from '/src/ui/hooks/useSessionGoal.ts';
 import '/src/ui/index.css';
 if (!localStorage.getItem('cowork.preferredProvider')) localStorage.setItem('cowork.preferredProvider','deepseek');
@@ -24,7 +26,7 @@ const Alpha='/projects/My Personal Digital Garden';
 const Beta='/projects/Beta';
 const Notes='/projects/Notes';
 const Long='/projects/A very long project name that should wrap naturally without truncating the destination or moving the composer away from the bottom';
-window.qa={calls:[],Alpha,Beta,Notes,Long,store:useAppStore,browseResult:null,startLeaseFor,goals:useSessionGoalStore};
+window.qa={calls:[],Alpha,Beta,Notes,Long,store:useAppStore,browseResult:null,startLeaseFor,goals:useSessionGoalStore,bots:useBotStore,preferences:useAppPreferences,preferencesLoaded:useAppPreferencesLoaded};
 window.electron={
  getRecentCwds:async()=>[Alpha,Beta,Notes,Long],selectDirectory:async()=>qa.browseResult,
  getSessionUserPrompts:async()=>[],sendClientEvent:e=>qa.calls.push(e),
@@ -73,100 +75,67 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
  const js=code=>win.webContents.executeJavaScript(code,true);
  const until=async(code,label)=>{for(let i=0;i<100;i++){if(await js(code))return;await delay(100);}throw Error('Timed out: '+label);};
  const click=async selector=>{await js('document.querySelector('+JSON.stringify(selector)+').click()');await delay(180);};
-  const clearComposer=async()=>{await js('(()=>{const el=document.querySelector("[role=textbox]");el.focus();const range=document.createRange();range.selectNodeContents(el);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);document.execCommand("delete",false,null);})()');await delay(150);};
  const key=async keyCode=>{win.webContents.sendInputEvent({type:'keyDown',keyCode});win.webContents.sendInputEvent({type:'keyUp',keyCode});await delay(180);};
  const shot=async name=>{await delay(200);fs.mkdirSync(process.env.QA_CAPTURE,{recursive:true});fs.writeFileSync(path.join(process.env.QA_CAPTURE,name+'.png'),(await win.webContents.capturePage()).toPNG());};
  const rect=selector=>js('document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect().toJSON()');
- const measure=async()=>({composer:await rect('.aegis-new-thread-composer'),heading:await rect('h1'),height:await js('innerHeight')});
+ const measure=async()=>({surface:await rect('.aegis-new-thread-composer-surface'),row:await rect('.aegis-composer-context-row'),height:await js('innerHeight')});
+ // The controls above the composer: 36% down the space under the 48px header and 24px padding.
+ const checkAnchor=(m,label)=>assert(Math.abs(m.row.top-(72+0.36*(m.height-72)))<2,label+': '+JSON.stringify(m));
+ const project=()=>js('document.querySelector("[aria-label=\\"Project folder\\"]")?.textContent');
+ // Whichever side has room: off its button, and whole inside the window.
+ const checkMenu=async button=>{const m=await rect('[role="menu"]');const b=await rect(button);assert((m.top>=b.bottom-1||m.bottom<=b.top+1)&&m.top>=0&&m.bottom<=await js('innerHeight'),button+' menu: '+JSON.stringify({m,b}));};
  const checkContextTray=async()=>{
   const row=await rect('.aegis-composer-context-row');const surface=await rect('.aegis-new-thread-composer-surface');
-  assert(row.top<surface.top,'environment controls are above the input');
-  assert.equal(row.left-surface.left,14,'tray is inset on the left');
-  assert.equal(surface.right-row.right,14,'tray is inset on the right');
-  assert.equal(row.bottom-surface.top,12,'input overlaps the tray');
+  assert.equal(surface.top-row.bottom,6,'environment controls sit right above the input');
+  const pill=await rect('[aria-label="Project folder"] span');const field=await rect('[role=textbox]');
+  assert.equal(pill.left,field.left+16,'the project name lines up with the text');
   assert(await js('Array.from(document.querySelectorAll(".aegis-composer-context-row button")).every(b=>b.getBoundingClientRect().bottom<=document.querySelector(".aegis-new-thread-composer-surface").getBoundingClientRect().top)'),'input does not cover environment controls');
  };
  const select=async(entrance,destination)=>{await click(entrance);await until('document.activeElement?.getAttribute("aria-label")==="Search projects"','project search takes focus');await js('Array.from(document.querySelectorAll("[cmdk-item][title]")).find(x=>x.title===qa.'+destination+').click()');await delay(250);};
  try{
   await win.loadURL(process.env.QA_URL);await until('!!window.qa && !!document.querySelector("[role=textbox]")','initial composer');
-  await until('document.querySelector("h1").innerText.includes("build in")','git heading');
-  const initial=await measure();assert(Math.abs(initial.height-initial.composer.bottom-16)<2,'composer is 16px from bottom');
-  assert(initial.composer.top-initial.heading.bottom>100,'hero is separate from composer');
+  await until('!!document.querySelector("button[title=\\"Switch branch\\"]")','branch control');
+  const initial=await measure();checkAnchor(initial,'composer sits above the middle');
+  assert.equal(await js('!!document.querySelector("h1")'),false,'a new task shows the composer alone');
   await checkContextTray();
-  const logo=await rect('.aegis-new-thread-logo');
-  assert.equal(logo.width,40);assert.equal(logo.height,40);
-  assert(Math.abs(initial.heading.top-logo.bottom-18)<1,'logo has 18px title gap');
-  assert(Math.abs((logo.left+logo.width/2)-(initial.heading.left+initial.heading.width/2))<1,'logo is centered over title');
-  assert.equal(await js('getComputedStyle(document.querySelector(".aegis-new-thread-logo")).opacity'),'0.3');
-  await js('document.querySelector(".aegis-new-thread-logo").dispatchEvent(new PointerEvent("pointerup",{bubbles:true,button:0,pointerType:"mouse"}))');
-  let logoTransform='none';
-  for(let i=0;i<40&&logoTransform==='none';i++){await delay(50);logoTransform=await js('getComputedStyle(document.querySelector(".aegis-new-thread-logo")).transform');}
-  assert.notEqual(logoTransform,'none','logo responds to pointer');
-  await delay(1200);
   await shot('new-task-light');
   await win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});
-  assert.deepEqual(await js('Array.from(document.querySelectorAll("[data-new-thread-starter]")).map(b=>b.dataset.newThreadStarter)'),['review','verify','explore'],'three starter suggestions render');
-  const starterRect=await rect('[data-new-thread-starter="review"]');
-  assert(starterRect.bottom<=(await rect('.aegis-new-thread-composer-tray')).top,'starter suggestions sit above the composer input');
-  assert.equal(await js('getComputedStyle(document.querySelector("[data-new-thread-starter]")).borderTopWidth'),'0px','starter rows have no card border');
-  assert.equal(await js('getComputedStyle(document.querySelector("[data-new-thread-starter]")).backgroundColor'),'rgba(0, 0, 0, 0)','starter rows have no card fill');
-  assert(Math.abs((await rect('.aegis-new-thread-starter-title')).top-(await rect('.aegis-new-thread-starter-description')).top)<2,'title and description share the reference row layout');
-  await click('[data-new-thread-starter="review"]');
-  assert.match(await js('document.querySelector("[role=textbox]").innerText'),/Review the current changes in My Personal Digital Garden/,'click fills the composer');
-  assert.equal(await js('qa.calls.filter(e=>e.type==="session.start").length'),0,'starter click does not send');
-  assert.equal(await js('document.activeElement?.getAttribute("role")'),'textbox','starter click focuses the composer');
-  await clearComposer();
-  assert.equal(await js('document.querySelector("[data-new-thread-starter=\\"verify\\"]").disabled'),false,'starters re-enable after the draft is cleared');
-  await js('document.querySelector("[data-new-thread-starter=\\"verify\\"]").focus()');
-  assert.equal(await js('document.activeElement?.dataset.newThreadStarter'),'verify','starter receives keyboard focus');
-  assert.equal(await js('document.querySelector("[data-new-thread-starter=\\"verify\\"]").tagName'),'BUTTON','starters use native keyboard-activatable buttons');
-  assert.equal(await js('document.querySelector("[data-new-thread-starter=\\"verify\\"]").tabIndex'),0,'starters remain in the tab order');
-  await click('[data-new-thread-starter="verify"]');
-  assert.match(await js('document.querySelector("[role=textbox]").innerText'),/Run the project/,'focused starter activates');
-  assert.equal(await js('qa.calls.filter(e=>e.type==="session.start").length'),0,'focused starter activation does not send');
-  await clearComposer();
   // The same anchor survives window resizing and longer input.
-  win.setContentSize(920,1000);await delay(200);const tall=await measure();assert(Math.abs(tall.height-tall.composer.bottom-16)<2);
+  win.setContentSize(920,1000);await delay(200);const tall=await measure();checkAnchor(tall,'tall window');
   await js('document.querySelector("[role=textbox]").focus();document.execCommand("insertText",false,"Keep this draft while switching projects")');
-  assert.equal(await js('document.querySelector("[data-new-thread-starter]").disabled'),true,'starters disable when a draft has text');
   await click('[aria-label="Add files or photos"]');
   await until('!!document.querySelector("[aria-label=\\"Remove attachment\\"]")','attachment');
-  assert.equal(await js('document.querySelector("[data-new-thread-starter]").disabled'),true,'starters stay disabled with attachments');
-  await select('[aria-label^="Switch project:"]','Beta');
+  const grown=await measure();assert(grown.surface.height>tall.surface.height);
+  assert.equal(grown.surface.top,tall.surface.top,'the composer grows downward');
+  await select('[aria-label="Project folder"]','Beta');
   assert.equal(await js('qa.store.getState().showNewSession'),true,'heading selection keeps first-entry surface');
   assert((await js('document.querySelector("[role=textbox]").textContent')).includes('Keep this draft'));
   assert.equal(await js('document.querySelectorAll("[aria-label=\\"Remove attachment\\"]").length'),1);
-  assert.match(await js('document.querySelector("[data-new-thread-starter=\\"review\\"]").innerText'),/Beta/,'starters follow the selected project');
   await select('[aria-label="Project folder"]','Notes');
-  // The heading fills in once the project resolves; the CI runner can read it first.
-  await until('(document.querySelector("h1")?.innerText||"").includes("work on in")','landing heading names the project');
+  assert.equal(await project(),'Notes');
   assert.equal(await js('!!document.querySelector("button[title=\\"Switch branch\\"]")'),false);
   // No stale Git controls from the previous project while new metadata loads.
-  await select('[aria-label^="Switch project:"]','Long');
+  await select('[aria-label="Project folder"]','Long');
   await shot('long-project');
   win.setContentSize(390,600);
   await until('innerWidth===390 && innerHeight<=600','short narrow viewport');
-  const compact=await measure();
-  assert(Math.abs(compact.height-compact.composer.bottom-16)<2,'long project names keep the composer anchored in short narrow windows: '+JSON.stringify(compact));
-  win.setContentSize(390,700);await delay(200);
-  const narrow=await measure();assert(Math.abs(narrow.height-narrow.composer.bottom-16)<2);
   await checkContextTray();
-  assert(narrow.heading.height>48,'long title wraps');
+  win.setContentSize(390,700);await delay(200);
+  const narrow=await measure();checkAnchor(narrow,'long project names keep the composer in place');
+  await checkContextTray();
   assert.equal(await js('document.documentElement.scrollWidth>innerWidth'),false);
   assert(await js('Array.from(document.querySelectorAll(".aegis-composer-toolbar button,.aegis-composer-context-row button")).every(b=>{const r=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;})'),'all controls remain inside viewport');
-  assert(await js('(()=>{const list=document.querySelector(".aegis-new-thread-starters ul");const r=list.getBoundingClientRect();const first=list.querySelector("button").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&first.left>=0&&first.right<=innerWidth&&list.scrollWidth>list.clientWidth;})()'),'narrow starters scroll inside the viewport');
   await shot('new-task-narrow');
-  // Portals open above the anchored input, escape closes, and focus returns.
+  // Menus stay clear of their buttons, escape closes, and focus returns.
   await click('[aria-label="Select agent and model"]');
-  const menu=await rect('[role="menu"]');const model=await rect('[aria-label="Select agent and model"]');
-  assert(menu.bottom<=model.top+1,'model menu opens upward');assert(menu.top>=0);
+  await checkMenu('[aria-label="Select agent and model"]');
   await shot('model-menu-narrow');await key('Escape');
   await click('[data-composer-control="permission"]');
-  assert((await rect('[role="menu"]')).bottom<=(await rect('[data-composer-control="permission"]')).top+1);
+  await checkMenu('[data-composer-control="permission"]');
   await key('ArrowDown');await key('Escape');
   assert.equal(await js('document.activeElement.getAttribute("data-composer-control")'),'permission');
   await click('[data-composer-control="preset"]');
-  assert((await rect('[role="menu"]')).bottom<=(await rect('[data-composer-control="preset"]')).top+1);
+  await checkMenu('[data-composer-control="preset"]');
   await key('Escape');
   await click('[data-composer-control="permission"]');
   await js('qa.store.setState({pendingStart:true})');await delay(150);
@@ -180,22 +149,17 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   await js('document.activeElement.blur();document.querySelector(".aegis-new-thread-composer-surface").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0,cancelable:true}))');
   assert.equal(await js('document.activeElement.getAttribute("role")'),'textbox');
   await js('qa.store.getState().setTheme("dark")');await shot('new-task-dark');
-  assert.equal(await js('getComputedStyle(document.querySelector(".aegis-new-thread-logo")).color'),await js('(()=>{const probe=document.createElement("span");probe.style.color="var(--text-primary)";document.body.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color})()'),'logo follows theme text color');
   assert((await js('getComputedStyle(document.querySelector(".aegis-new-thread-composer-surface")).boxShadow')).includes('inset'));
-  // Short windows scroll the independent regions without overlap or clipping.
+  // A short window gives up the space above the composer before it scrolls.
   win.setContentSize(600,420);await delay(180);
   await js('const landing=document.querySelector(".aegis-new-thread-landing");landing.scrollTop=landing.scrollHeight');
-  await delay(100);assert((await rect('.aegis-new-thread-composer')).bottom<=420);
-  const shortStarter=await rect('[data-new-thread-starter="review"]');
-  assert(shortStarter.top>=0 && shortStarter.bottom<=(await rect('.aegis-new-thread-composer-tray')).top,'short-window starters remain visible above the composer input');
+  await delay(100);assert((await rect('.aegis-composer-context-row')).bottom<=420);
   await shot('new-task-short');
   // "No project" in the picker turns the task into a chat that gets its own folder.
   win.setContentSize(1124,879);await delay(180);
   const pickNoProject=async(entrance,name)=>{await click(entrance);if(name)await shot(name);assert.deepEqual(await js('Array.from(document.querySelectorAll("[cmdk-item]")).slice(-2).map(x=>x.textContent)'),['New project',"Don't work in a project"],'actions sit below the projects');await js('document.querySelector("[cmdk-item][data-value=__no_project__]").click()');await delay(250);};
-  await pickNoProject('[aria-label^="Switch project:"]','picker-no-project');
-  assert.equal(await js('document.querySelector("h1").textContent'),'What should we work on?');
+  await pickNoProject('[aria-label="Project folder"]','picker-no-project');
   assert.equal(await js('document.querySelector("[aria-label=\\"Project folder\\"]").textContent'),'No project');
-  assert.match(await js('document.querySelector("[data-new-thread-starter=\\"review\\"]").innerText'),/Review an idea/,'projectless starters use generic prompts');
   assert.equal(await js('document.body.textContent.includes("Files go to")'),false,'no note about where files go');
   assert.equal(await js('!!document.querySelector("button[title=\\"Switch branch\\"]")'),false,'a chat has no branch');
   assert.equal(await js('qa.store.getState().projectCwd'),await js('qa.Long'),'the last project stays the default');
@@ -245,7 +209,6 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   assert.equal(await chips(),1);
   assert.equal(await js('qa.startLeaseFor("new-session")??null'),null,'shown, so nothing waits any more');
   // It comes back going where it was going: No project, not the last project.
-  assert.equal(await js('document.querySelector("h1").textContent'),'What should we work on?');
   assert.equal(await js('document.querySelector("[aria-label=\\"Project folder\\"]").textContent'),'No project');
   // Back on screen while still starting: shown and locked; success clears it.
   await js('qa.goals.getState().setDraft("__new_session__",true)');
@@ -290,7 +253,7 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   await fail(projectStart);
   await js('qa.setLandingHidden(false)');
   await until('!!document.querySelector("[role=textbox]") && document.querySelector("[role=textbox]").innerText.includes("Fix the Beta build")','project text back');
-  await until('document.querySelector("h1").innerText.includes("Beta")','the Beta heading is back');
+  await until('document.querySelector("[aria-label=\\"Project folder\\"]").textContent==="Beta"','the Beta project is back');
   await click('[aria-label="Send"]');
   await until('qa.calls.filter(e=>e.type==="session.start").length===6','project resend');
   assert.deepEqual(await js('(({cwd,chat})=>({cwd,chat:chat??null}))(qa.calls.filter(e=>e.type==="session.start").at(-1).payload)'),{cwd:await js('qa.Beta'),chat:null},'the resend goes to Beta');
@@ -299,13 +262,7 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   await js('qa.store.getState().clearGlobalError()');
   // The real ChatPane draft entrance must preserve the session and its inputs.
   await js('qa.store.getState().setTheme("light");qa.setDraft()');
-  await until('!!document.querySelector("h1") && document.querySelector("h1").innerText.includes("Garden")','draft entrance');
-  assert.equal(await js('document.querySelectorAll("[data-new-thread-starter]").length'),3,'draft entrance renders starters');
-  const beforeDraftStarter=await js('qa.calls.filter(e=>e.type==="session.start").length');
-  await click('[data-new-thread-starter="explore"]');
-  assert.match(await js('document.querySelector("[role=textbox]").innerText'),/Give me a guided tour of My Personal Digital Garden/,'draft starter fills its own composer');
-  assert.equal(await js('qa.calls.filter(e=>e.type==="session.start").length'),beforeDraftStarter,'draft starter does not send');
-  await clearComposer();
+  await until('document.querySelector("[aria-label=\\"Project folder\\"]")?.textContent.includes("Garden")','draft entrance');
   await js('document.querySelector("[role=textbox]").focus();document.execCommand("insertText",false,"Draft session text")');
   await click('[aria-label="Add files or photos"]');await delay(150);
   await select('[aria-label="Project folder"]','Beta');
@@ -313,17 +270,15 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   assert.equal(await js('qa.store.getState().sessions[qa.draftId].channelId'),'beta-channel');
   assert((await js('document.querySelector("[role=textbox]").textContent')).includes('Draft session text'));
   assert.equal(await js('document.querySelectorAll("[aria-label=\\"Remove attachment\\"]").length'),1);
-  await select('[aria-label^="Switch project:"]','Alpha');
+  await select('[aria-label="Project folder"]','Alpha');
   assert((await js('document.querySelector("[role=textbox]").textContent')).includes('Draft session text'));
   await shot('draft-task-light');
   await checkContextTray();
-  assert.equal(await js('document.querySelectorAll(".aegis-new-thread-logo").length'),1,'draft entry uses the same home logo');
-  const draft=await measure();assert(Math.abs(draft.height-draft.composer.bottom-16)<2);
+  const draft=await measure();checkAnchor(draft,'a draft uses the same place');
   // "No project" on a draft keeps its text and starts it as a chat.
   await pickNoProject('[aria-label="Project folder"]');
   assert.equal(await js('qa.store.getState().activeSessionId===qa.draftId'),true);
   assert.equal(await js('qa.store.getState().sessions[qa.draftId].cwd'),'');
-  assert.equal(await js('document.querySelector("h1").textContent'),'What should we work on?');
   assert.equal(await js('document.querySelector("[aria-label=\\"Project folder\\"]").textContent'),'No project');
   assert((await js('document.querySelector("[role=textbox]").textContent')).includes('Draft session text'));
   await shot('projectless');
@@ -346,7 +301,7 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   // Each draft keeps its own unsent message: switching to another draft and
   // back brings it back, and it never shows up in the other draft.
   const draftB=await js('qa.store.getState().createDraftSession(qa.Beta)');
-  await until('document.querySelector("h1") && document.querySelector("h1").innerText.includes("Beta")','draft B shown');
+  await until('document.querySelector("[aria-label=\\"Project folder\\"]")?.textContent==="Beta"','draft B shown');
   assert.equal((await text()).trim(),'','draft B starts empty');
   assert.equal(await chips(),0);
   await js('{const t=document.querySelector("[role=textbox]");t.focus();document.execCommand("insertText",false,"Only in draft B")}');await delay(150);
@@ -359,9 +314,26 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   assert.equal((await text()).includes('Draft session text'),false);
   await js('qa.store.getState().setActiveSession(qa.draftId)');
   await until('document.querySelector("[role=textbox]") && document.querySelector("[role=textbox]").innerText.includes("Draft session text")','back on draft A');
-  // Picking a project again brings the project heading back.
+  // A project can be picked again.
   await select('[aria-label="Project folder"]','Beta');
-  await until('document.querySelector("h1").innerText.includes("Beta")','project again');
+  await until('document.querySelector("[aria-label=\\"Project folder\\"]").textContent==="Beta"','project again');
+  // Its composer slides from there to the bottom when a draft becomes a
+  // conversation; Aegis's own conversation keeps its composer at the bottom.
+  const slide=await js('(async()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);await new Promise(r=>setTimeout(r,300));const from=document.querySelector(".aegis-new-thread-composer-surface").getBoundingClientRect().top;const t=document.querySelector("[role=textbox]");t.focus();document.execCommand("insertText",false,"Slide");await new Promise(r=>setTimeout(r,150));document.querySelector("[aria-label=\\"Send\\"]").click();await new Promise(r=>setTimeout(r,200));const startId=qa.calls.filter(e=>e.type==="session.start").at(-1).payload.startId;s.handleServerEvent({type:"session.status",payload:{sessionId:"slid",status:"running",startId,draftSessionId:id,title:"Slide",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});let first=null;for(let i=0;i<60&&!first;i++){await new Promise(r=>requestAnimationFrame(r));const el=document.querySelector(".aegis-chat-composer");if(el)first={top:el.querySelector(".aegis-composer-surface").getBoundingClientRect().top,running:el.getAnimations().length};}await new Promise(r=>setTimeout(r,400));return {from,first,end:document.querySelector(".aegis-chat-composer .aegis-composer-surface").getBoundingClientRect().top};})()');
+  assert.equal(slide.first.running,1,JSON.stringify(slide));
+  assert(slide.end-slide.from>200 && slide.first.top<slide.end-20,'it starts near the old place: '+JSON.stringify(slide));
+  await js('(()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);s.setMainBotSessionId(id);qa.preferences.setState({mainBotAgentChosen:true});qa.preferencesLoaded.setState({loaded:true});})()');
+  await until('document.querySelector("h1")?.textContent==="What can I help with?"','Aegis conversation');await delay(200);
+  const bot={surface:await rect('.aegis-new-thread-composer-surface'),height:await js('innerHeight')};assert(Math.abs(bot.height-bot.surface.bottom-16)<2,'Aegis keeps its composer at the bottom: '+JSON.stringify(bot));
+  await shot('main-bot');
+  // Another bot's empty conversation is laid out the same, with no project to pick.
+  await js('(()=>{const s=qa.store.getState();s.setMainBotSessionId(null);qa.namedBot=s.createDraftSession(qa.Alpha);})()');
+  await until('!!document.querySelector(".aegis-composer-context-row")','an ordinary draft');
+  await js('qa.bots.setState({loaded:true,bots:[{id:"b",sessionId:qa.namedBot,name:"Scout",role:"",instructions:"",folder:qa.Alpha,defaultModel:null,defaultEffort:null}]})');
+  await until('document.querySelector("h1")?.textContent==="What can I help with?"','another bot');await delay(200);
+  assert.equal(await js('!!document.querySelector(".aegis-composer-context-row")'),false,'a bot has no project controls');
+  assert(Math.abs((await rect('.aegis-new-thread-composer-surface')).bottom-await js('innerHeight')+16)<2,'a bot keeps its composer at the bottom');
+  await js('qa.bots.setState({bots:[]})');
   // Two drafts starting at once: a start's result replaces only the draft it came from.
   const twoDrafts=await js('(()=>{const s=qa.store.getState();const a=s.createDraftSession(qa.Alpha);const b=s.createDraftSession(qa.Beta);qa.store.setState({pendingDraftSessionId:b});s.handleServerEvent({type:"session.status",payload:{sessionId:"chat-from-a",status:"running",startId:"start-a",draftSessionId:a,title:"A",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});const st=qa.store.getState();return {aGone:!st.sessions[a],bKept:!!st.sessions[b]?.isDraft,pending:st.pendingDraftSessionId===b,created:!!st.sessions["chat-from-a"]};})()');
   assert.deepEqual(twoDrafts,{aGone:true,bKept:true,pending:true,created:true},'only draft A is promoted; B keeps its claim');

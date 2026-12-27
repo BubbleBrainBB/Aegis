@@ -4,13 +4,13 @@ import { useRemoteTarget } from '../hooks/useRemoteHosts';
 import * as DropdownMenu from '@/ui/components/ui/dropdown-menu';
 import * as Dialog from '@/ui/components/ui/dialog';
 import { toast } from 'sonner';
-import { GitBranch, GitFork, Check, Monitor, Plus, Search, X } from './icons';
+import { GitBranch, GitFork, Check, ChevronDown, Monitor, Plus, Search, X } from './icons';
 import { useGitBranches } from '../hooks/useGitBranches';
 
 export const CONTEXT_PILL_CLASS = 'aegis-composer-context-pill';
 
 /**
- * Context row shown under the composer on the new-thread surfaces: a project
+ * Context row shown above the composer on the new-thread surfaces: a project
  * folder selector and — only when the folder is a git repository — the current
  * branch. Used by both the first-entry NewSessionView and the ChatPane "New
  * Thread" draft landing.
@@ -121,65 +121,6 @@ export function ComposerContextPills({
   return (
     <div className="aegis-composer-context-row">
       <ComposerProjectPicker cwd={cwd || ''} projectName={projectName} disabled={disabled} onSelect={onSelectRecent} onSelectNoProject={onSelectNoProject} />
-      {hasSelectedCwd && isRepo && onStartModeChange ? (
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              disabled={disabled}
-              title={
-                startMode === 'worktree'
-                  ? 'Starts in a fresh git worktree on its own branch'
-                  : 'Start mode: run in the project working tree, or in a fresh worktree'
-              }
-              className={CONTEXT_PILL_CLASS}
-            >
-              <span className="shrink-0 text-[var(--text-muted)]">
-                {startMode === 'worktree' ? (
-                  <GitFork className="h-3.5 w-3.5" />
-                ) : (
-                  <Monitor className="h-3.5 w-3.5" />
-                )}
-              </span>
-              <span className="min-w-0 truncate">
-                {startMode === 'worktree' ? 'New worktree' : 'Local'}
-              </span>
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="start"
-              side="top"
-              sideOffset={6}
-              className="z-50 w-[300px] rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
-            >
-              <div className="px-2 py-1 text-[12px] font-normal text-[var(--text-muted)]">
-                Work in
-              </div>
-              <DropdownMenu.Item
-                onSelect={() => onStartModeChange('local')}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--bg-tertiary)]"
-              >
-                <Monitor className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                <span className="min-w-0 flex-1 text-[13px] text-[var(--text-primary)]">Local</span>
-                {startMode !== 'worktree' ? (
-                  <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                ) : null}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={() => onStartModeChange('worktree')}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--bg-tertiary)]"
-              >
-                <GitFork className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                <span className="min-w-0 flex-1 text-[13px] text-[var(--text-primary)]">New worktree</span>
-                {startMode === 'worktree' ? (
-                  <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                ) : null}
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-      ) : null}
       {hasSelectedCwd ? (
         <>
           {isRepo && branch ? (
@@ -191,10 +132,8 @@ export function ComposerContextPills({
                   title="Switch branch"
                   className={CONTEXT_PILL_CLASS}
                 >
-                  <span className="shrink-0 text-[var(--text-muted)]">
-                    <GitBranch className="h-3.5 w-3.5" />
-                  </span>
                   <span className="min-w-0 truncate">{branch}</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
@@ -202,7 +141,7 @@ export function ComposerContextPills({
                   align="start"
                   side="top"
                   sideOffset={6}
-                  className="z-50 flex max-h-[360px] w-[280px] flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-2 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
+                  className="z-50 flex max-h-[min(360px,var(--available-height))] w-[280px] flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-2 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
                 >
                   <div
                     className="flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--text-secondary)]"
@@ -261,6 +200,66 @@ export function ComposerContextPills({
             </DropdownMenu.Root>
           ) : null}
         </>
+      ) : null}
+      {hasSelectedCwd && isRepo && onStartModeChange ? (
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              disabled={disabled}
+              title={
+                startMode === 'worktree'
+                  ? 'Starts in a fresh git worktree on its own branch'
+                  : 'Start mode: run in the project working tree, or in a fresh worktree'
+              }
+              className={CONTEXT_PILL_CLASS}
+            >
+              <span className="shrink-0 text-[var(--text-muted)]">
+                {startMode === 'worktree' ? (
+                  <GitFork className="h-3.5 w-3.5" />
+                ) : (
+                  <Monitor className="h-3.5 w-3.5" />
+                )}
+              </span>
+              <span className="min-w-0 truncate">
+                {startMode === 'worktree' ? 'New worktree' : 'Local'}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="start"
+              side="top"
+              sideOffset={6}
+              className="z-50 w-[300px] rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
+            >
+              <div className="px-2 py-1 text-[12px] font-normal text-[var(--text-muted)]">
+                Work in
+              </div>
+              <DropdownMenu.Item
+                onSelect={() => onStartModeChange('local')}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--bg-tertiary)]"
+              >
+                <Monitor className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                <span className="min-w-0 flex-1 text-[13px] text-[var(--text-primary)]">Local</span>
+                {startMode !== 'worktree' ? (
+                  <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                ) : null}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => onStartModeChange('worktree')}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 outline-none data-[highlighted]:bg-[var(--bg-tertiary)]"
+              >
+                <GitFork className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                <span className="min-w-0 flex-1 text-[13px] text-[var(--text-primary)]">New worktree</span>
+                {startMode === 'worktree' ? (
+                  <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                ) : null}
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       ) : null}
       <Dialog.Root open={createBranchDialogOpen} onOpenChange={setCreateBranchDialogOpen}>
         <Dialog.Portal>

@@ -5,15 +5,14 @@ import { toast } from 'sonner';
 import { useAppStore } from '../store/useAppStore';
 import { useRemoteHosts } from '../hooks/useRemoteHosts';
 import { parseRemoteProjectPath } from '../../shared/remote/remote-path';
-import { Folder, Plus, Search, X } from './icons';
+import { ChevronDown, Folder, Plus, Search, X } from './icons';
 
-export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabled = false, variant = 'control', projectName: label }: {
+export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabled = false, projectName: label }: {
   cwd: string;
   onSelect: (cwd: string) => void;
   /** Offers "No project": the conversation becomes a chat with a folder of its own. */
   onSelectNoProject?: () => void;
   disabled?: boolean;
-  variant?: 'hero' | 'control';
   projectName?: string;
 }) {
   const sessions = useAppStore((state) => state.sessions);
@@ -74,14 +73,12 @@ export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabl
       }}>
         <Popover.Trigger
           disabled={disabled}
-          aria-label={variant === 'hero' ? `Switch project: ${projectName}` : 'Project folder'}
+          aria-label="Project folder"
           title={cwd || (noProject ? 'No project' : 'Choose project')}
-          className={variant === 'hero' ? 'aegis-new-thread-project-link' : 'aegis-composer-context-pill aegis-composer-project-control'}
+          className="aegis-composer-context-pill aegis-composer-project-control"
         >
-          {variant === 'hero' ? `${projectName}?` : <>
-            <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate">{noProject ? 'No project' : pillName || 'Choose project'}</span>
-          </>}
+          <span className="min-w-0 truncate">{noProject ? 'No project' : pillName || 'Choose project'}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner side="top" align="start" sideOffset={8} className="z-[9999]">
@@ -93,7 +90,7 @@ export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabl
                 </div>
                 <Command.List>
                   {/* Only the projects scroll; the actions stay pinned below them. */}
-                  <div className="max-h-[min(232px,45vh)] overflow-y-auto py-1">
+                  <div className="max-h-[min(232px,22vh)] overflow-y-auto py-1">
                     {hosts.length > 0 && <div className="px-2 pb-1 pt-1.5 text-[12px] text-[var(--text-muted)]">This Mac</div>}
                     {filteredProjects.length === 0 && <div className="px-2 py-2 text-[12.5px] leading-[18px] text-[var(--text-muted)]">No projects found</div>}
                     {filteredProjects.map((dir) => {

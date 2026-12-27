@@ -20,7 +20,7 @@ export function TaskMentionMenu({
         <span>Tasks</span>
         <kbd className="rounded border border-[var(--border)] px-1 font-sans text-[10px] normal-case leading-4 tracking-normal">Tab</kbd>
       </div>
-      <div className="max-h-72 overflow-y-auto px-1.5 pb-1.5">
+      <div className="max-h-[var(--composer-menu-max-height,18rem)] overflow-y-auto px-1.5 pb-1.5">
         {suggestions.map((suggestion, index) => (
           <button
             key={suggestion.id}

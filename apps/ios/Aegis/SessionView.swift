@@ -129,7 +129,7 @@ struct SessionView: View {
                 if messages.isEmpty && history?.live == nil && pending.isEmpty {
                     if role == "main", history != nil {
                         // The Aegis conversation before anything was said, as on the desktop.
-                        Text("What needs doing?")
+                        Text("What can I help with?")
                             .font(.app(27)).foregroundStyle(Color.text1)
                             .frame(maxWidth: .infinity).padding(.vertical, 80)
                     } else {
