@@ -1,6 +1,7 @@
 import { REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
 import { composerEnterAction } from '../../shared/app-preferences';
 import { useAppPreferences } from '../store/useAppPreferences';
+import { leaveComposerAt } from '../utils/composer-handoff';
 import { focusComposerFromSurface } from '../utils/composer-surface-focus';
 import { deepseekImageInputError } from '../../shared/deepseek-images';
 import { useSessionGoal } from '../hooks/useSessionGoal';
@@ -10,7 +11,6 @@ import { useAttachmentImport } from '../hooks/useAttachmentImport';
 import {
   useState,
   useEffect,
-  useMemo,
   useRef,
   useCallback,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +21,7 @@ import { getSessionReferenceCapabilityError, supportsSessionReferences } from '.
 import { useAppStore } from '../store/useAppStore';
 import { sendEvent } from '../hooks/useIPC';
 import type { Attachment } from '../types';
+import { Plus } from './icons';
 import { AttachmentChips } from './AttachmentChips';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
@@ -44,9 +45,7 @@ import {
 } from './PermissionModePicker';
 import { ClaudePlanModePill } from './ClaudePlanModePill';
 import { DeepseekAgentPresetPicker } from './DeepseekAgentPresetPicker';
-import { NewThreadLanding } from './NewThreadLanding';
-import { NewThreadProjectHeading } from './NewThreadProjectHeading';
-import { buildNewThreadStarterSuggestions, NewThreadStarterSuggestions } from './NewThreadStarterSuggestions';
+import { NEW_TASK_PLACEHOLDER, NewThreadLanding } from './NewThreadLanding';
 import { ComposerContextPills } from './ComposerContextPills';
 import { useComposerAgentSelection } from '../hooks/useComposerAgentSelection';
 import { recheckAntigravityModelConfig } from '../hooks/useAntigravityModelConfig';
@@ -101,6 +100,7 @@ export function NewSessionView() {
   const [cwdOverride, setCwdOverride] = useState<string | null>(null);
   const [cursorIndex, setCursorIndex] = useState(() => prompt.length);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const isComposingRef = useRef(false);
   // Set once the message became a conversation: what the page still shows of it is no draft.
   const startedRef = useRef(false);
@@ -131,6 +131,7 @@ export function NewSessionView() {
       }
     },
     onCreated: () => {
+      leaveComposerAt(surfaceRef.current);
       startedRef.current = true;
       clearDraftComposer(NEW_TASK_DRAFT);
       setPrompt('');
@@ -544,17 +545,6 @@ export function NewSessionView() {
     !modelSetupRequired;
 
   const projectName = cwd ? cwd.split('/').filter(Boolean).pop() || cwd : '';
-  const starterSuggestions = useMemo(() => buildNewThreadStarterSuggestions(projectName), [projectName]);
-  const starterSuggestionsDisabled = pendingStart || Boolean(prompt.trim()) || hasAttachments || sessionGoal.drafting;
-  const handleStarterSelect = useCallback((text: string) => {
-    if (starterSuggestionsDisabled) return;
-    setPrompt(text);
-    setCursorIndex(text.length);
-    window.requestAnimationFrame(() => {
-      editorRef.current?.focus();
-      editorRef.current?.setCursorIndex(text.length);
-    });
-  }, [starterSuggestionsDisabled]);
 
   const handleKeyDown = (e: ReactKeyboardEvent) => {
     if (isImeComposingEvent(e, isComposingRef)) {
@@ -629,13 +619,8 @@ export function NewSessionView() {
 
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col">
-      <NewThreadLanding heading={<NewThreadProjectHeading cwd={cwd} disabled={pendingStart} onSelectProject={handleCwdChange} onSelectNoProject={handleNoProject} />}>
-            <NewThreadStarterSuggestions
-              items={starterSuggestions}
-              disabled={starterSuggestionsDisabled}
-              onSelect={handleStarterSelect}
-            />
-            <div className="group relative aegis-new-thread-composer-tray">
+      <NewThreadLanding>
+            <div className="group relative">
               {projectFileMentions.hasMentionQuery ? (
                 <div className="absolute inset-x-0 bottom-full z-40 mb-1">
                   <ProjectFileMentionMenu
@@ -683,7 +668,7 @@ export function NewSessionView() {
                 onStartModeChange={setStartMode}
               />
 
-              <div {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-new-thread-composer-surface">
+              <div ref={surfaceRef} {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-composer-surface">
                 {hasAttachments && (
                   <div className="px-4 pt-4">
                     <AttachmentChips
@@ -719,7 +704,7 @@ export function NewSessionView() {
                     isComposingRef.current = false;
                   }}
                   onKeyDown={handleKeyDown}
-                  placeholder={sessionGoal.drafting ? 'Describe a goal to keep pursuing' : 'message to agent'}
+                  placeholder={sessionGoal.drafting ? 'Describe a goal to keep pursuing' : NEW_TASK_PLACEHOLDER}
                   placeholderClassName="inset-x-4 top-3 text-[14px] leading-[21px]"
                   className="w-full bg-transparent px-4 pt-3 pb-1 text-[14px] outline-none resize-none no-drag min-h-[56px] max-h-[200px]"
                   autoFocus
@@ -739,7 +724,7 @@ export function NewSessionView() {
                       title="Add files or photos"
                       aria-label="Add files or photos"
                     >
-                      <PlusIcon />
+                      <Plus className="h-4 w-4" />
                     </button>
                     {sessionGoal.drafting && <GoalModePill onExit={() => sessionGoal.setDraft(false)} disabled={pendingStart} />}
                     {remoteTarget ? <RemotePermissionControl selection={remoteSelection} disabled={pendingStart} /> : null}
@@ -751,7 +736,7 @@ export function NewSessionView() {
                         options={CODEX_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setCodexPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'codex' && agentSelection.codexExecutionMode === 'plan' && (
@@ -767,7 +752,7 @@ export function NewSessionView() {
                         options={CLAUDE_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setClaudePermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'claude' && agentSelection.claudeExecutionMode === 'plan' && (
@@ -783,7 +768,7 @@ export function NewSessionView() {
                         options={OPENCODE_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setOpencodePermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {(agentSelection.provider === 'kimi' || agentSelection.provider === 'grok') && (
@@ -793,7 +778,7 @@ export function NewSessionView() {
                         options={KIMI_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setKimiPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'qoder' && (
@@ -803,7 +788,7 @@ export function NewSessionView() {
                         options={QODER_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setQoderPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'deepseek' && (
@@ -811,7 +796,7 @@ export function NewSessionView() {
                         value={agentSelection.deepseekAgentPreset}
                         onChange={agentSelection.setDeepseekAgentPreset}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'deepseek' && (
@@ -821,7 +806,7 @@ export function NewSessionView() {
                         options={DEEPSEEK_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setDeepseekPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'devin' && (
@@ -831,7 +816,7 @@ export function NewSessionView() {
                         options={DEVIN_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setDevinPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'mimo' && (
@@ -841,7 +826,7 @@ export function NewSessionView() {
                         options={MIMO_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setMimoPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'minimax' && (
@@ -851,7 +836,7 @@ export function NewSessionView() {
                         options={MINIMAX_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setMinimaxPermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'antigravity' && (
@@ -862,7 +847,7 @@ export function NewSessionView() {
                         onChange={agentSelection.setAntigravityPermissionMode}
                         onOpen={recheckAntigravityModelConfig}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'bubble' && (
@@ -872,7 +857,7 @@ export function NewSessionView() {
                         options={BUBBLE_PERMISSION_MODE_OPTIONS}
                         onChange={agentSelection.setBubblePermissionMode}
                         disabled={pendingStart}
-                        menuSide="top"
+                        menuSide="bottom"
                       />
                     )}
                     {agentSelection.provider === 'bubble' &&
@@ -944,7 +929,7 @@ export function NewSessionView() {
                       kimiThinkingOptions={agentSelection.kimiThinkingOptions}
                       kimiThinkingChecked={agentSelection.kimiThinkingChecked}
                       onKimiThinkingChange={agentSelection.setKimiThinking}
-                      menuSide="top"
+                      menuSide="bottom"
                       bubbleModelsLoading={agentSelection.bubbleModelsLoading}
                     />
                     )}
@@ -985,21 +970,6 @@ function ArrowUpIcon() {
       aria-hidden="true"
     >
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg
-      className="w-5 h-5"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      aria-hidden="true"
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
     </svg>
   );
 }

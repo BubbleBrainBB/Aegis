@@ -13,7 +13,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Tooltip } from '@base-ui-components/react/tooltip';
 import { NewThreadLanding } from '/src/ui/components/NewThreadLanding.tsx';
-import { NewThreadProjectHeading } from '/src/ui/components/NewThreadProjectHeading.tsx';
+import { ComposerProjectPicker } from '/src/ui/components/ComposerProjectPicker.tsx';
 import { useAppStore } from '/src/ui/store/useAppStore.ts';
 import { openProjectNewChat } from '/src/ui/utils/project-new-chat.ts';
 import '/src/ui/index.css';
@@ -27,13 +27,13 @@ a.setActiveChannelForProject('/projects/Alpha', 'alpha-channel');
 a.setActiveChannelForProject('/projects/Beta', 'beta-channel');
 window.qa = { store: useAppStore, openProjectNewChat, old, snapshot: () => {
  const s = useAppStore.getState(); const active = s.sessions[s.activeSessionId];
- return {cwd:s.projectCwd, active: active && {id:active.id,cwd:active.cwd,channelId:active.channelId,isDraft:active.isDraft}, draftCount:Object.values(s.sessions).filter(x=>x.isDraft).length, oldExists:!!s.sessions[old], heading:document.querySelector('h1')?.textContent};
+ return {cwd:s.projectCwd, active: active && {id:active.id,cwd:active.cwd,channelId:active.channelId,isDraft:active.isDraft}, draftCount:Object.values(s.sessions).filter(x=>x.isDraft).length, oldExists:!!s.sessions[old], picker:document.querySelector('[aria-label="Project folder"]')?.textContent};
 }};
 function Harness() {
  const s = useAppStore();
  const active = s.activeSessionId ? s.sessions[s.activeSessionId] : null;
  return <Tooltip.Provider><div style={{display:'flex',height:'100vh',background:'var(--bg-primary)'}}>
- <NewThreadLanding heading={<NewThreadProjectHeading cwd={active?.projectCwd || s.projectCwd || ''} sessionId={active?.id} disabled={s.pendingStart}/>}><div style={{padding:24,border:'1px solid var(--border)',borderRadius:18,color:'var(--text-muted)'}}>Start a new chat</div></NewThreadLanding>
+ <NewThreadLanding><div style={{padding:24,border:'1px solid var(--border)',borderRadius:18,color:'var(--text-muted)'}}><ComposerProjectPicker cwd={active?.projectCwd || s.projectCwd || ''} disabled={s.pendingStart} onSelect={dir => openProjectNewChat(dir, active?.id)}/></div></NewThreadLanding>
  </div></Tooltip.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
@@ -57,39 +57,39 @@ app.whenReady().then(async()=>{
  try {
   await win.loadURL(process.env.QA_URL);
   for(let i=0;i<150;i++){if(await js('!!window.qa && !!document.querySelector("h1")'))break;await delay(100);}
-  await click('[aria-label="Switch project: Alpha"]');
+  await click('[aria-label="Project folder"]');
   await searchFocused();
   await win.webContents.insertText('Beta');
   await until('document.querySelectorAll("[cmdk-item][title]").length===1','search filters to one project');
   await win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'});await win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});await delay(250);
   const beta=await js('qa.snapshot()');
-  assert.equal(beta.cwd,'/projects/Beta');assert.equal(beta.active.channelId,'beta-channel');assert.equal(beta.draftCount,1);assert.equal(beta.oldExists,true);
+  assert.equal(beta.cwd,'/projects/Beta');assert.equal(beta.active.channelId,'beta-channel');assert.equal(beta.draftCount,1);assert.equal(beta.oldExists,true);assert.equal(beta.picker,'Beta');
   // Current project is checked and selecting it is a no-op.
-  await click('[aria-label="Switch project: Beta"]');
+  await click('[aria-label="Project folder"]');
   assert.equal(await js('!!document.querySelector("[aria-label^=Current]")'),true);
   await click('[cmdk-item][title="/projects/Beta"]');
   assert.equal((await js('qa.snapshot()')).active.id,beta.active.id);
-  await click('[aria-label="Switch project: Beta"]');
+  await click('[aria-label="Project folder"]');
   await click('[cmdk-item][title="/projects/Alpha"]');
   const alpha=await js('qa.snapshot()');assert.equal(alpha.active.channelId,'alpha-channel');assert.equal(alpha.draftCount,1);assert.equal(alpha.oldExists,true);
   // Escape closes, no-match state works, cancelling browse preserves selection.
-  await click('[aria-label="Switch project: Alpha"]');
+  await click('[aria-label="Project folder"]');
   await searchFocused();
   await win.webContents.insertText('missing-project');
   await until('document.body.textContent.includes("No projects found")','no-match state');
   await win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
   await until('!document.querySelector("[aria-label^=Search]")','Escape closes the picker');
-  await click('[aria-label="Switch project: Alpha"]');
+  await click('[aria-label="Project folder"]');
   await js('window.browseResult=null');await click('[cmdk-item][data-value="__browse_project__"]');
   assert.equal((await js('qa.snapshot()')).active.id,alpha.active.id);
-  await click('[aria-label="Switch project: Alpha"]');
+  await click('[aria-label="Project folder"]');
   await js('window.browseResult="/projects/NewFolder"');await click('[cmdk-item][data-value="__browse_project__"]');
   assert.equal((await js('qa.snapshot()')).cwd,'/projects/NewFolder');
   // Direct guard check: sending must not race a project switch.
   await js('qa.store.setState({pendingStart:true});qa.openProjectNewChat("/projects/Beta")');
   assert.equal((await js('qa.snapshot()')).cwd,'/projects/NewFolder');
   await js('qa.store.setState({pendingStart:false})');
-  await click('[aria-label="Switch project: NewFolder"]');
+  await click('[aria-label="Project folder"]');
   const output=process.env.QA_CAPTURE;
   if(output){fs.mkdirSync(output,{recursive:true});fs.writeFileSync(path.join(output,'project-switcher.png'),(await win.webContents.capturePage()).toPNG());}
   console.log(JSON.stringify({ok:true,beta,alpha}));app.exit(0);

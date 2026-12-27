@@ -1238,7 +1238,7 @@ export function ComposerAgentModelPicker({
           align="start"
           side={menuSide}
           sideOffset={8}
-          className="z-50 w-[220px] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
+          className="z-50 max-h-[var(--available-height)] w-[220px] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
         >
           {agents.map((providerItem) => {
             const provider = providerItem.id;

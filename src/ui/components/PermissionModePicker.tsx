@@ -98,7 +98,7 @@ export function PermissionModePicker<M extends string>({
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content side={menuSide} align="start" sideOffset={6}
-          className="flex w-[280px] max-w-[calc(100vw-16px)] flex-col p-1 [--popover-radius:16px]">
+          className="flex max-h-[var(--available-height)] w-[280px] max-w-[calc(100vw-16px)] flex-col overflow-y-auto p-1 [--popover-radius:16px]">
           <div className="px-2.5 py-1.5 text-[12px] leading-4 font-normal text-[var(--text-muted)]">
             Permissions
           </div>

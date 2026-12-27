@@ -749,13 +749,13 @@ body {
   background-color: var(--app-sidebar-surface);
 }
 
-/* The chat composer. Light: the content colour, lifted by a hairline and a
-   soft shadow. Dark: a shadow does not show, so the composer is a raised
-   solid face with a brighter edge instead. */
+/* The composer, the same in a conversation and on New Task. Light: a white
+   field with a hairline and a soft shadow. Dark: a shadow does not show, so
+   the composer is a raised solid face with a brighter edge instead. */
 :root {
-  --composer-surface: var(--bg-primary);
-  --composer-border: color-mix(in srgb, var(--border) 72%, transparent);
-  --composer-border-focus: color-mix(in srgb, var(--border) 92%, transparent);
+  --composer-surface: #fff;
+  --composer-border: var(--border);
+  --composer-border-focus: color-mix(in srgb, var(--text-primary) 8%, var(--border));
   --composer-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
   --composer-shadow-focus: 0 6px 20px rgba(15, 23, 42, 0.08);
 }
@@ -769,9 +769,11 @@ body {
 }
 
 .aegis-composer-surface {
-  border-color: var(--composer-border);
+  border: 1px solid var(--composer-border);
+  border-radius: 22px;
   background-color: var(--composer-surface);
   box-shadow: var(--composer-shadow);
+  transition: border-color 200ms, box-shadow 200ms;
 }
 
 .aegis-composer-surface:focus-within {
@@ -1017,19 +1019,10 @@ html[data-window-material='field'] .aegis-sheet:has(.aegis-new-thread-landing) {
   -webkit-backdrop-filter: none;
 }
 
-html[data-window-material='field'] .aegis-new-thread-landing {
-  --new-thread-composer-background: var(--app-field-card);
-}
-
-/* The heading sits right on the dots: a halo in the surface colour keeps its letters clear of them. */
-html[data-window-material='field'] .aegis-new-thread-heading {
-  text-shadow: 0 0 2px var(--app-field-base), 0 0 10px var(--app-field-base), 0 0 22px var(--app-field-base);
-}
-
+/* The heading and the controls above the composer sit right on the dots: a halo in the surface colour keeps their letters clear of them. */
+html[data-window-material='field'] .aegis-new-thread-heading,
 html[data-window-material='field'] .aegis-composer-context-row {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  text-shadow: 0 0 2px var(--app-field-base), 0 0 10px var(--app-field-base), 0 0 22px var(--app-field-base);
 }
 
 /* The pane's sheet is already frosted; what sits in it must not tint it again. */
@@ -4020,11 +4013,20 @@ button.aegis-mdx-metadata-key:hover {
   -webkit-app-region: initial;
 }
 
-/* Responsive content container */
+/* A conversation's messages and every composer share one column. */
+:root { --chat-column-width: 720px; }
+
 .message-container {
-  max-width: 56rem; /* max-w-4xl */
+  max-width: var(--chat-column-width);
   margin: 0 auto;
   width: 100%;
+}
+
+/* The column and its side padding, so the cards above the composer stay in it. */
+.aegis-chat-composer {
+  width: 100%;
+  max-width: calc(var(--chat-column-width) + 4rem);
+  margin-inline: auto;
 }
 
 /* Word wrap for long content */
@@ -4034,15 +4036,11 @@ button.aegis-mdx-metadata-key:hover {
   overflow-wrap: break-word;
 }
 
-/* New task: the hero and composer occupy independent flexible regions, as in
-   Codex's bottom-composer home layout. A short window scrolls instead of
-   overlapping the title with the input. Both entry points use this surface. */
+/* New task: the composer's top edge stays at one height and the text grows
+   downward. A short window gives up the space above it first, then scrolls.
+   A bot's conversation (data-placement='bottom') keeps it at the bottom. */
 .aegis-new-thread-landing {
-  --new-thread-content-width: 48rem;
-  --new-thread-composer-radius: 24px;
-  --new-thread-composer-shadow: 0 0 0 1px #0000000a, 0 2px 8px #0000000a, 0 4px 80px 8px #00000006;
-  --new-thread-composer-background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
-  container: new-thread / inline-size;
+  container: new-thread / size;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -4052,10 +4050,9 @@ button.aegis-mdx-metadata-key:hover {
   padding-top: 24px;
 }
 
-.dark .aegis-new-thread-landing {
-  --new-thread-composer-shadow: inset 0 0 1px #ffffff33;
-  /* The same raised face as the chat composer. */
-  --new-thread-composer-background: var(--composer-surface);
+.aegis-new-thread-landing[data-placement='center'] {
+  /* The @, # and / menus open into the space above the composer. */
+  --composer-menu-max-height: min(18rem, calc(36cqh - 16px));
 }
 
 .aegis-new-thread-hero {
@@ -4067,34 +4064,13 @@ button.aegis-mdx-metadata-key:hover {
   padding: 0 24px 96px;
 }
 
-.aegis-new-thread-hero-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 18px;
-  width: 100%;
-  max-width: calc(var(--new-thread-content-width) - 48px);
-}
-
-.aegis-new-thread-logo {
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  color: var(--text-primary);
-  opacity: 0.3;
-  user-select: none;
-  transition: opacity 150ms ease-out;
-}
-
-.aegis-new-thread-logo svg { display: block; width: 100%; height: 100%; }
-
-@media (hover: hover) and (pointer: fine) {
-  .aegis-new-thread-logo:hover { opacity: 0.4; }
+[data-placement='center'] > .aegis-new-thread-hero {
+  flex: 0 1 36%;
+  padding: 0;
 }
 
 .aegis-new-thread-heading {
   width: 100%;
-  max-width: calc(var(--new-thread-content-width) - 48px);
   margin: 0;
   font-size: calc(24px * var(--ui-font-scale, 1));
   font-weight: 400;
@@ -4106,21 +4082,6 @@ button.aegis-mdx-metadata-key:hover {
   user-select: none;
 }
 
-.aegis-new-thread-project-link {
-  display: inline;
-  max-width: 100%;
-  cursor: pointer;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  color: inherit;
-  text-decoration: underline dotted var(--text-muted) 1px;
-  text-underline-offset: 4px;
-  transition: color 150ms ease-out;
-}
-
-.aegis-new-thread-project-link:hover { color: var(--text-secondary); }
-.aegis-new-thread-project-link:disabled { opacity: .5; cursor: default; }
-.aegis-new-thread-project-link:focus-visible,
 .aegis-composer-context-pill:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
@@ -4133,125 +4094,28 @@ button.aegis-mdx-metadata-key:hover {
   justify-content: flex-end;
   min-width: 0;
   min-height: min-content;
-  padding: 6px 24px 16px;
+  padding: 6px 32px 16px;
+}
+
+[data-placement='center'] > .aegis-new-thread-composer-zone {
+  flex: 1 0 auto;
+  justify-content: flex-start;
+  padding-top: 0;
 }
 
 .aegis-new-thread-composer {
   width: 100%;
-  max-width: calc(var(--new-thread-content-width) - 48px);
+  max-width: var(--chat-column-width);
   margin-inline: auto;
 }
 
-.aegis-new-thread-starters {
-  margin: 0 0 10px;
-}
-
-.aegis-new-thread-starters ul {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.aegis-new-thread-starters li {
-  min-width: 0;
-}
-
-.aegis-new-thread-starters button {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: calc(13px * var(--ui-font-scale, 1));
-  line-height: 1.4;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 150ms ease-out, color 150ms ease-out;
-}
-
-.aegis-new-thread-starter-icon {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-
-.aegis-new-thread-starter-copy {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-}
-
-.aegis-new-thread-starter-title {
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.aegis-new-thread-starter-description {
-  min-width: 0;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .aegis-new-thread-starters button:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-    color: var(--text-primary);
-  }
-
-  .aegis-new-thread-starters button:hover:not(:disabled) .aegis-new-thread-starter-title,
-  .aegis-new-thread-starters button:hover:not(:disabled) .aegis-new-thread-starter-icon {
-    color: var(--text-primary);
-  }
-}
-
-.aegis-new-thread-starters button:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.aegis-new-thread-starters button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.aegis-new-thread-composer-tray {
-  border-radius: var(--new-thread-composer-radius, 24px);
-}
-
-.aegis-new-thread-composer-surface {
-  position: relative;
-  z-index: 1;
-  border: 0;
-  border-radius: var(--new-thread-composer-radius, 24px);
-  background: var(--new-thread-composer-background, var(--bg-primary));
-  box-shadow: var(--new-thread-composer-shadow, 0 0 0 1px var(--border));
-  backdrop-filter: blur(16px);
-}
-
-@supports (corner-shape: superellipse(1.5)) {
-  .aegis-new-thread-composer-surface,
-  .aegis-new-thread-composer-tray { corner-shape: superellipse(1.5); }
-}
-
+/* Its labels line up with the text in the composer below. */
 .aegis-composer-context-row {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0;
-  margin-inline: 14px;
-  margin-bottom: -12px;
-  padding: 6px 6px 18px;
-  border-radius: 18px 18px 0 0;
-  background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-primary));
+  gap: 2px;
+  margin: 0 9px 6px;
 }
 
 .aegis-composer-context-pill {
@@ -4288,24 +4152,11 @@ button.aegis-mdx-metadata-key:hover {
     align-items: safe flex-end;
     padding: 0 16px clamp(8px, 4vh, 40px);
   }
-  .aegis-new-thread-composer-zone { padding-inline: 16px; }
   .aegis-new-thread-heading { font-size: calc(21px * var(--ui-font-scale, 1)); }
-  .aegis-new-thread-composer-tray { --new-thread-composer-radius: 20px; }
-  .aegis-new-thread-starters ul {
-    flex-direction: row;
-    gap: 6px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: thin;
-  }
-  .aegis-new-thread-starters li { flex: 0 0 min(82%, 320px); }
-  .aegis-new-thread-starters button { min-height: 48px; align-items: flex-start; }
-  .aegis-new-thread-starter-icon { margin-top: 2px; }
 }
 
 @container new-thread (max-width: 480px) {
-  .aegis-composer-context-pill { padding-inline: 6px; gap: 4px; }
-  .aegis-composer-project-control { flex: 1 1 0; }
+  .aegis-composer-project-control { flex: 0 1 auto; }
 }
 
 :root[data-reduce-motion='true'] {
@@ -4321,6 +4172,7 @@ button.aegis-mdx-metadata-key:hover {
     padding: 0;
   }
 
+  .aegis-new-thread-composer-zone,
   .aegis-chat-composer {
     padding-left: 1rem;
     padding-right: 1rem;

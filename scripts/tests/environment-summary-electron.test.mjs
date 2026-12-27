@@ -331,7 +331,7 @@ app.whenReady().then(async()=>{
  const layoutMode=()=>js('document.querySelector(".environment-chat-surface").dataset.environmentMode');
  assert.equal(await panel(),'pinned');assert.equal(await layoutMode(),'gutter');
  const geometry=()=>js('(()=>{const s=document.querySelector(".environment-chat-surface"),p=s.querySelector("[data-environment-panel]"),m=s.querySelector(".message-container"),c=s.querySelector(".aegis-chat-composer > div");const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,clientWidth:e.clientWidth,top:r.top,bottom:r.bottom}};return {s:rect(s),p:rect(p),m:rect(m),c:rect(c),scroll:rect(s.querySelector("[data-chat-scroll-container]"))}})()');
- let g=await geometry();assert(Math.abs(g.scroll.right-g.s.right)<1,'gutter scrollbar sits at pane edge');assert.equal(g.m.width,736);assert(Math.abs((g.m.left+g.m.right)/2-(g.scroll.left+g.scroll.clientWidth/2))<1);assert(g.m.right<g.p.left);assert(g.c.right<g.p.left);
+ let g=await geometry();assert(Math.abs(g.scroll.right-g.s.right)<1,'gutter scrollbar sits at pane edge');assert.equal(g.m.width,720);assert(Math.abs((g.m.left+g.m.right)/2-(g.scroll.left+g.scroll.clientWidth/2))<1);assert(g.m.right<g.p.left);assert(g.c.right<g.p.left);
  await snap('pinned-gutter');
  await js('document.querySelector(".message-container").dispatchEvent(new MouseEvent("mousedown",{bubbles:true}));document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');assert.equal(await panel(),'pinned');
  await js('qa.setLayoutWidth(1535)');await delay(350);assert.equal(await layoutMode(),'shift');
