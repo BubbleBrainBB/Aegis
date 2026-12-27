@@ -1,10 +1,13 @@
 // The sidebar's Active section (Named bots canvas, Round 8 · 8a): shown only
 // while a task no bot looks after still runs, waits on the user or has a
-// result to look at; hidden as a whole otherwise. Its heading folds the list
-// like the Bots heading, and the fold is remembered. Open, it lists its first
-// five tasks, the one that changed last first (the time each row shows as its
-// age), with a Show more for the rest. It has no scroller
-// of its own: Bots and Active move together in the sidebar's one scroller.
+// result to look at; hidden as a whole otherwise. It is a drawer at the bottom
+// of the sidebar: folded, its heading alone stands at the panel's end; open,
+// the list comes out under the heading and scrolls by itself, apart from the
+// main bot and the Bots, which keep the scroller above it. The fold is
+// remembered. Open, it lists its first five tasks, the one that changed last
+// first (the time each row shows as its age), with a Show more for the rest.
+// Where the drawer stands and how it moves is measured in the window by
+// sidebar-my-tasks-electron.test.mjs; here it is what is drawn.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { createElement } from 'react';
@@ -181,25 +184,48 @@ async function main() {
   // With no task at all, the live section renders nothing: no heading, no "No active tasks" line.
   assert.equal(renderToStaticMarkup(createElement(SidebarActiveSection)), '', 'Active is hidden as a whole when nothing qualifies');
 
-  // --- heading and fold -------------------------------------------------------
+  // --- heading and fold: a drawer --------------------------------------------
   const list = createElement('div', { 'data-qa-list': true }, 'rows');
   const expanded = renderToStaticMarkup(createElement(ActiveSection, { collapsed: false, onToggle: () => {} }, list));
+  assert.match(expanded, /^<section[^>]*data-active-drawer="expanded"/, 'Active is one drawer');
   assert.match(expanded, /data-active-heading/);
   assert.match(expanded, /<button[^>]*data-active-toggle[^>]*aria-expanded="true"[^>]*aria-controls="sidebar-active-list"[^>]*aria-label="Collapse Active"/);
   assert.match(expanded, />Active<svg/, 'the heading reads Active, with the chevron right after it');
   assert.match(expanded, /rotate-90 opacity-60/, 'expanded: the chevron points down, dimmed until hover, as on Bots');
-  assert.match(expanded, /id="sidebar-active-list"/);
-  assert.doesNotMatch(expanded, /data-sidebar-scroll-region|overflow-y-|max-h-/, 'Active has no scroller of its own: it moves with the sidebar\'s');
   assert.match(expanded, /data-qa-list/, 'expanded: the list shows');
+  assert.doesNotMatch(expanded, /inert/, 'and can be used');
+  // The heading comes first and does not shrink; the list is under it, in a scroller of its own.
+  assert.match(expanded, /^<section[^>]*><div class="[^"]*flex-shrink-0[^"]*"[^>]*data-active-heading/, 'the heading leads the drawer and keeps its height');
+  assert.ok(expanded.indexOf('data-active-heading') < expanded.indexOf('data-active-scroll-region'), 'the list comes out under the heading');
+  const scroller = expanded.match(/<div[^>]*id="sidebar-active-list"[^>]*>/)?.[0] ?? '';
+  assert.match(scroller, /data-active-scroll-region/, 'the heading controls the list\'s own scroller');
+  assert.match(scroller, /overflow-y-auto/, 'Active scrolls by itself');
+  assert.match(scroller, /sidebar-scrollbar/, 'under the sidebar\'s own thumb, not the native one');
+  assert.match(scroller, /max-h-\[calc\(max\(50cqh,100cqh-var\(--sidebar-lists-height,50cqh\)\)-2\.25rem\)\]/,
+    'it may take half of the lists\' room, or what the lists above it do not need');
+  assert.equal((expanded.match(/overflow-y-auto/g) ?? []).length, 1, 'one scroller in the drawer');
+  assert.doesNotMatch(expanded, /data-sidebar-scroll-region/, 'which is not the scroller of the Bots');
+  assert.match(expanded, /data-active-scroll-edge="hidden"/, 'the edge under the heading is hidden until a task slides beneath');
+  // The fold opens and closes the row the list stands in; nothing moves for those who asked for less motion.
+  const fold = (html: string) => html.match(/<div class="([^"]*)" data-active-fold="true">/)?.[1] ?? '';
+  assert.match(fold(expanded), /grid-rows-\[1fr\]/);
+  assert.match(fold(expanded), /transition-\[grid-template-rows\]/);
+  assert.match(fold(expanded), /motion-reduce:transition-none/, 'no animation under reduced motion');
 
   const collapsed = renderToStaticMarkup(createElement(ActiveSection, { collapsed: true, onToggle: () => {} }, list));
+  assert.match(collapsed, /^<section[^>]*data-active-drawer="collapsed"/);
   assert.match(collapsed, /data-active-heading/, 'collapsed: the heading stays');
   assert.match(collapsed, /aria-expanded="false"/);
   assert.match(collapsed, /aria-label="Expand Active"/);
-  assert.doesNotMatch(collapsed, /aria-controls=/);
+  assert.match(collapsed, /aria-controls="sidebar-active-list"/, 'the list it opens is still there');
   assert.doesNotMatch(collapsed, /rotate-90/, 'collapsed: the chevron points right');
-  assert.doesNotMatch(collapsed, /data-qa-list|sidebar-active-list|data-sidebar-scroll-region/, 'collapsed: only the list is hidden');
-  assert.equal(collapsed.replace(/<[^>]*>/g, ''), 'Active', 'collapsed: the heading reads only Active, no count or label');
+  assert.match(fold(collapsed), /grid-rows-\[0fr\]/, 'collapsed: the list\'s row has no height');
+  // The list stays mounted so it can slide both ways, but it is clipped and cannot be reached.
+  assert.match(collapsed, /data-active-fold="true"><div class="[^"]*min-h-0[^"]*overflow-hidden[^"]*" inert="">/, 'collapsed: the list is clipped and inert');
+  assert.ok(collapsed.indexOf('inert=""') < collapsed.indexOf('data-qa-list'), 'the rows are inside the inert part');
+  assert.equal((collapsed.match(/inert/g) ?? []).length, 1, 'the heading is not');
+  const headingPart = collapsed.slice(0, collapsed.lastIndexOf('<div', collapsed.indexOf('data-active-fold')));
+  assert.equal(headingPart.replace(/<[^>]*>/g, ''), 'Active', 'collapsed: the heading reads only Active, no count or label');
 
   // --- the fold is a remembered preference -----------------------------------
   const store = useSidebarViewStore;
@@ -372,14 +398,42 @@ async function main() {
   store.getState().toggleActiveAllShown();
   assert.equal(store.getState().activeAllShown, false, 'Show less');
 
-  // --- one scroller for the sidebar's lists --------------------------------------
+  // --- the Bots scroll above, the Active drawer stands under them ---------------
   const region = renderToStaticMarkup(
-    createElement(SidebarScrollRegion, null, createElement('div', { 'data-qa-bots': true }), createElement('div', { 'data-qa-active': true })),
+    createElement(
+      SidebarScrollRegion,
+      { drawer: createElement(ActiveSection, { collapsed: false, onToggle: () => {} }, list) },
+      createElement('div', { 'data-qa-main-bot': true }),
+      createElement('div', { 'data-qa-bots': true }),
+    ),
   );
+  assert.match(region, /^<div class="[^"]*flex-col[^"]*\[container-type:size\][^"]*" data-sidebar-lists="true">/, 'the lists\' room is what the drawer measures itself by');
   assert.equal((region.match(/data-sidebar-scroll-region/g) ?? []).length, 1);
-  assert.equal((region.match(/overflow-y-auto/g) ?? []).length, 1, 'one scroller');
-  assert.match(region, /<div[^>]*overflow-y-auto[^>]*data-sidebar-scroll-region[^>]*><div data-qa-bots="true"><\/div><div data-qa-active="true"><\/div><\/div>/, 'the sections are inside it, one after the other');
+  assert.match(region, /<div[^>]*overflow-y-auto[^>]*data-sidebar-scroll-region[^>]*><div data-qa-main-bot="true"><\/div><div data-qa-bots="true"><\/div><\/div>/, 'the main bot and the Bots are inside the one scroller, one after the other');
+  assert.equal((region.match(/overflow-y-auto/g) ?? []).length, 2, 'two scrollers: the Bots\' and Active\'s');
+  assert.ok(region.indexOf('data-active-drawer') > region.indexOf('data-qa-bots'), 'the drawer comes after the Bots');
+  const botsScroller = region.slice(region.indexOf('data-sidebar-scroll-region'), region.indexOf('data-active-drawer'));
+  assert.doesNotMatch(region.slice(region.indexOf('data-active-drawer')), /data-qa-bots|data-sidebar-scroll-region/, 'and holds none of them');
+  assert.doesNotMatch(botsScroller.slice(0, botsScroller.indexOf('data-qa-bots')), /data-active-/, 'nor do they hold it');
+  // The scroller takes the room the drawer leaves; the drawer keeps its own height.
+  assert.match(region, /<div class="[^"]*min-h-0 flex-1[^"]*"><div[^>]*data-sidebar-scroll-edge/, 'the Bots\' scroller gives way and takes what is free');
+  assert.match(region, /<section class="[^"]*flex-shrink-0[^"]*"[^>]*data-active-drawer/, 'the drawer is not squeezed');
   assert.match(region, /data-sidebar-scroll-edge="hidden"/, 'the edge under the actions is hidden until something slides beneath');
+  assert.match(region, /data-sidebar-scroll-end-edge="hidden"/, 'and so is the one over the drawer until rows go on beneath it');
+  assert.match(region, /class="[^"]*group-last\/lists:hidden[^"]*"[^>]*data-sidebar-scroll-end-edge|data-sidebar-scroll-end-edge[^>]*class="[^"]*group-last\/lists:hidden/, 'with no drawer under the lists there is no end to mark');
+  // Without a drawer the scroller is all there is.
+  const alone = renderToStaticMarkup(createElement(SidebarScrollRegion, null, createElement('div', { 'data-qa-bots': true })));
+  assert.equal((alone.match(/overflow-y-auto/g) ?? []).length, 1);
+  assert.doesNotMatch(alone, /data-active-drawer/);
+  assert.match(alone, /data-sidebar-scroll-end-edge="hidden"[^>]*><\/div><\/div><\/div>$|<\/div><\/div>$/, 'nothing follows the scroller');
+
+  // How tall the lists are is read off their rows, not off the scroller, which is as tall as it is allowed to be.
+  const { sidebarListsHeight } = await import('../../src/ui/components/sidebar/SidebarScrollRegion');
+  Object.defineProperty(globalThis, 'getComputedStyle', { value: () => ({ paddingBottom: '8px' }), configurable: true });
+  const rows = (...heights: number[]) => ({ children: heights.map((height) => ({ getBoundingClientRect: () => ({ height }) })) }) as unknown as HTMLElement;
+  assert.equal(sidebarListsHeight(rows(52, 45.5, 300)), 406, 'the rows and the padding under them, rounded up');
+  assert.equal(sidebarListsHeight(rows()), 8, 'no list: the padding alone');
+  delete (globalThis as { getComputedStyle?: unknown }).getComputedStyle;
 
   console.log('sidebar active section: ok');
 }
