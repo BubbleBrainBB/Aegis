@@ -4013,11 +4013,20 @@ button.aegis-mdx-metadata-key:hover {
   -webkit-app-region: initial;
 }
 
-/* Responsive content container */
+/* A conversation's messages and every composer share one column. */
+:root { --chat-column-width: 720px; }
+
 .message-container {
-  max-width: 56rem; /* max-w-4xl */
+  max-width: var(--chat-column-width);
   margin: 0 auto;
   width: 100%;
+}
+
+/* The column and its side padding, so the cards above the composer stay in it. */
+.aegis-chat-composer {
+  width: 100%;
+  max-width: calc(var(--chat-column-width) + 4rem);
+  margin-inline: auto;
 }
 
 /* Word wrap for long content */
@@ -4096,13 +4105,8 @@ button.aegis-mdx-metadata-key:hover {
 
 .aegis-new-thread-composer {
   width: 100%;
-  max-width: 56rem; /* the conversation's column */
+  max-width: var(--chat-column-width);
   margin-inline: auto;
-}
-
-/* Where a conversation has room for its environment card, its column is narrower. */
-@container new-thread (min-width: 1096px) {
-  [data-placement='center'] .aegis-new-thread-composer { max-width: 736px; }
 }
 
 /* Its labels line up with the text in the composer below. */

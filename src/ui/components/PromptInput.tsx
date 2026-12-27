@@ -1809,7 +1809,7 @@ export function PromptInput({
 
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-[var(--chat-column-width)]">
         {activeSession?.backgroundTasks?.length ? (
           <BackgroundTasksControl sessionId={activeSession.id} tasks={activeSession.backgroundTasks} />
         ) : null}

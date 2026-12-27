@@ -19,7 +19,6 @@ import {startLeaseFor} from '/src/ui/utils/start-lease.ts';
 import {useBotStore} from '/src/ui/store/useBotStore';
 import {useAppPreferences,useAppPreferencesLoaded} from '/src/ui/store/useAppPreferences';
 import {useSessionGoalStore} from '/src/ui/hooks/useSessionGoal.ts';
-import {EnvironmentPanelProvider,useEnvironmentPanelLayout} from '/src/ui/components/environment/EnvironmentPanelLayout';
 import '/src/ui/index.css';
 if (!localStorage.getItem('cowork.preferredProvider')) localStorage.setItem('cowork.preferredProvider','deepseek');
 localStorage.setItem('cowork.preferredDeepseekModel','deepseek-flash');
@@ -49,15 +48,13 @@ window.electron.getMinimaxThinkingEfforts=async()=>({model:null,levels:[],defaul
 window.electron.getDeepseekModelConfig=async()=>({defaultModel:'deepseek-flash',options:['deepseek-flash'],availableModels:[{id:'deepseek-flash',name:'DeepSeek V4.1 Flash',reasoningEfforts:['none','high','max']}]});
 const a=useAppStore.getState();a.setProjectCwd(Alpha);a.setShowNewSession(true);
 a.setActiveChannelForProject(Beta,'beta-channel');
-// Stands in for the environment card, which narrows a wide conversation.
-function Card(){const set=useEnvironmentPanelLayout()?.setRequested;React.useEffect(()=>{set?.(true)},[set]);return null;}
 function Harness(){
  const [draft,setDraft]=useState(false);qa.setDraft=()=>{const id=a.createDraftSession(Alpha);qa.draftId=id;setDraft(true);};
  const [hidden,setHidden]=useState(false);qa.setLandingHidden=setHidden;
  const id=useAppStore(s=>s.activeSessionId);
  return <Tooltip.Provider><div style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg-primary)',color:'var(--text-primary)'}}>
  <header style={{height:48,flexShrink:0,padding:'14px 24px',fontSize:13}}>New task</header>
- {draft?<EnvironmentPanelProvider><Card/><ChatPane paneId="primary" sessionId={id} isActive onActivate={()=>{}} codexModelConfig={{}} showHeader={false}/></EnvironmentPanelProvider>:hidden?<main>Settings</main>:<NewSessionView/>}
+ {draft?<ChatPane paneId="primary" sessionId={id} isActive onActivate={()=>{}} codexModelConfig={{}} showHeader={false}/>:hidden?<main>Settings</main>:<NewSessionView/>}
  <Toaster/>
  </div></Tooltip.Provider>;
 }
@@ -324,6 +321,7 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   for(const width of [1000,1600]){
   win.setContentSize(width,879);await delay(250);
   const slide=await js('(async()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);await new Promise(r=>setTimeout(r,300));const look=()=>{const el=document.querySelector(".aegis-composer-surface");const c=getComputedStyle(el);const b=el.getBoundingClientRect();return {width:b.width,height:b.height,radius:c.borderRadius,border:c.borderTopWidth,face:c.backgroundColor,plus:el.querySelector("[aria-label=\\"Add files or photos\\"] svg").getBoundingClientRect().width};};const before=look();const from=document.querySelector(".aegis-composer-surface").getBoundingClientRect().top;const t=document.querySelector("[role=textbox]");t.focus();document.execCommand("insertText",false,"Slide");await new Promise(r=>setTimeout(r,150));document.querySelector("[aria-label=\\"Send\\"]").click();await new Promise(r=>setTimeout(r,200));const startId=qa.calls.filter(e=>e.type==="session.start").at(-1).payload.startId;s.handleServerEvent({type:"session.status",payload:{sessionId:"slid-"+innerWidth,status:"running",startId,draftSessionId:id,title:"Slide",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});let first=null;for(let i=0;i<60&&!first;i++){await new Promise(r=>requestAnimationFrame(r));const el=document.querySelector(".aegis-chat-composer");if(el)first={top:el.querySelector(".aegis-composer-surface").getBoundingClientRect().top,running:el.getAnimations().length};}await new Promise(r=>setTimeout(r,400));return {before,after:look(),from,first,end:document.querySelector(".aegis-chat-composer .aegis-composer-surface").getBoundingClientRect().top};})()');
+  assert.equal(slide.after.width,720,'one width in every window with room for it');
   assert.deepEqual(slide.after,slide.before,'the composer keeps its size and look in the conversation');
   assert.equal(slide.first.running,1,JSON.stringify(slide));
   assert(slide.end-slide.from>200 && slide.first.top<slide.end-20,'it starts near the old place: '+JSON.stringify(slide));
