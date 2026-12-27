@@ -1,16 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Popover } from '@base-ui-components/react/popover';
-import { Bot, LoaderCircle, Terminal, Workflow, X } from './icons';
-import { BackgroundTaskPeek, noteBackgroundTaskSeen } from './BackgroundTaskPeek';
+import { Bot, ChevronDown, Terminal, Workflow } from './icons';
+import { BackgroundTaskPeek, formatElapsed } from './BackgroundTaskPeek';
+import { SubagentAvatar } from './SubagentAvatar';
 import { sendEvent } from '../hooks/useIPC';
 import { useAppStore } from '../store/useAppStore';
 import { findToolCallMessage } from '../utils/tool-call-lookup';
+import { getMessageContentBlocks, normalizeToolResultBlock, normalizeToolUseBlock } from '../utils/message-content';
+import { getSubagentPersona } from '../utils/subagent-persona';
+import type { SessionView } from '../types';
 import type { BackgroundTaskInfo } from '../../shared/types';
-
-/** Chips shown before the rest fold into "+N". */
-const VISIBLE_TASKS = 3;
-
-const chipButtonClass = 'inline-flex min-w-0 items-center gap-1.5 rounded-l-full py-1 pl-2.5 pr-1 transition-colors hover:text-[var(--text-primary)] enabled:hover:bg-[var(--bg-tertiary)] disabled:cursor-default';
 
 export function backgroundTaskKind(taskType: string | undefined, subagentType?: string): string {
   if (!taskType) return 'Background task';
@@ -26,21 +25,16 @@ export function BackgroundTaskIcon({ taskType, className = 'h-3.5 w-3.5 shrink-0
   return <Terminal className={className} aria-hidden="true" />;
 }
 
-/**
- * Opens a task's detail: a subagent's trace panel, or the tool call that
- * started it. A command a subagent ran lives in that subagent's trace, so it
- * opens there. The transcript finds the call itself (loading older history if
- * needed); the message time, when known, only helps it look.
- */
-export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: string; toolUseId?: string }): void {
+/** A command issued by a subagent lives in its trace rather than the main transcript. */
+export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: string; toolUseId?: string }, approvalsOnly = false): void {
   if (!task.toolUseId) return;
   const state = useAppStore.getState();
-  if (task.taskType === 'local_agent') {
+  if (!approvalsOnly && task.taskType === 'local_agent') {
     state.openSubagentPanel(task.toolUseId);
     return;
   }
   const call = findToolCallMessage(state.sessions[sessionId]?.messages ?? [], task.toolUseId);
-  if (call?.parentToolUseId) {
+  if (!approvalsOnly && call?.parentToolUseId) {
     state.openSubagentPanel(call.parentToolUseId);
     return;
   }
@@ -48,128 +42,136 @@ export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: s
   state.setHistoryNavigationTarget({
     sessionId,
     nonce: Date.now(),
-    toolUseId: task.toolUseId,
+    // A workflow member stays in its own log. Reveal the owning call there.
+    toolUseId: call?.parentToolUseId ?? task.toolUseId,
     ...(typeof createdAt === 'number' && Number.isFinite(createdAt) ? { messageCreatedAt: createdAt } : {}),
   });
 }
 
-/**
- * The Claude session's running background tasks, a row of chips above the
- * composer. A command's chip opens a peek at its output and links; any other
- * chip opens the task's detail (a subagent's trace panel, or the tool call
- * that started it). The × stops that task alone. The session declares
- * perTaskStopAffordance, so the composer's Stop ends only the turn.
- */
-export function BackgroundTasksControl({
-  sessionId,
-  tasks,
-}: {
-  sessionId: string;
-  tasks: BackgroundTaskInfo[];
+export type BackgroundRow = BackgroundTaskInfo & {
+  firstSeenAt?: number;
+  report?: 'Reported' | 'Last checked';
+  result?: string;
+};
+
+/** Tool events are transcript references, never live task snapshots. */
+export function backgroundRows(session: SessionView | null): BackgroundRow[] {
+  if (!session) return [];
+  if (session.backgroundTasks?.length) return session.backgroundTasks;
+  if (session.provider !== 'codex' && session.provider !== 'deepseek') return [];
+  const results = new Map<string, string>();
+  const jobs = new Map<string, BackgroundRow | null>();
+  const rows: BackgroundRow[] = [];
+  for (let i = session.messages.length - 1; i >= 0; i--) {
+    const message = session.messages[i];
+    if (!message.parentToolUseId && (
+      (message.type === 'user_prompt' && !message.steer) ||
+      (message.type === 'result' && session.provider === 'codex')
+    )) break;
+    const blocks = getMessageContentBlocks(message);
+    if (message.type === 'user' && !message.parentToolUseId && !message.hostEcho && !blocks.some(normalizeToolResultBlock)) break;
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j];
+      const result = normalizeToolResultBlock(block);
+      if (result && !results.has(result.tool_use_id)) results.set(result.tool_use_id, result.displayContent ?? result.content);
+      const call = normalizeToolUseBlock(block);
+      if (!call) continue;
+      const ids = { taskId: call.id, toolUseId: call.id };
+      if (session.provider === 'codex' && call.execution?.background && !results.has(call.id)
+        && (!call.execution.status || call.execution.status === 'running')) {
+        rows.push({ ...ids, taskType: 'local_bash', report: 'Reported', description: String(call.input.command || call.name) });
+      }
+      if (session.provider === 'deepseek' && results.has(call.id)) {
+        if (call.name === 'job_kill') jobs.set(call.id, null);
+        if (call.name === 'job_list' || call.name === 'job_output') {
+          jobs.set(call.id, { ...ids, taskType: 'job', report: 'Last checked', result: results.get(call.id),
+            description: String(call.input.job_id || 'Background jobs') });
+        }
+      }
+    }
+  }
+  // DeepSeek batches calls into one message. Their results can arrive in any order.
+  for (const id of results.keys()) {
+    const job = jobs.get(id);
+    if (job !== undefined) return job ? [job] : [];
+  }
+  return rows.reverse();
+}
+
+export function BackgroundTasksControl({ session, tasks, onNavigate, approvalsOnly = false }: {
+  session: SessionView;
+  approvalsOnly?: boolean;
+  tasks: BackgroundRow[];
+  onNavigate: () => void;
 }) {
-  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
-  const [expanded, setExpanded] = useState(false);
-  const [peekTaskId, setPeekTaskId] = useState<string | null>(null);
-  for (const task of tasks) noteBackgroundTaskSeen(task.taskId);
-  // A stopped task leaves the next snapshot; forget it then.
+  const connected = useAppStore(state => state.connected);
+  const [expanded, setExpanded] = useState(true);
+  const [now, setNow] = useState(Date.now);
+  const live = !tasks[0]?.report && connected;
   useEffect(() => {
-    setStopping((current) => {
-      const next = new Set([...current].filter((id) => tasks.some((task) => task.taskId === id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [tasks]);
-
-  if (tasks.length === 0) return null;
-
-  const stop = (taskId: string) => {
-    setStopping((current) => new Set(current).add(taskId));
-    sendEvent({ type: 'session.stopBackgroundTask', payload: { sessionId, taskId } });
-  };
-
-  const shown = expanded ? tasks : tasks.slice(0, VISIBLE_TASKS);
-  const hidden = tasks.length - shown.length;
+    if (!live || !expanded) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live, expanded]);
+  const starts = useMemo(() => tasks.map(task =>
+    (task.toolUseId && findToolCallMessage(session.messages, task.toolUseId)?.createdAt) || task.firstSeenAt
+  ), [session.messages, tasks]);
 
   return (
-    <div
-      role="group"
-      aria-label={`${tasks.length} background ${tasks.length === 1 ? 'task' : 'tasks'} running`}
-      className="mb-2 flex flex-wrap items-center gap-1.5 px-3 text-[12px]"
-    >
-      <LoaderCircle className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" aria-hidden="true" />
-      {shown.map((task) => {
-        const isStopping = stopping.has(task.taskId);
-        const hint = `${task.description}\n${backgroundTaskKind(task.taskType, task.subagentType)}${task.toolUseId ? '' : ' · no details'}`;
-        return (
-          <span
-            key={task.taskId}
-            className={`inline-flex min-w-0 max-w-[260px] items-center rounded-full border border-[var(--border)] bg-[var(--bg-primary)] text-[var(--text-primary)] ${isStopping ? 'opacity-60' : ''}`}
-          >
-            {task.taskType === 'local_bash' ? (
-              <Popover.Root
-                open={peekTaskId === task.taskId}
-                onOpenChange={(open) => setPeekTaskId(open ? task.taskId : null)}
-              >
-                <Popover.Trigger
-                  title={task.description}
-                  className={`${chipButtonClass} data-[popup-open]:bg-[var(--bg-tertiary)]`}
-                >
-                  <BackgroundTaskIcon taskType={task.taskType} />
-                  <span className="truncate">{isStopping ? 'Stopping…' : task.description}</span>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Positioner side="top" align="start" sideOffset={8} className="z-[9999]">
-                    <Popover.Popup
-                      aria-label={`${task.description} output`}
-                      className="popover-surface w-[480px] max-w-[calc(100vw-32px)] text-left font-normal tracking-normal"
-                    >
-                      <BackgroundTaskPeek
-                        sessionId={sessionId}
-                        task={task}
-                        stopping={isStopping}
-                        onStop={() => stop(task.taskId)}
-                        onShowInTranscript={task.toolUseId ? () => {
-                          setPeekTaskId(null);
-                          openBackgroundTaskDetail(sessionId, task);
-                        } : undefined}
-                      />
-                    </Popover.Popup>
-                  </Popover.Positioner>
-                </Popover.Portal>
-              </Popover.Root>
-            ) : (
-              <button
-                type="button"
-                onClick={() => openBackgroundTaskDetail(sessionId, task)}
-                disabled={!task.toolUseId}
-                title={hint}
-                className={chipButtonClass}
-              >
-                <BackgroundTaskIcon taskType={task.taskType} />
-                <span className="truncate">{isStopping ? 'Stopping…' : task.description}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => stop(task.taskId)}
-              disabled={isStopping}
-              aria-label={`Stop ${task.description}`}
-              title="Stop"
-              className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] disabled:cursor-default"
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </span>
-        );
-      })}
-      {hidden > 0 || expanded ? (
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className="rounded-full px-2 py-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-        >
-          {expanded ? 'Show less' : `+${hidden}`}
-        </button>
-      ) : null}
-    </div>
+    <section aria-label="Background" className="environment-summary-section">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        className="flex h-5 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--sidebar-item-hover)]">
+        Background
+        <span className="ml-auto">{tasks[0]?.report ?? `${tasks.length} ${live ? 'running' : 'unknown'}`}</span>
+        <ChevronDown className={`h-3 w-3 ${expanded ? '' : '-rotate-90'}`} />
+      </button>
+      {expanded && tasks.map((task, index) => (
+        <TaskRow key={task.taskId} session={session} task={task} onNavigate={onNavigate} approvalsOnly={approvalsOnly}
+          live={live} elapsed={live && starts[index] ? formatElapsed(now - starts[index]) : undefined} />
+      ))}
+    </section>
+  );
+}
+
+function TaskRow({ session, task, elapsed, live, onNavigate, approvalsOnly }: {
+  approvalsOnly: boolean;
+  session: SessionView; task: BackgroundRow; elapsed?: string; live: boolean; onNavigate: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const id = task.toolUseId || task.taskId;
+  const navigate = (trace: boolean) => {
+    setOpen(false);
+    onNavigate();
+    openBackgroundTaskDetail(session.id, trace ? task : { toolUseId: task.toolUseId }, approvalsOnly);
+  };
+  const canControl = !approvalsOnly && live && session.provider === 'claude';
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger title={task.description} className="environment-summary-row data-[popup-open]:bg-[var(--sidebar-item-active)]">
+        {task.taskType === 'local_agent'
+          ? <SubagentAvatar id={id} hue={getSubagentPersona(id).colorHue} size={14} />
+          : <BackgroundTaskIcon taskType={task.taskType} />}
+        <span className="min-w-0 flex-1 truncate">{task.description}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-muted)]">{stopping && live ? 'Stopping…' : elapsed}</span>
+        {live && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="left" align="start" sideOffset={16} collisionAvoidance={{ side: 'shift' }} className="z-[9999]">
+          <Popover.Popup data-environment-hub-layer aria-label={task.description}
+            className="popover-surface scrollbar-slim max-h-[calc(100vh-32px)] w-[316px] max-w-[calc(100vw-32px)] overflow-y-auto text-left font-normal tracking-normal">
+            <BackgroundTaskPeek session={session} task={task} elapsed={elapsed} live={live} stopping={stopping}
+              icon={<BackgroundTaskIcon taskType={task.taskType} />} kind={backgroundTaskKind(task.taskType)}
+              onStop={canControl ? () => {
+                setStopping(true);
+                sendEvent({ type: 'session.stopBackgroundTask', payload: { sessionId: session.id, taskId: task.taskId } });
+              } : undefined}
+              onTrace={!approvalsOnly && task.taskType === 'local_agent' && task.toolUseId ? () => navigate(true) : undefined}
+              onShowInTranscript={task.toolUseId ? () => navigate(false) : undefined} />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

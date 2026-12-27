@@ -1968,6 +1968,23 @@ export function ChatPane({
       const { toolUseId } = historyNavigationTarget;
       const owningTask = toolUseId ? findToolCallMessage(session.messages, toolUseId)?.parentToolUseId : null;
       if (owningTask) {
+        // A member call may only become available after paging in older history.
+        // A trace tab would resolve against the main chat, not this member.
+        if (approvalsOnly) {
+          const seen = new Set([toolUseId]);
+          let owner = owningTask;
+          while (!seen.has(owner)) {
+            seen.add(owner);
+            const parent = findToolCallMessage(session.messages, owner)?.parentToolUseId;
+            if (!parent) {
+              setHistoryNavigationTarget({ sessionId, nonce: historyNavigationTarget.nonce, toolUseId: owner });
+              return;
+            }
+            owner = parent;
+          }
+          setHistoryNavigationTarget(null);
+          return;
+        }
         setHistoryNavigationTarget(null);
         useAppStore.getState().openSubagentPanel(owningTask);
         return;
@@ -2018,6 +2035,7 @@ export function ChatPane({
       historyHighlightTimerRef.current = null;
     }, 2400);
   }, [
+    approvalsOnly,
     historyNavigationAnchor,
     historyNavigationWorkGroupId,
     historyNavigationTarget,

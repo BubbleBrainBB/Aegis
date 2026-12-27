@@ -1207,10 +1207,10 @@ export const useAppStore = create<Store>()(
           set((state) => {
             const session = state.sessions[sessionId];
             if (!session) return state;
-            return {
-              ...state,
-              sessions: { ...state.sessions, [sessionId]: { ...session, backgroundTasks: message.tasks } },
-            };
+            const previous = new Map(session.backgroundTasks?.map(task => [task.taskId, task.firstSeenAt]));
+            const now = Date.now();
+            const backgroundTasks = message.tasks.map(task => ({ ...task, firstSeenAt: previous.get(task.taskId) ?? now }));
+            return { sessions: { ...state.sessions, [sessionId]: { ...session, backgroundTasks } } };
           });
           break;
         }

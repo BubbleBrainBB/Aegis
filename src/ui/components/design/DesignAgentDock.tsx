@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { PromptInput } from "../PromptInput";
 import { ChatPane } from "../ChatPane";
+import { DockEnvironmentHub } from "../environment/EnvironmentHub";
 import { ChevronUp, Minus, PanelBottom, PanelRight } from "../icons";
 import { useAppStore } from "../../store/useAppStore";
 import { openDesign } from "../../store/useDesignStore";
@@ -174,6 +175,7 @@ export function DesignAgentDock({
               )}
               {statusText ? <span aria-hidden="true" className="mx-1 h-3.5 w-px flex-shrink-0 bg-[var(--panel-soft-divider)]" /> : null}
               {statusLine}
+              {!isDraft && <DockEnvironmentHub sessionId={sessionId} />}
               {!isDraft && !waiting ? (
                 <button
                   type="button"

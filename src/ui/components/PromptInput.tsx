@@ -64,7 +64,6 @@ import {
   type PromptHistoryNav,
   type PromptHistoryStep,
 } from '../utils/prompt-history';
-import { BackgroundTasksControl } from './BackgroundTasksControl';
 import { ClaudeContextIndicator } from './ClaudeContextIndicator';
 import { CodexContextIndicator } from './CodexContextIndicator';
 import { OpenCodeContextIndicator } from './OpenCodeContextIndicator';
@@ -1810,9 +1809,6 @@ export function PromptInput({
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
       <div className="mx-auto max-w-[var(--chat-column-width)]">
-        {activeSession?.backgroundTasks?.length ? (
-          <BackgroundTasksControl sessionId={activeSession.id} tasks={activeSession.backgroundTasks} />
-        ) : null}
         {queuedMessages.length > 0 ? (
           // Codex-Desktop-style queue bar: a card tucked BEHIND the composer
           // (the composer's top edge overlaps its extra bottom padding), one

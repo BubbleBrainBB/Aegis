@@ -5,7 +5,10 @@ import { ClaudeBackgroundTasks, type BackgroundTaskEvent } from '../../src/elect
 import { useAppStore } from '../../src/ui/store/useAppStore';
 import { deriveTranscriptTimelineItems } from '../../src/ui/utils/transcript-timeline';
 import { createBatchWorkstreamModel } from '../../src/ui/utils/workstream';
-import { openBackgroundTaskDetail } from '../../src/ui/components/BackgroundTasksControl';
+import { backgroundRows, openBackgroundTaskDetail } from '../../src/ui/components/BackgroundTasksControl';
+import { selectEnvironmentPane } from '../../src/ui/components/environment/useActiveEnvironmentContext';
+import { allLeaves } from '../../src/ui/store/layout-tree';
+import { getBrowserUtilitySessionId } from '../../src/ui/utils/browser-utility';
 import fs from 'node:fs';
 import { BackgroundTaskEndedRow, resolveOutcomeTask, startedBy } from '../../src/ui/components/BackgroundTaskEndedRow';
 import type { StreamMessage } from '../../src/ui/types';
@@ -18,7 +21,7 @@ import {
   parseBackgroundOutputPath,
 } from '../../src/shared/background-task-output';
 import { readBackgroundOutputTail } from '../../src/electron/libs/background-task-output-file';
-import { formatElapsed } from '../../src/ui/components/BackgroundTaskPeek';
+import { formatElapsed, openBackgroundTaskLink } from '../../src/ui/components/BackgroundTaskPeek';
 
 // Frame sequences recorded from the real CLI (claude-agent-sdk 0.3.299).
 const init = { type: 'system', subtype: 'init' };
@@ -276,6 +279,72 @@ assert.equal(startedBy(undefined, 'toolu_old'), null);
   assert.deepEqual(opened, ['toolu_sub']);
 }
 
+// Every pane can have a task with the same provider id. Focus must select
+// the session that owns the controls, including a third and a nested leaf.
+{
+  const before = useAppStore.getState();
+  const app = () => useAppStore.getState();
+  const sessions = { ...before.sessions };
+  for (const key of ['a', 'b', 'c', 'd']) {
+    sessions[key] = { ...read(), id: key, isDraft: false, backgroundTasks: [
+      { taskId: 'same', description: key, taskType: 'local_bash' },
+    ] };
+  }
+  useAppStore.setState({ sessions });
+  app().setActiveSession('a');
+  for (const key of ['b', 'c', 'd']) {
+    app().splitPaneAt(app().workspaceLayout.activePaneId, key === 'd' ? 'bottom' : 'right', key);
+  }
+  const leaves = allLeaves(app().workspaceLayout.root);
+  for (const key of ['c', 'a', 'd', 'b', 'd']) {
+    app().setActivePaneById(leaves.find(leaf => leaf.sessionId === key)!.id);
+    const { sessionId } = selectEnvironmentPane(app());
+    assert.equal(sessionId, key);
+    assert.equal(backgroundRows(app().sessions[sessionId!])[0].description, key);
+  }
+  app().splitPaneAt(app().workspaceLayout.activePaneId, 'right', null);
+  assert.equal(selectEnvironmentPane(app()).sessionId, null);
+  useAppStore.setState(before, true);
+}
+
+// A workflow member has no standalone composer. Even a nested tool must
+// navigate inside the member's log, without opening a trace on the host.
+{
+  const before = useAppStore.getState();
+  const member = { ...read(), id: 'member', hiddenFromThreads: true,
+    messages: [{ ...history[0], parentToolUseId: 'toolu_sub' }, history[1]] };
+  useAppStore.setState({ sessions: { ...before.sessions, member },
+    openSubagentPanel: () => assert.fail('opened a main-chat trace') });
+  for (const toolUseId of ['toolu_sub', 'toolu_old']) {
+    openBackgroundTaskDetail('member', { toolUseId }, true);
+    const state = useAppStore.getState();
+    assert.equal(state.activeSessionId, before.activeSessionId);
+    assert.equal(state.historyNavigationTarget?.sessionId, 'member');
+    assert.equal(state.historyNavigationTarget?.toolUseId, 'toolu_sub');
+  }
+  useAppStore.setState(before, true);
+}
+
+{
+  const rows = (provider: 'codex' | 'deepseek', ...messages: object[]) =>
+    backgroundRows({ ...read(), provider, messages: messages as StreamMessage[], backgroundTasks: [] });
+  const prompt = { type: 'user_prompt', prompt: 'next' };
+  const msg = (...content: object[]) => ({ type: 'assistant', message: { content } });
+  const job = (id: string, name = 'job_output') => ({ type: 'tool_use', id, name, input: { job_id: id } });
+  const done = (id: string, content = id) => ({ type: 'tool_result', tool_use_id: id, content });
+  const call = msg({ ...job('c', 'Bash'), execution: { background: true, status: 'running' } });
+  assert.equal(rows('codex', prompt, call, { ...prompt, steer: true })[0].report, 'Reported');
+  assert.deepEqual(rows('codex', call, prompt), []);
+  assert.deepEqual(rows('codex', call, { type: 'result', subtype: 'error' }), []);
+  assert.deepEqual(rows('codex', call, { ...msg(done('c')), type: 'user' }), []);
+  const batch = msg(job('one'), job('two'));
+  assert.equal(rows('deepseek', batch, msg(done('one')), msg(done('two')))[0].result, 'two');
+  assert.equal(rows('deepseek', batch, msg(done('two')), msg(done('one')))[0].result, 'one');
+  assert.equal(rows('deepseek', batch, msg(done('one'), done('two')))[0].result, 'two');
+  assert.deepEqual(rows('deepseek', batch, msg(done('one')), prompt), []);
+  assert.deepEqual(rows('deepseek', batch, msg(done('one')), msg(job('k', 'job_kill')), msg(done('k'))), []);
+}
+
 // The peek: a backgrounded Bash call's tool result names its output file
 // (both the run_in_background and the timed-out wording, from the real CLI);
 // the tracker keeps it while the task runs. Only a Bash call's own result,
@@ -395,7 +464,34 @@ async function readTailChecks() {
   assert.deepEqual(backgroundTaskLinks({ command: 'npm test', output: 'all passed' }), [], 'no links, no rows');
 }
 
-readTailChecks().then(() => console.log('claude-background-tasks: ok'), (error) => {
+async function browserChecks() {
+  const before = useAppStore.getState();
+  const navigations: string[] = [];
+  const link = backgroundTaskLinks({ output: 'http://localhost:4173/' })[0];
+  const browser = {
+    getState: async () => ({ page: {} }),
+    navigate: async ({ sessionId }: { sessionId: string }) => navigations.push(sessionId),
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { electron: { browser } } });
+  try {
+    for (const source of [id, 'fork']) {
+      openBackgroundTaskLink(source, link);
+      await Promise.resolve();
+      const { activeSessionId, activeRightUtilityTab } = useAppStore.getState();
+      assert.equal(activeSessionId, id);
+      assert.equal(navigations.at(-1), getBrowserUtilitySessionId(id, activeRightUtilityTab!));
+    }
+    assert.equal(navigations[0], id);
+    assert.notEqual(navigations[1], id, 'preserve the host browser page');
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+    useAppStore.setState(before, true);
+  }
+}
+
+readTailChecks().then(browserChecks).then(() => console.log('claude-background-tasks: ok'), (error) => {
   console.error(error);
   process.exit(1);
 });
