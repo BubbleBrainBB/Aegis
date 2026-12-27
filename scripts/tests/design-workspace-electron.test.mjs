@@ -287,10 +287,21 @@ app.whenReady().then(async()=>{
   await js('document.querySelector("[data-design-section] .design-viewport").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
 
   // Show chat → the conversation; minimize → a pill; expand back.
-  // The header: the agent's logo, the chat, and three icon buttons; no grip, no agent name.
+  // The dock and Home share a task id, but the dock header counts only its own tasks.
+  const setTasks=async(sessionId,ids)=>js('qa.app.getState().handleServerEvent('+JSON.stringify({
+    type:'stream.message',payload:{sessionId,message:{type:'system',subtype:'background_tasks',session_id:sessionId,
+      uuid:'snapshot-'+sessionId+'-'+ids.length,tasks:ids.map(taskId=>({taskId,taskType:'local_bash',description:sessionId+' '+taskId}))}}
+  })+')');
+  await setTasks('s2',['shared','home']);
+  await setTasks('s1',['shared']);
+  const environment='[data-design-dock-handle] > button[aria-label="Open environment panel"]';
+  await until('document.querySelector('+JSON.stringify(environment)+')?.title==="Environment · 1 running"','only the design task is counted');
   assert.equal(await js('document.querySelector("[data-design-dock-agent]").getAttribute("aria-label")'),'Claude Code');
   assert.equal(await js('!!document.querySelector("[data-design-dock] [aria-label=Move]")'),false,'the header is the handle');
-  assert.deepEqual(JSON.parse(await js('JSON.stringify([...document.querySelectorAll("[data-design-dock-handle] > button[aria-label]")].map(b=>b.getAttribute("aria-label")))')),['Show chat','Open as a chat','Minimize']);
+  assert.deepEqual(JSON.parse(await js('JSON.stringify([...document.querySelectorAll("[data-design-dock-handle] > button[aria-label]")].map(b=>b.getAttribute("aria-label")))')),['Open environment panel','Show chat','Open as a chat','Minimize']);
+  await setTasks('s1',[]);
+  await until('document.querySelector('+JSON.stringify(environment)+')?.title==="Environment"','the Home tasks do not leak into the dock');
+  await setTasks('s2',[]);
   assert.equal(await js('document.querySelector("[data-design-dock-status]").textContent.trim()'),'','idle: no status');
   await click('[data-design-dock] [aria-label="Show chat"]');
   await until('!!document.querySelector("[data-design-dock=chat] [data-design-dock-chat]")','chat shown');
@@ -320,6 +331,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('qa.app.getState().sessions['+JSON.stringify(draft)+'].isDraft'),true);
   assert.equal(await js('qa.app.getState().activeWorkspace'),'design','the section stays');
   assert.equal(await js('qa.app.getState().activeSessionId'),'s2','Home keeps its own chat');
+  assert.equal(await js('!!document.querySelector('+JSON.stringify(environment)+')'),false,'no environment for a draft');
   assert.equal(await js('[...document.querySelectorAll("[data-design-dock] button")].some(b=>b.getAttribute("aria-label")==="Show chat")'),false,'no chat to show for a draft');
   await shot('design-new');
   // The chat starts: the section follows the real session…

@@ -9,6 +9,7 @@ import { useAppStore } from '../store/useAppStore';
 import { findToolCallMessage } from '../utils/tool-call-lookup';
 import { getMessageContentBlocks, normalizeToolUseBlock } from '../utils/message-content';
 import { openUrlInBrowserSession } from '../utils/html-preview';
+import { getBrowserUtilitySessionId } from '../utils/browser-utility';
 import { toast } from 'sonner';
 import {
   backgroundTaskLinks,
@@ -54,10 +55,14 @@ function useTaskOutput(sessionId: string, taskId?: string) {
   return output;
 }
 
-function openLink(sessionId: string, link: BackgroundTaskLink) {
+export function openBackgroundTaskLink(sessionId: string, link: BackgroundTaskLink) {
   if (link.kind === 'local') {
-    useAppStore.getState().openRightUtilityTab('browser');
-    void openUrlInBrowserSession({ sessionId, url: link.url }).catch((reason) =>
+    const app = useAppStore.getState();
+    // A detached chat shares the host's right pane. Leave its current page intact.
+    app.openRightUtilityTab('browser', { newTab: sessionId !== app.activeSessionId });
+    const { activeSessionId, activeRightUtilityTab } = useAppStore.getState();
+    const browserId = getBrowserUtilitySessionId(activeSessionId, activeRightUtilityTab ?? 'browser');
+    void openUrlInBrowserSession({ sessionId: browserId, url: link.url }).catch((reason) =>
       toast.error(`Could not open the page: ${reason instanceof Error ? reason.message : String(reason)}`)
     );
     return;
@@ -157,7 +162,7 @@ export function BackgroundTaskPeek({
         <button
           key={link.url}
           type="button"
-          onClick={() => openLink(sessionId, link)}
+          onClick={() => openBackgroundTaskLink(sessionId, link)}
           title={link.url}
           className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-tertiary)]"
         >

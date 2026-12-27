@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
-import type { ChatPaneId, SessionView } from '../../types';
+import { activeSessionId } from '../../store/layout-tree';
+import type { AppState, ChatPaneId, SessionView } from '../../types';
 
 export interface ActiveEnvironmentContext {
   paneId: ChatPaneId | 'dock';
@@ -33,26 +34,18 @@ export function buildEnvironmentContextSnapshot(context: ActiveEnvironmentContex
   };
 }
 
-export function useActiveEnvironmentContext(): ActiveEnvironmentContext {
-  const {
-    activePaneId,
-    activeSessionId,
-    primaryPaneSessionId,
-    secondaryPaneSessionId,
-    projectCwd,
-  } = useAppStore(
-    useShallow((s) => ({
-      activePaneId: s.activePaneId,
-      activeSessionId: s.activeSessionId,
-      primaryPaneSessionId: s.chatPanes.primary?.sessionId ?? null,
-      secondaryPaneSessionId: s.chatPanes.secondary?.sessionId ?? null,
-      projectCwd: s.projectCwd,
-    }))
-  );
+export function selectEnvironmentPane(state: AppState) {
+  // The legacy two-pane projection maps every leaf after the second to primary.
+  // An empty focused leaf must not inherit another session's controls either.
+  return {
+    paneId: state.activePaneId,
+    sessionId: activeSessionId(state.workspaceLayout),
+    projectCwd: state.projectCwd,
+  };
+}
 
-  const paneId = activePaneId || 'primary';
-  const paneSessionId = paneId === 'secondary' ? secondaryPaneSessionId : primaryPaneSessionId;
-  const sessionId = paneSessionId || activeSessionId || null;
+export function useActiveEnvironmentContext(): ActiveEnvironmentContext {
+  const { paneId, sessionId, projectCwd } = useAppStore(useShallow(selectEnvironmentPane));
   return useSessionEnvironmentContext(sessionId, paneId, projectCwd);
 }
 

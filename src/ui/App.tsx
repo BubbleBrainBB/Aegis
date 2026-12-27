@@ -2020,7 +2020,9 @@ function RightUtilityTabStrip({
       <div className="min-w-4 flex-1 self-stretch" aria-hidden="true" />
 
       <div className="no-drag ml-1 flex h-full shrink-0 items-center gap-0.5">
-        {dockSessionId && activePanel && !chatTab?.active && <DockEnvironmentHub sessionId={dockSessionId} />}
+        {dockSessionId && activePanel && !chatTab?.active && (
+          <DockEnvironmentHub sessionId={dockSessionId} approvalsOnly={activePanel === 'workflow-member'} />
+        )}
         {activeTab?.startsWith('images:') && (
           <Suspense fallback={null}>
             <ImageStudioFileActions sessionId={activeTab.slice(7)} />
