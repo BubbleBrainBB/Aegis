@@ -30,7 +30,7 @@ import { EnvironmentComputerUseSection, environmentHasComputerUseSection } from 
 import { useAppStore } from '../../store/useAppStore';
 import { deriveSubagentSummaries } from '../../utils/subagent-registry';
 import { SubagentAvatar } from '../SubagentAvatar';
-import { backgroundRows, BackgroundTasksControl } from '../BackgroundTasksControl';
+import { backgroundRows, BackgroundTasksControl, openBackgroundTaskDetail } from '../BackgroundTasksControl';
 import { Users, Paperclip } from '../icons';
 import type { Attachment } from '../../types';
 import { SourceRow } from '../SessionSourcesPanel';
@@ -287,11 +287,12 @@ export function EnvironmentEditorPicker({ context }: { context: ActiveEnvironmen
 }
 
 /** A detached chat owns its workspace. Never fall back to the main pane's project. */
-export function DockEnvironmentHub({ sessionId }: { sessionId: string }) {
+export function DockEnvironmentHub({ sessionId, approvalsOnly = false }: { sessionId: string; approvalsOnly?: boolean }) {
   const context = useSessionEnvironmentContext(sessionId, 'dock', null);
   const git = useGitEnvironment(context.unavailableReason || context.session?.isChat ? null : context.effectiveCwd, context.contextKey);
   if (!context.session || context.isDraft) return null;
-  return <EnvironmentHub key={sessionId} context={context} git={git} onOpenProjectPanel={(view, scope) => {
+  return <EnvironmentHub key={sessionId} context={context} git={git} approvalsOnly={approvalsOnly} onOpenProjectPanel={(view, scope) => {
+    if (approvalsOnly) return;
     const app = useAppStore.getState();
     app.setActiveSession(sessionId);
     if (view === 'changes' && scope) app.setReviewDiffSelection(buildWorkspaceReviewSelection(scope));
@@ -302,6 +303,7 @@ export function DockEnvironmentHub({ sessionId }: { sessionId: string }) {
 export function EnvironmentHub({
   context,
   git,
+  approvalsOnly = false,
   onOpenProjectPanel,
   sources = [],
   sourcesError = null,
@@ -309,6 +311,7 @@ export function EnvironmentHub({
 }: {
   context: ActiveEnvironmentContext;
   git: GitEnvironmentState;
+  approvalsOnly?: boolean;
   /** `scope` is the diff the Changes row counted, so the panel can show the same one. */
   onOpenProjectPanel: (view: 'files' | 'changes', scope?: GitPatchScope) => void;
   sources?: Attachment[];
@@ -398,7 +401,9 @@ export function EnvironmentHub({
   // A chat without a project always has its outputs and sources to show.
   const chatSession = !context.unavailableReason && context.session?.isChat ? context.session : null;
   const bot = useBotOfSession(context.sessionId);
-  const available = tasks.length > 0 || (!isMainBot && (Boolean(chatSession) || Boolean(bot) || !knownNonGit || hasComputerUse || subagents.length > 0 || prs.items.length > 0 || !!prs.error || sources.length > 0 || !!sourcesError));
+  const available = approvalsOnly
+    ? overview.hasRepo || tasks.length > 0 || subagents.length > 0
+    : tasks.length > 0 || (!isMainBot && (Boolean(chatSession) || Boolean(bot) || !knownNonGit || hasComputerUse || subagents.length > 0 || prs.items.length > 0 || !!prs.error || sources.length > 0 || !!sourcesError));
   const setRequested = layout?.setRequested;
   useLayoutEffect(() => {
     setRequested?.(available && dockedOpen);
@@ -430,10 +435,10 @@ export function EnvironmentHub({
   const navigateToSession = () => {
     setOpen(false);
     // Transcript and trace navigation resolve against the main chat.
-    if (detached && context.sessionId) useAppStore.getState().setActiveSession(context.sessionId);
+    if (detached && !approvalsOnly && context.sessionId) useAppStore.getState().setActiveSession(context.sessionId);
   };
   const background = context.session && tasks.length > 0 ? (
-    <BackgroundTasksControl key={context.session.id} session={context.session} tasks={tasks} onNavigate={navigateToSession} />
+    <BackgroundTasksControl key={context.session.id} session={context.session} tasks={tasks} approvalsOnly={approvalsOnly} onNavigate={navigateToSession} />
   ) : null;
   const card = open ? (
         <div
@@ -442,7 +447,19 @@ export function EnvironmentHub({
           className={`no-drag overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)] ${detached ? 'w-[300px] max-w-[calc(100vw-24px)]' : pinnedMode ? 'environment-panel-pinned' : 'absolute right-0 top-full z-[70] mt-1.5 max-h-[min(680px,calc(100vh-64px))] w-[300px] max-w-[calc(100vw-24px)]'}`}
         >
           <div className="scrollbar-slim max-h-[min(680px,calc(100vh-64px))] overflow-y-auto py-2.5">
-            {isMainBot ? background : <>
+            {approvalsOnly ? <>
+              {/* A member's log is hosted by its workflow. Project panels and
+                  trace tabs would promote it into a regular chat with a composer. */}
+              {overview.hasRepo && <div className="environment-summary-row" title="Managed by the workflow">
+                <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                Changes
+                <span className="ml-auto font-mono text-[11px]">
+                  {changesIncomplete && 'at least '}+{changeTotals.insertions} −{changeTotals.deletions}
+                </span>
+              </div>}
+              {background}
+              <EnvironmentSubagentSection session={context.session} summaries={subagents} onNavigate={navigateToSession} approvalsOnly />
+            </> : isMainBot ? background : <>
             {bot && context.session ? <EnvironmentBotSection bot={bot} session={context.session} open={open} onNavigate={() => setOpen(false)} /> : null}
             {!bot && context.sessionId ? <EnvironmentBotTaskSection sessionId={context.sessionId} onNavigate={() => setOpen(false)} /> : null}
             {chatSession ? <>
@@ -615,7 +632,8 @@ export function EnvironmentHub({
  * Navigation index for this pane's subagents. Uses the same summaries as the
  * hub's visibility check, including when no Git environment section exists.
  */
-function EnvironmentSubagentSection({ session, summaries, onNavigate }: {
+function EnvironmentSubagentSection({ session, summaries, onNavigate, approvalsOnly = false }: {
+  approvalsOnly?: boolean;
   session: ActiveEnvironmentContext['session'];
   summaries: ReturnType<typeof deriveSubagentSummaries>;
   onNavigate: () => void;
@@ -639,7 +657,8 @@ function EnvironmentSubagentSection({ session, summaries, onNavigate }: {
             type="button"
             onClick={() => {
               onNavigate();
-              openSubagentPanel(s.id);
+              if (!approvalsOnly) openSubagentPanel(s.id);
+              else if (session) openBackgroundTaskDetail(session.id, { toolUseId: s.id }, true);
             }}
             title={s.persona.functionalName}
             className="environment-summary-row"

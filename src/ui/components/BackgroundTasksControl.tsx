@@ -26,15 +26,15 @@ export function BackgroundTaskIcon({ taskType, className = 'h-3.5 w-3.5 shrink-0
 }
 
 /** A command issued by a subagent lives in its trace rather than the main transcript. */
-export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: string; toolUseId?: string }): void {
+export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: string; toolUseId?: string }, approvalsOnly = false): void {
   if (!task.toolUseId) return;
   const state = useAppStore.getState();
-  if (task.taskType === 'local_agent') {
+  if (!approvalsOnly && task.taskType === 'local_agent') {
     state.openSubagentPanel(task.toolUseId);
     return;
   }
   const call = findToolCallMessage(state.sessions[sessionId]?.messages ?? [], task.toolUseId);
-  if (call?.parentToolUseId) {
+  if (!approvalsOnly && call?.parentToolUseId) {
     state.openSubagentPanel(call.parentToolUseId);
     return;
   }
@@ -42,7 +42,8 @@ export function openBackgroundTaskDetail(sessionId: string, task: { taskType?: s
   state.setHistoryNavigationTarget({
     sessionId,
     nonce: Date.now(),
-    toolUseId: task.toolUseId,
+    // A workflow member stays in its own log. Reveal the owning call there.
+    toolUseId: call?.parentToolUseId ?? task.toolUseId,
     ...(typeof createdAt === 'number' && Number.isFinite(createdAt) ? { messageCreatedAt: createdAt } : {}),
   });
 }
@@ -59,14 +60,20 @@ export function backgroundRows(session: SessionView | null): BackgroundRow[] {
   if (session.backgroundTasks?.length) return session.backgroundTasks;
   if (session.provider !== 'codex' && session.provider !== 'deepseek') return [];
   const results = new Map<string, string>();
+  const jobs = new Map<string, BackgroundRow | null>();
   const rows: BackgroundRow[] = [];
   for (let i = session.messages.length - 1; i >= 0; i--) {
     const message = session.messages[i];
+    if (!message.parentToolUseId && (
+      (message.type === 'user_prompt' && !message.steer) ||
+      (message.type === 'result' && session.provider === 'codex')
+    )) break;
     const blocks = getMessageContentBlocks(message);
-    if (message.type === 'user' && !message.parentToolUseId && !blocks.some(block => block.type === 'tool_result')) break;
-    for (const block of blocks) {
+    if (message.type === 'user' && !message.parentToolUseId && !message.hostEcho && !blocks.some(normalizeToolResultBlock)) break;
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j];
       const result = normalizeToolResultBlock(block);
-      if (result) results.set(result.tool_use_id, result.displayContent ?? result.content);
+      if (result && !results.has(result.tool_use_id)) results.set(result.tool_use_id, result.displayContent ?? result.content);
       const call = normalizeToolUseBlock(block);
       if (!call) continue;
       const ids = { taskId: call.id, toolUseId: call.id };
@@ -75,19 +82,25 @@ export function backgroundRows(session: SessionView | null): BackgroundRow[] {
         rows.push({ ...ids, taskType: 'local_bash', report: 'Reported', description: String(call.input.command || call.name) });
       }
       if (session.provider === 'deepseek' && results.has(call.id)) {
-        if (call.name === 'job_kill') return [];
+        if (call.name === 'job_kill') jobs.set(call.id, null);
         if (call.name === 'job_list' || call.name === 'job_output') {
-          return [{ ...ids, taskType: 'job', report: 'Last checked', result: results.get(call.id),
-            description: String(call.input.job_id || 'Background jobs') }];
+          jobs.set(call.id, { ...ids, taskType: 'job', report: 'Last checked', result: results.get(call.id),
+            description: String(call.input.job_id || 'Background jobs') });
         }
       }
     }
   }
+  // DeepSeek batches calls into one message. Their results can arrive in any order.
+  for (const id of results.keys()) {
+    const job = jobs.get(id);
+    if (job !== undefined) return job ? [job] : [];
+  }
   return rows.reverse();
 }
 
-export function BackgroundTasksControl({ session, tasks, onNavigate }: {
+export function BackgroundTasksControl({ session, tasks, onNavigate, approvalsOnly = false }: {
   session: SessionView;
+  approvalsOnly?: boolean;
   tasks: BackgroundRow[];
   onNavigate: () => void;
 }) {
@@ -114,14 +127,15 @@ export function BackgroundTasksControl({ session, tasks, onNavigate }: {
         <ChevronDown className={`h-3 w-3 ${expanded ? '' : '-rotate-90'}`} />
       </button>
       {expanded && tasks.map((task, index) => (
-        <TaskRow key={task.taskId} session={session} task={task} onNavigate={onNavigate}
+        <TaskRow key={task.taskId} session={session} task={task} onNavigate={onNavigate} approvalsOnly={approvalsOnly}
           live={live} elapsed={live && starts[index] ? formatElapsed(now - starts[index]) : undefined} />
       ))}
     </section>
   );
 }
 
-function TaskRow({ session, task, elapsed, live, onNavigate }: {
+function TaskRow({ session, task, elapsed, live, onNavigate, approvalsOnly }: {
+  approvalsOnly: boolean;
   session: SessionView; task: BackgroundRow; elapsed?: string; live: boolean; onNavigate: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -130,9 +144,9 @@ function TaskRow({ session, task, elapsed, live, onNavigate }: {
   const navigate = (trace: boolean) => {
     setOpen(false);
     onNavigate();
-    openBackgroundTaskDetail(session.id, trace ? task : { toolUseId: task.toolUseId });
+    openBackgroundTaskDetail(session.id, trace ? task : { toolUseId: task.toolUseId }, approvalsOnly);
   };
-  const canControl = live && session.provider === 'claude';
+  const canControl = !approvalsOnly && live && session.provider === 'claude';
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger title={task.description} className="environment-summary-row data-[popup-open]:bg-[var(--sidebar-item-active)]">
@@ -153,7 +167,7 @@ function TaskRow({ session, task, elapsed, live, onNavigate }: {
                 setStopping(true);
                 sendEvent({ type: 'session.stopBackgroundTask', payload: { sessionId: session.id, taskId: task.taskId } });
               } : undefined}
-              onTrace={task.taskType === 'local_agent' && task.toolUseId ? () => navigate(true) : undefined}
+              onTrace={!approvalsOnly && task.taskType === 'local_agent' && task.toolUseId ? () => navigate(true) : undefined}
               onShowInTranscript={task.toolUseId ? () => navigate(false) : undefined} />
           </Popover.Popup>
         </Popover.Positioner>
