@@ -517,6 +517,9 @@ export function TasksView() {
   };
 
   const listEmpty = listed === 0 && !groups.some((group) => group.state);
+  // Filters that match nothing leave one line, in the list and on the board:
+  // no groups, sections or columns over nothing, and no Archived entry under it.
+  const filteredEmpty = hasFilters && listed === 0;
 
   const renderListGroup = (group: TaskGroup) => {
     if (groupBy === 'none') return group.tasks.length ? <section key={group.key} className="mb-4">{group.tasks.map((task) => renderSession(task, `flat:${task.id}`))}</section> : null;
@@ -589,7 +592,7 @@ export function TasksView() {
           onClearAll={handleClearFilters}
         />
 
-        {isBoard && !listEmpty ? (
+        {isBoard && !listEmpty && !filteredEmpty ? (
           <div className="sidebar-scrollbar flex min-h-0 flex-1 gap-2 overflow-x-auto px-2 pb-2 pt-2" data-task-board>
             {groups.map((group) => {
               const totalCount = hasFilters ? unfilteredGroupTotals.get(group.key) : undefined;
@@ -635,7 +638,7 @@ export function TasksView() {
                 {pinnedSessions.map((session) => renderSession(session, `pinned:${session.id}`))}
               </section>
             )}
-            {sectionGroups.filter(group => taskFilter === 'all' || group.sessions.length > 0).map(group => (
+            {(filteredEmpty ? [] : sectionGroups).filter(group => taskFilter === 'all' || group.sessions.length > 0).map(group => (
               <section key={group.id} className="mb-4">
                 <div className="group/section mb-1 flex items-center px-3 text-[13px] text-[var(--text-muted)]">
                   <button className="min-w-0 flex-1 truncate text-left" aria-expanded={isExpanded(group.id)} onClick={() => toggleGroupExpanded(group.id)}>{group.name}</button>
@@ -650,24 +653,12 @@ export function TasksView() {
                 {isExpanded(group.id) && (group.sessions.length ? group.sessions.map((session) => renderSession(session, `section:${session.id}`)) : <div className="px-3 py-1 text-[12px] text-[var(--text-muted)]">No tasks yet</div>)}
               </section>
             ))}
-            {groups.map(renderListGroup)}
+            {filteredEmpty ? null : groups.map(renderListGroup)}
 
-            {listEmpty ? (
+            {listEmpty || filteredEmpty ? (
               hasFilters ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-12 text-center" data-task-empty-filtered>
                   <p className="text-[13px] font-medium text-[var(--text-primary)]">No tasks match these filters.</p>
-                  <p className="max-w-[360px] text-[12px] text-[var(--text-muted)]">
-                    Clear filters removes State and Project filters without changing Display options.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleClearFilters}
-                    className="no-drag inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]"
-                    data-task-empty-clear
-                  >
-                    <X className="h-3 w-3" />
-                    <span>Clear filters</span>
-                  </button>
                 </div>
               ) : (
                 <p className="px-3 pt-3 text-[13px] text-[var(--text-secondary)]">
@@ -694,7 +685,7 @@ export function TasksView() {
             ) : null}
 
             {/* 归档入口留在列表底部：点一下就是 Status → Archived，不必先找到视图菜单 */}
-            {view.status === 'archived' || (view.status === 'active' && archivedCount > 0) ? (
+            {view.status === 'archived' || (view.status === 'active' && archivedCount > 0 && !filteredEmpty) ? (
               <button
                 type="button"
                 className="mt-2 px-3 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
