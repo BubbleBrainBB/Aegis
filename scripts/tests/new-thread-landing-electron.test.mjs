@@ -19,6 +19,7 @@ import {startLeaseFor} from '/src/ui/utils/start-lease.ts';
 import {useBotStore} from '/src/ui/store/useBotStore';
 import {useAppPreferences,useAppPreferencesLoaded} from '/src/ui/store/useAppPreferences';
 import {useSessionGoalStore} from '/src/ui/hooks/useSessionGoal.ts';
+import {EnvironmentPanelProvider,useEnvironmentPanelLayout} from '/src/ui/components/environment/EnvironmentPanelLayout';
 import '/src/ui/index.css';
 if (!localStorage.getItem('cowork.preferredProvider')) localStorage.setItem('cowork.preferredProvider','deepseek');
 localStorage.setItem('cowork.preferredDeepseekModel','deepseek-flash');
@@ -48,13 +49,15 @@ window.electron.getMinimaxThinkingEfforts=async()=>({model:null,levels:[],defaul
 window.electron.getDeepseekModelConfig=async()=>({defaultModel:'deepseek-flash',options:['deepseek-flash'],availableModels:[{id:'deepseek-flash',name:'DeepSeek V4.1 Flash',reasoningEfforts:['none','high','max']}]});
 const a=useAppStore.getState();a.setProjectCwd(Alpha);a.setShowNewSession(true);
 a.setActiveChannelForProject(Beta,'beta-channel');
+// Stands in for the environment card, which narrows a wide conversation.
+function Card(){const set=useEnvironmentPanelLayout()?.setRequested;React.useEffect(()=>{set?.(true)},[set]);return null;}
 function Harness(){
  const [draft,setDraft]=useState(false);qa.setDraft=()=>{const id=a.createDraftSession(Alpha);qa.draftId=id;setDraft(true);};
  const [hidden,setHidden]=useState(false);qa.setLandingHidden=setHidden;
  const id=useAppStore(s=>s.activeSessionId);
  return <Tooltip.Provider><div style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg-primary)',color:'var(--text-primary)'}}>
  <header style={{height:48,flexShrink:0,padding:'14px 24px',fontSize:13}}>New task</header>
- {draft?<ChatPane paneId="primary" sessionId={id} isActive onActivate={()=>{}} codexModelConfig={{}} showHeader={false}/>:hidden?<main>Settings</main>:<NewSessionView/>}
+ {draft?<EnvironmentPanelProvider><Card/><ChatPane paneId="primary" sessionId={id} isActive onActivate={()=>{}} codexModelConfig={{}} showHeader={false}/></EnvironmentPanelProvider>:hidden?<main>Settings</main>:<NewSessionView/>}
  <Toaster/>
  </div></Tooltip.Provider>;
 }
@@ -78,18 +81,18 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
  const key=async keyCode=>{win.webContents.sendInputEvent({type:'keyDown',keyCode});win.webContents.sendInputEvent({type:'keyUp',keyCode});await delay(180);};
  const shot=async name=>{await delay(200);fs.mkdirSync(process.env.QA_CAPTURE,{recursive:true});fs.writeFileSync(path.join(process.env.QA_CAPTURE,name+'.png'),(await win.webContents.capturePage()).toPNG());};
  const rect=selector=>js('document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect().toJSON()');
- const measure=async()=>({surface:await rect('.aegis-new-thread-composer-surface'),row:await rect('.aegis-composer-context-row'),height:await js('innerHeight')});
+ const measure=async()=>({surface:await rect('.aegis-composer-surface'),row:await rect('.aegis-composer-context-row'),height:await js('innerHeight')});
  // The controls above the composer: 36% down the space under the 48px header and 24px padding.
  const checkAnchor=(m,label)=>assert(Math.abs(m.row.top-(72+0.36*(m.height-72)))<2,label+': '+JSON.stringify(m));
  const project=()=>js('document.querySelector("[aria-label=\\"Project folder\\"]")?.textContent');
  // Whichever side has room: off its button, and whole inside the window.
  const checkMenu=async button=>{const m=await rect('[role="menu"]');const b=await rect(button);assert((m.top>=b.bottom-1||m.bottom<=b.top+1)&&m.top>=0&&m.bottom<=await js('innerHeight'),button+' menu: '+JSON.stringify({m,b}));};
  const checkContextTray=async()=>{
-  const row=await rect('.aegis-composer-context-row');const surface=await rect('.aegis-new-thread-composer-surface');
+  const row=await rect('.aegis-composer-context-row');const surface=await rect('.aegis-composer-surface');
   assert.equal(surface.top-row.bottom,6,'environment controls sit right above the input');
   const pill=await rect('[aria-label="Project folder"] span');const field=await rect('[role=textbox]');
   assert.equal(pill.left,field.left+16,'the project name lines up with the text');
-  assert(await js('Array.from(document.querySelectorAll(".aegis-composer-context-row button")).every(b=>b.getBoundingClientRect().bottom<=document.querySelector(".aegis-new-thread-composer-surface").getBoundingClientRect().top)'),'input does not cover environment controls');
+  assert(await js('Array.from(document.querySelectorAll(".aegis-composer-context-row button")).every(b=>b.getBoundingClientRect().bottom<=document.querySelector(".aegis-composer-surface").getBoundingClientRect().top)'),'input does not cover environment controls');
  };
  const select=async(entrance,destination)=>{await click(entrance);await until('document.activeElement?.getAttribute("aria-label")==="Search projects"','project search takes focus');await js('Array.from(document.querySelectorAll("[cmdk-item][title]")).find(x=>x.title===qa.'+destination+').click()');await delay(250);};
  try{
@@ -146,10 +149,9 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   assert.equal(await js('!!document.querySelector("[role=menu]")'),false,'starting closes preset menu');
   await js('qa.store.setState({pendingStart:false})');await delay(150);
   // Clicking the input surface (outside controls) focuses the editor.
-  await js('document.activeElement.blur();document.querySelector(".aegis-new-thread-composer-surface").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0,cancelable:true}))');
+  await js('document.activeElement.blur();document.querySelector(".aegis-composer-surface").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0,cancelable:true}))');
   assert.equal(await js('document.activeElement.getAttribute("role")'),'textbox');
   await js('qa.store.getState().setTheme("dark")');await shot('new-task-dark');
-  assert((await js('getComputedStyle(document.querySelector(".aegis-new-thread-composer-surface")).boxShadow')).includes('inset'));
   // A short window gives up the space above the composer before it scrolls.
   win.setContentSize(600,420);await delay(180);
   await js('const landing=document.querySelector(".aegis-new-thread-landing");landing.scrollTop=landing.scrollHeight');
@@ -319,12 +321,17 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   await until('document.querySelector("[aria-label=\\"Project folder\\"]").textContent==="Beta"','project again');
   // Its composer slides from there to the bottom when a draft becomes a
   // conversation; Aegis's own conversation keeps its composer at the bottom.
-  const slide=await js('(async()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);await new Promise(r=>setTimeout(r,300));const from=document.querySelector(".aegis-new-thread-composer-surface").getBoundingClientRect().top;const t=document.querySelector("[role=textbox]");t.focus();document.execCommand("insertText",false,"Slide");await new Promise(r=>setTimeout(r,150));document.querySelector("[aria-label=\\"Send\\"]").click();await new Promise(r=>setTimeout(r,200));const startId=qa.calls.filter(e=>e.type==="session.start").at(-1).payload.startId;s.handleServerEvent({type:"session.status",payload:{sessionId:"slid",status:"running",startId,draftSessionId:id,title:"Slide",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});let first=null;for(let i=0;i<60&&!first;i++){await new Promise(r=>requestAnimationFrame(r));const el=document.querySelector(".aegis-chat-composer");if(el)first={top:el.querySelector(".aegis-composer-surface").getBoundingClientRect().top,running:el.getAnimations().length};}await new Promise(r=>setTimeout(r,400));return {from,first,end:document.querySelector(".aegis-chat-composer .aegis-composer-surface").getBoundingClientRect().top};})()');
+  for(const width of [1000,1600]){
+  win.setContentSize(width,879);await delay(250);
+  const slide=await js('(async()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);await new Promise(r=>setTimeout(r,300));const look=()=>{const el=document.querySelector(".aegis-composer-surface");const c=getComputedStyle(el);const b=el.getBoundingClientRect();return {width:b.width,height:b.height,radius:c.borderRadius,border:c.borderTopWidth,face:c.backgroundColor,plus:el.querySelector("[aria-label=\\"Add files or photos\\"] svg").getBoundingClientRect().width};};const before=look();const from=document.querySelector(".aegis-composer-surface").getBoundingClientRect().top;const t=document.querySelector("[role=textbox]");t.focus();document.execCommand("insertText",false,"Slide");await new Promise(r=>setTimeout(r,150));document.querySelector("[aria-label=\\"Send\\"]").click();await new Promise(r=>setTimeout(r,200));const startId=qa.calls.filter(e=>e.type==="session.start").at(-1).payload.startId;s.handleServerEvent({type:"session.status",payload:{sessionId:"slid-"+innerWidth,status:"running",startId,draftSessionId:id,title:"Slide",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});let first=null;for(let i=0;i<60&&!first;i++){await new Promise(r=>requestAnimationFrame(r));const el=document.querySelector(".aegis-chat-composer");if(el)first={top:el.querySelector(".aegis-composer-surface").getBoundingClientRect().top,running:el.getAnimations().length};}await new Promise(r=>setTimeout(r,400));return {before,after:look(),from,first,end:document.querySelector(".aegis-chat-composer .aegis-composer-surface").getBoundingClientRect().top};})()');
+  assert.deepEqual(slide.after,slide.before,'the composer keeps its size and look in the conversation');
   assert.equal(slide.first.running,1,JSON.stringify(slide));
   assert(slide.end-slide.from>200 && slide.first.top<slide.end-20,'it starts near the old place: '+JSON.stringify(slide));
+  }
+  win.setContentSize(1124,879);await delay(200);
   await js('(()=>{const s=qa.store.getState();const id=s.createDraftSession(qa.Alpha);s.setMainBotSessionId(id);qa.preferences.setState({mainBotAgentChosen:true});qa.preferencesLoaded.setState({loaded:true});})()');
   await until('document.querySelector("h1")?.textContent==="What can I help with?"','Aegis conversation');await delay(200);
-  const bot={surface:await rect('.aegis-new-thread-composer-surface'),height:await js('innerHeight')};assert(Math.abs(bot.height-bot.surface.bottom-16)<2,'Aegis keeps its composer at the bottom: '+JSON.stringify(bot));
+  const bot={surface:await rect('.aegis-composer-surface'),height:await js('innerHeight')};assert(Math.abs(bot.height-bot.surface.bottom-16)<2,'Aegis keeps its composer at the bottom: '+JSON.stringify(bot));
   await shot('main-bot');
   // Another bot's empty conversation is laid out the same, with no project to pick.
   await js('(()=>{const s=qa.store.getState();s.setMainBotSessionId(null);qa.namedBot=s.createDraftSession(qa.Alpha);})()');
@@ -332,7 +339,7 @@ const win=new BrowserWindow({width:1124,height:879,show:true,webPreferences:{bac
   await js('qa.bots.setState({loaded:true,bots:[{id:"b",sessionId:qa.namedBot,name:"Scout",role:"",instructions:"",folder:qa.Alpha,defaultModel:null,defaultEffort:null}]})');
   await until('document.querySelector("h1")?.textContent==="What can I help with?"','another bot');await delay(200);
   assert.equal(await js('!!document.querySelector(".aegis-composer-context-row")'),false,'a bot has no project controls');
-  assert(Math.abs((await rect('.aegis-new-thread-composer-surface')).bottom-await js('innerHeight')+16)<2,'a bot keeps its composer at the bottom');
+  assert(Math.abs((await rect('.aegis-composer-surface')).bottom-await js('innerHeight')+16)<2,'a bot keeps its composer at the bottom');
   await js('qa.bots.setState({bots:[]})');
   // Two drafts starting at once: a start's result replaces only the draft it came from.
   const twoDrafts=await js('(()=>{const s=qa.store.getState();const a=s.createDraftSession(qa.Alpha);const b=s.createDraftSession(qa.Beta);qa.store.setState({pendingDraftSessionId:b});s.handleServerEvent({type:"session.status",payload:{sessionId:"chat-from-a",status:"running",startId:"start-a",draftSessionId:a,title:"A",cwd:qa.Alpha,projectCwd:qa.Alpha,provider:"deepseek"}});const st=qa.store.getState();return {aGone:!st.sessions[a],bKept:!!st.sessions[b]?.isDraft,pending:st.pendingDraftSessionId===b,created:!!st.sessions["chat-from-a"]};})()');

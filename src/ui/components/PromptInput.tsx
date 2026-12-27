@@ -1806,13 +1806,6 @@ export function PromptInput({
   };
 
   const isLandingSurface = composerSurface === 'landing';
-  // The landing shares the home composer's themed surface and utility rail.
-  const composerOuterClass = isLandingSurface
-    ? 'group relative aegis-new-thread-composer-tray'
-    : 'group relative rounded-[24px] bg-transparent transition-shadow duration-200';
-  const composerInnerClass = isLandingSurface
-    ? 'aegis-new-thread-composer-surface'
-    : 'aegis-composer-surface rounded-[22px] border transition-[border-color,box-shadow] duration-200';
 
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
@@ -1891,7 +1884,7 @@ export function PromptInput({
           model: selectedModel || undefined, codexPermissionMode: agentSelection.codexPermissionMode,
           codexReasoningEffort: agentSelection.codexReasoningEffort || undefined, codexFastMode: agentSelection.codexFastMode,
         })} />}
-        <div className={composerOuterClass}>
+        <div className="group relative">
           {projectFileMentions.hasMentionQuery ? (
             <div className="absolute inset-x-0 bottom-full z-40">
               <ProjectFileMentionMenu
@@ -1933,7 +1926,7 @@ export function PromptInput({
           ) : (
           <div
             ref={surfaceRef}
-            className={composerInnerClass}
+            className="aegis-composer-surface"
             onMouseDown={isLandingSurface ? focusComposerFromSurface : undefined}
             data-composer-drop-zone
             {...attachmentImport.dropProps}

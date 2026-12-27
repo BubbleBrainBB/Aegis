@@ -749,13 +749,13 @@ body {
   background-color: var(--app-sidebar-surface);
 }
 
-/* The chat composer. Light: the content colour, lifted by a hairline and a
-   soft shadow. Dark: a shadow does not show, so the composer is a raised
-   solid face with a brighter edge instead. */
+/* The composer, the same in a conversation and on New Task. Light: a white
+   field with a hairline and a soft shadow. Dark: a shadow does not show, so
+   the composer is a raised solid face with a brighter edge instead. */
 :root {
-  --composer-surface: var(--bg-primary);
-  --composer-border: color-mix(in srgb, var(--border) 72%, transparent);
-  --composer-border-focus: color-mix(in srgb, var(--border) 92%, transparent);
+  --composer-surface: #fff;
+  --composer-border: var(--border);
+  --composer-border-focus: color-mix(in srgb, var(--text-primary) 8%, var(--border));
   --composer-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
   --composer-shadow-focus: 0 6px 20px rgba(15, 23, 42, 0.08);
 }
@@ -769,9 +769,11 @@ body {
 }
 
 .aegis-composer-surface {
-  border-color: var(--composer-border);
+  border: 1px solid var(--composer-border);
+  border-radius: 22px;
   background-color: var(--composer-surface);
   box-shadow: var(--composer-shadow);
+  transition: border-color 200ms, box-shadow 200ms;
 }
 
 .aegis-composer-surface:focus-within {
@@ -1015,10 +1017,6 @@ html[data-window-material='field'] .aegis-sheet:has(.aegis-new-thread-landing) {
   background-color: var(--app-field-sheet);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-}
-
-html[data-window-material='field'] .aegis-new-thread-landing {
-  --new-thread-composer-background: var(--app-field-card);
 }
 
 /* The heading and the controls above the composer sit right on the dots: a halo in the surface colour keeps their letters clear of them. */
@@ -4033,10 +4031,6 @@ button.aegis-mdx-metadata-key:hover {
    downward. A short window gives up the space above it first, then scrolls.
    A bot's conversation (data-placement='bottom') keeps it at the bottom. */
 .aegis-new-thread-landing {
-  --new-thread-content-width: 48rem;
-  --new-thread-composer-radius: 24px;
-  --new-thread-composer-shadow: 0 0 0 1px #0000000a, 0 2px 8px #0000000a, 0 4px 80px 8px #00000006;
-  --new-thread-composer-background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
   container: new-thread / size;
   display: flex;
   flex: 1 1 0;
@@ -4048,16 +4042,8 @@ button.aegis-mdx-metadata-key:hover {
 }
 
 .aegis-new-thread-landing[data-placement='center'] {
-  --new-thread-composer-shadow: 0 0 0 1px var(--border), 0 1px 3px #0000000a;
-  --new-thread-composer-background: #fff;
   /* The @, # and / menus open into the space above the composer. */
   --composer-menu-max-height: min(18rem, calc(36cqh - 16px));
-}
-
-.dark .aegis-new-thread-landing {
-  --new-thread-composer-shadow: inset 0 0 1px #ffffff33;
-  /* The same raised face as the chat composer. */
-  --new-thread-composer-background: var(--composer-surface);
 }
 
 .aegis-new-thread-hero {
@@ -4076,7 +4062,6 @@ button.aegis-mdx-metadata-key:hover {
 
 .aegis-new-thread-heading {
   width: 100%;
-  max-width: calc(var(--new-thread-content-width) - 48px);
   margin: 0;
   font-size: calc(24px * var(--ui-font-scale, 1));
   font-weight: 400;
@@ -4100,7 +4085,7 @@ button.aegis-mdx-metadata-key:hover {
   justify-content: flex-end;
   min-width: 0;
   min-height: min-content;
-  padding: 6px 24px 16px;
+  padding: 6px 32px 16px;
 }
 
 [data-placement='center'] > .aegis-new-thread-composer-zone {
@@ -4111,27 +4096,13 @@ button.aegis-mdx-metadata-key:hover {
 
 .aegis-new-thread-composer {
   width: 100%;
-  max-width: calc(var(--new-thread-content-width) - 48px);
+  max-width: 56rem; /* the conversation's column */
   margin-inline: auto;
 }
 
-.aegis-new-thread-composer-tray {
-  border-radius: var(--new-thread-composer-radius, 24px);
-}
-
-.aegis-new-thread-composer-surface {
-  position: relative;
-  z-index: 1;
-  border: 0;
-  border-radius: var(--new-thread-composer-radius, 24px);
-  background: var(--new-thread-composer-background, var(--bg-primary));
-  box-shadow: var(--new-thread-composer-shadow, 0 0 0 1px var(--border));
-  backdrop-filter: blur(16px);
-}
-
-@supports (corner-shape: superellipse(1.5)) {
-  .aegis-new-thread-composer-surface,
-  .aegis-new-thread-composer-tray { corner-shape: superellipse(1.5); }
+/* Where a conversation has room for its environment card, its column is narrower. */
+@container new-thread (min-width: 1096px) {
+  [data-placement='center'] .aegis-new-thread-composer { max-width: 736px; }
 }
 
 /* Its labels line up with the text in the composer below. */
@@ -4140,7 +4111,7 @@ button.aegis-mdx-metadata-key:hover {
   min-width: 0;
   align-items: center;
   gap: 2px;
-  margin: 0 8px 6px;
+  margin: 0 9px 6px;
 }
 
 .aegis-composer-context-pill {
@@ -4177,9 +4148,7 @@ button.aegis-mdx-metadata-key:hover {
     align-items: safe flex-end;
     padding: 0 16px clamp(8px, 4vh, 40px);
   }
-  .aegis-new-thread-composer-zone { padding-inline: 16px; }
   .aegis-new-thread-heading { font-size: calc(21px * var(--ui-font-scale, 1)); }
-  .aegis-new-thread-composer-tray { --new-thread-composer-radius: 20px; }
 }
 
 @container new-thread (max-width: 480px) {
@@ -4199,6 +4168,7 @@ button.aegis-mdx-metadata-key:hover {
     padding: 0;
   }
 
+  .aegis-new-thread-composer-zone,
   .aegis-chat-composer {
     padding-left: 1rem;
     padding-right: 1rem;

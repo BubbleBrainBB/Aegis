@@ -55,8 +55,8 @@ assert.ok(
   'PromptInput: must support a composerSurface prop'
 );
 assert.ok(
-  prompt.includes('aegis-new-thread-composer-tray') && prompt.includes('isLandingSurface'),
-  'PromptInput: landing surface must use the new-thread composer wrapper'
+  prompt.includes('className="aegis-composer-surface"') && read('src/ui/components/NewSessionView.tsx').includes('className="aegis-composer-surface"'),
+  'New Task and a conversation must share one composer surface'
 );
 assert.ok(
   prompt.includes('footer && isLandingSurface'),

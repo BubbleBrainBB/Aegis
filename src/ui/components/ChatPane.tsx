@@ -2191,31 +2191,29 @@ export function ChatPane({
             <MainBotAgentSetup />
           ) : showThreadStarter ? (
             <NewThreadLanding bot={isBotPane}>
-              <div className="mx-auto w-full max-w-3xl">
-                {/* One composer per draft: a draft's unsent or starting message is its own. */}
-                <PromptInput
-                  key={sessionId ?? 'draft'}
-                  sessionId={sessionId}
-                  menuSide={isBotPane ? 'top' : 'bottom'}
-                  composerSurface="landing"
-                  idlePlaceholder={isBotPane ? undefined : NEW_TASK_PLACEHOLDER}
-                  footer={isBotPane ? undefined : (
-                    <ComposerContextPills
-                      cwd={threadStarterCwd || null}
-                      projectName={threadStarterProject}
-                      hasSelectedCwd={Boolean(threadStarterCwd)}
-                      disabled={pendingStart}
-                      onSelectRecent={switchDraftFolder}
-                      onSelectNoProject={switchDraftToChat}
-                      sessionId={sessionId}
-                      startMode={sessionId ? draftStartMode[sessionId] || 'local' : 'local'}
-                      onStartModeChange={(mode) => {
-                        if (sessionId) setDraftStartMode(sessionId, mode);
-                      }}
-                    />
-                  )}
-                />
-              </div>
+              {/* One composer per draft: a draft's unsent or starting message is its own. */}
+              <PromptInput
+                key={sessionId ?? 'draft'}
+                sessionId={sessionId}
+                menuSide={isBotPane ? 'top' : 'bottom'}
+                composerSurface="landing"
+                idlePlaceholder={isBotPane ? undefined : NEW_TASK_PLACEHOLDER}
+                footer={isBotPane ? undefined : (
+                  <ComposerContextPills
+                    cwd={threadStarterCwd || null}
+                    projectName={threadStarterProject}
+                    hasSelectedCwd={Boolean(threadStarterCwd)}
+                    disabled={pendingStart}
+                    onSelectRecent={switchDraftFolder}
+                    onSelectNoProject={switchDraftToChat}
+                    sessionId={sessionId}
+                    startMode={sessionId ? draftStartMode[sessionId] || 'local' : 'local'}
+                    onStartModeChange={(mode) => {
+                      if (sessionId) setDraftStartMode(sessionId, mode);
+                    }}
+                  />
+                )}
+              />
             </NewThreadLanding>
           ) : (
           <EnvironmentChatSurface active={isActive}>

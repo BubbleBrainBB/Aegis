@@ -21,6 +21,7 @@ import { getSessionReferenceCapabilityError, supportsSessionReferences } from '.
 import { useAppStore } from '../store/useAppStore';
 import { sendEvent } from '../hooks/useIPC';
 import type { Attachment } from '../types';
+import { Plus } from './icons';
 import { AttachmentChips } from './AttachmentChips';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
@@ -619,7 +620,7 @@ export function NewSessionView() {
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col">
       <NewThreadLanding>
-            <div className="group relative aegis-new-thread-composer-tray">
+            <div className="group relative">
               {projectFileMentions.hasMentionQuery ? (
                 <div className="absolute inset-x-0 bottom-full z-40 mb-1">
                   <ProjectFileMentionMenu
@@ -667,7 +668,7 @@ export function NewSessionView() {
                 onStartModeChange={setStartMode}
               />
 
-              <div ref={surfaceRef} {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-new-thread-composer-surface">
+              <div ref={surfaceRef} {...attachmentImport.dropProps} data-composer-drop-zone onMouseDown={focusComposerFromSurface} className="aegis-composer-surface">
                 {hasAttachments && (
                   <div className="px-4 pt-4">
                     <AttachmentChips
@@ -723,7 +724,7 @@ export function NewSessionView() {
                       title="Add files or photos"
                       aria-label="Add files or photos"
                     >
-                      <PlusIcon />
+                      <Plus className="h-4 w-4" />
                     </button>
                     {sessionGoal.drafting && <GoalModePill onExit={() => sessionGoal.setDraft(false)} disabled={pendingStart} />}
                     {remoteTarget ? <RemotePermissionControl selection={remoteSelection} disabled={pendingStart} /> : null}
@@ -969,21 +970,6 @@ function ArrowUpIcon() {
       aria-hidden="true"
     >
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg
-      className="w-5 h-5"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      aria-hidden="true"
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
     </svg>
   );
 }
