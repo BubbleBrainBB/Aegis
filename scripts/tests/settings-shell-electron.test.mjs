@@ -79,9 +79,10 @@ app.whenReady().then(async()=>{
 
   // History with somewhere to go forward: My Tasks → Pull Requests, then back to My Tasks.
   await js('[...document.querySelectorAll(".aegis-sidebar button")].find(b=>b.getAttribute("aria-label")==="My Tasks").click()');await until('qa.app.getState().activeWorkspace==="tasks"','My Tasks');
-  const taskList='document.querySelector("[data-sidebar-scroll-region]")';
+  // Active's tasks scroll in the drawer at the bottom of the Home panel, apart from the Bots above it.
+  const taskList='document.querySelector("[data-active-scroll-region]")';
   await js('(()=>{const base=qa.app.getState().sessions.s1, sessions={s1:base};for(let i=0;i<35;i++){const id="task-"+i;sessions[id]={...base,id,title:"Task "+i,runtimeNotice:"completed"}}qa.app.setState({sessions})})()');
-  // Active lists its first five; Show more brings out the rest, enough to scroll the sidebar.
+  // Active lists its first five; Show more brings out the rest, enough to scroll its list.
   await until('!!document.querySelector("[data-active-more]")','Active Show more');
   await js('document.querySelector("[data-active-more]").click()');
   await until(taskList+'.scrollHeight>'+taskList+'.clientHeight+120','scrollable Home tasks');

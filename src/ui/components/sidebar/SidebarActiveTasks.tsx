@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useSidebarViewStore } from '../../store/useSidebarViewStore';
 import { useBotStore } from '../../store/useBotStore';
@@ -12,6 +12,8 @@ import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, 
 import { taskNumberLabel } from '../../utils/task-mentions';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import { ChevronRight, PinFilled } from '../icons';
+import { CappedScrollbar } from '../CappedScrollbar';
+import { SIDEBAR_EDGE_CLASS } from './SidebarScrollRegion';
 import { TaskStatusMenu } from '../TaskStatusMenu';
 import { TaskTitleLoading, useTaskTitleReveal } from '../TaskTitleLoading';
 import { SessionHoverCard, SessionWorktreeMarks } from '../SessionHoverCard';
@@ -151,9 +153,9 @@ export function useActiveTaskFamilies(): { families: TaskFamily<SessionView>[]; 
 
 /**
  * The sidebar's Active section: shown only while some task no bot looks
- * after is still going or waits on you. Its heading folds the list away the
- * way the Bots heading does, and the fold is remembered. Open, it lists the
- * first five tasks, with a Show more for the rest.
+ * after is still going or waits on you. It is a drawer at the bottom of the
+ * panel (ActiveSection): its heading folds the list away, and the fold is
+ * remembered. Open, it lists the first five tasks, with a Show more for the rest.
  */
 export function SidebarActiveSection() {
   const { families, sources } = useActiveTaskFamilies();
@@ -171,16 +173,33 @@ export function SidebarActiveSection() {
 
 const ACTIVE_LIST_ID = 'sidebar-active-list';
 
-/** The Active heading and, unless folded, the list under it. Both move with the sidebar's one scroller. */
+/**
+ * How tall the open list may be, as the drawer of SidebarScrollRegion: with
+ * its heading (h-9, 2.25rem) half of the lists' region, or all the room the lists
+ * above it leave when they need less than their half. Anywhere else `cqh` is
+ * of the window, and the list is held to half of that.
+ */
+const ACTIVE_LIST_MAX_HEIGHT = 'max-h-[calc(max(50cqh,100cqh-var(--sidebar-lists-height,50cqh))-2.25rem)]';
+
+/**
+ * Active, a drawer at the bottom of the sidebar. Folded, it is its heading
+ * alone, standing at the panel's end whatever the lists above do. Open, the
+ * list comes out under the heading, which rises with it, and scrolls by
+ * itself once it is taller than the drawer may be. The list stays mounted
+ * while folded (zero high, clipped and inert), so the fold can be animated
+ * both ways and the list is where you left it when it opens again.
+ */
 export function ActiveSection({ collapsed, onToggle, children }: { collapsed: boolean; onToggle: () => void; children: ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
   return (
-    <>
-      <div className="group/active flex flex-shrink-0 items-center gap-1 pb-1.5 pl-4 pr-2 pt-5 text-[13px] font-medium text-[var(--text-secondary)]" data-active-heading>
+    <section className="flex flex-shrink-0 flex-col" aria-label="Active" data-active-drawer={collapsed ? 'collapsed' : 'expanded'}>
+      <div className="group/active flex h-9 flex-shrink-0 items-center gap-1 pl-4 pr-2 text-[13px] font-medium text-[var(--text-secondary)]" data-active-heading>
         <button
           type="button"
           data-active-toggle
           aria-expanded={!collapsed}
-          aria-controls={!collapsed ? ACTIVE_LIST_ID : undefined}
+          aria-controls={ACTIVE_LIST_ID}
           aria-label={collapsed ? 'Expand Active' : 'Collapse Active'}
           title={collapsed ? 'Expand Active' : 'Collapse Active'}
           onClick={onToggle}
@@ -189,7 +208,7 @@ export function ActiveSection({ collapsed, onToggle, children }: { collapsed: bo
           Active
           <ChevronRight
             aria-hidden="true"
-            className={`h-3 w-3 flex-shrink-0 text-[var(--text-muted)] transition-[transform,opacity] duration-150 ${
+            className={`h-3 w-3 flex-shrink-0 text-[var(--text-muted)] transition-[transform,opacity] duration-150 motion-reduce:transition-none ${
               collapsed
                 ? 'opacity-100'
                 : 'rotate-90 opacity-60 group-hover/active:opacity-100 group-focus-within/active:opacity-100'
@@ -198,9 +217,33 @@ export function ActiveSection({ collapsed, onToggle, children }: { collapsed: bo
           />
         </button>
       </div>
-      {/* The right padding keeps the rows' hover and selected fill clear of the scroller's thumb. */}
-      {!collapsed ? <div id={ACTIVE_LIST_ID} className="pl-2 pr-4">{children}</div> : null}
-    </>
+      {/* The row goes from no height to the list's own; the list keeps its size all the way and is only uncovered. */}
+      <div
+        className={`grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]'
+        }`}
+        data-active-fold
+      >
+        <div className="relative min-h-0 overflow-hidden" inert={collapsed}>
+          <div
+            aria-hidden="true"
+            data-active-scroll-edge={scrolled ? 'visible' : 'hidden'}
+            className={`${SIDEBAR_EDGE_CLASS} top-0 ${scrolled ? 'opacity-100' : 'opacity-0'}`}
+          />
+          <div
+            ref={scrollRef}
+            id={ACTIVE_LIST_ID}
+            onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+            // The right padding keeps the rows' hover and selected fill clear of the scroller's thumb.
+            className={`sidebar-scrollbar overflow-y-auto overflow-x-hidden pb-2 pl-2 pr-4 ${ACTIVE_LIST_MAX_HEIGHT}`}
+            data-active-scroll-region
+          >
+            {children}
+          </div>
+          <CappedScrollbar scrollRef={scrollRef} />
+        </div>
+      </div>
+    </section>
   );
 }
 

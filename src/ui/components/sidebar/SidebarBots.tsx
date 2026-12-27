@@ -210,7 +210,8 @@ export function SidebarMainBot() {
  * Needs you takes the place of its role while any waits on you. Folded, the
  * heading lines up the faces of the bots that have something going. Shown
  * above Active, always: the heading is where a bot is made. The list has no
- * scroller of its own; it moves with the rest of the sidebar.
+ * scroller of its own; it moves with the main bot's row in the sidebar's
+ * scroller, over the Active drawer.
  */
 export function SidebarBots() {
   useEffect(() => ensureBotsLoaded(), []);

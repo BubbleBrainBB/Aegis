@@ -428,7 +428,7 @@ async function main() {
   assert.equal(foldedBotsLabel([]), 'Expand Bots');
 
   // --- no scroller of its own ----------------------------------------------------
-  // The Bots list moves with the sidebar's one scroller: nothing in it scrolls or caps its own height.
+  // The Bots list moves with the scroller it shares with the main bot: nothing in it scrolls or caps its own height.
   const section = renderToStaticMarkup(createElement(SidebarBots));
   assert.match(section, /data-bots-heading/);
   assert.match(section, /data-bots-list/);

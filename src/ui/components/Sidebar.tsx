@@ -559,10 +559,9 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                 />
               </div>
 
-              <SidebarScrollRegion>
+              <SidebarScrollRegion drawer={<SidebarActiveSection />}>
                 <SidebarMainBot />
                 <SidebarBots />
-                <SidebarActiveSection />
               </SidebarScrollRegion>
             </div>
             )}

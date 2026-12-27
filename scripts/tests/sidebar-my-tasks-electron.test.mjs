@@ -78,6 +78,15 @@ app.whenReady().then(async()=>{
  const scroller='document.querySelector("[data-sidebar-scroll-region]")';
  const nav=label=>'document.querySelector(".aegis-sidebar-panel [aria-label=\\"'+label+'\\"]")';
  const heading='document.querySelector("[data-active-heading]")';
+ // Active is a drawer under the Bots' scroller: its heading, then its tasks in a scroller of their own.
+ const lists='document.querySelector("[data-sidebar-lists]")';
+ const drawer='document.querySelector("[data-active-drawer]")';
+ const activeScroller='document.querySelector("[data-active-scroll-region]")';
+ const activeEdge='document.querySelector("[data-active-scroll-edge]")';
+ const endEdge='document.querySelector("[data-sidebar-scroll-end-edge]")';
+ const activeToggle='document.querySelector("[data-active-toggle]")';
+ const fold='document.querySelector("[data-active-fold]")';
+ const panelEnd='document.querySelector(".aegis-sidebar-panel").getBoundingClientRect().bottom';
  const active=()=>js('[...document.querySelectorAll("[data-active-tasks] [data-session-id]")].map(e=>e.dataset.sessionId)');
  const filterTrigger='document.querySelector("[data-task-filter-trigger]")';
  const projectMenu='document.querySelector("[data-task-project-menu]")';
@@ -98,6 +107,11 @@ app.whenReady().then(async()=>{
  const opacity=()=>js('getComputedStyle('+edge+').opacity');
  // The edge fades over 150ms; a slow runner can still be mid-fade after a fixed wait, so wait for the fade to end.
  const scrollTo=async top=>{await js(scroller+'.scrollTop='+top);await until(edge+'.dataset.sidebarScrollEdge==='+JSON.stringify(top>0?'visible':'hidden'));await until('getComputedStyle('+edge+').opacity==='+JSON.stringify(top>0?'1':'0'))};
+ const box=s=>js('(()=>{const r=('+s+').getBoundingClientRect(),n=v=>Math.round(v*10)/10;return {y:n(r.y),bottom:n(r.bottom),height:n(r.height)}})()');
+ const near=(a,b)=>Math.abs(a-b)<=1;
+ const activeScrollTo=async top=>{await js(activeScroller+'.scrollTop='+top);await until(activeEdge+'.dataset.activeScrollEdge==='+JSON.stringify(top>0?'visible':'hidden'))};
+ // The drawer slides over 200ms; it has arrived once no transition is left on its fold.
+ const foldSettled=()=>until(fold+'.getAnimations().length===0');
  const rows=()=>js('[...document.querySelectorAll("[data-task-list] [data-session-id]")].map(e=>e.dataset.sessionId)');
  const title=()=>js('document.querySelector("[data-main-titlebar] h1").textContent');
  try{
@@ -126,11 +140,57 @@ app.whenReady().then(async()=>{
   assert.ok(botsToggle.y-mainBot.bottom>=16,'the Bots heading sits apart from the main bot: '+JSON.stringify({mainBot,botsToggle}));
   assert.ok(label.y>=botsHeading.bottom,'Active comes after the bots');
   assert.ok(label.y-myTasks.bottom>=20,'Active sits clearly apart from the actions: '+JSON.stringify({myTasks,label}));
-  // Bots and Active move in one scroller, headings and all; the actions stay above it and nothing else in the panel scrolls.
+  // The main bot and the Bots move in one scroller, headings and all, and the actions stay above it. Active is a drawer
+  // under that scroller, with a scroller of its own for its tasks; nothing else in the panel scrolls.
   assert.ok(list.y>=myTasks.bottom,'the scroller starts under the actions: '+JSON.stringify({myTasks,list}));
-  assert.equal(await js(scroller+'.contains(document.querySelector("[data-bots-heading]"))&&'+scroller+'.contains('+heading+')&&'+scroller+'.contains(document.querySelector("[data-active-tasks]"))'),true,'Bots and Active are inside the one scroller');
-  assert.equal(await js('["New Task","Search","My Tasks"].some(label=>'+scroller+'.contains(document.querySelector(".aegis-sidebar-panel [aria-label=\\""+label+"\\"]")))'),false,'the actions are not');
-  assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),1,'no list scrolls by itself');
+  assert.equal(await js(scroller+'.contains(document.querySelector("[data-bots-heading]"))&&!'+scroller+'.contains('+heading+')&&!'+scroller+'.contains(document.querySelector("[data-active-tasks]"))'),true,'the Bots are inside the scroller, Active is not');
+  assert.equal(await js(drawer+'.contains('+heading+')&&!'+activeScroller+'.contains('+heading+')&&'+activeScroller+'.contains(document.querySelector("[data-active-tasks]"))'),true,'Active is a drawer: its heading, and under it its tasks in a scroller of their own');
+  assert.equal(await js('["New Task","Search","My Tasks"].some(label=>[...document.querySelectorAll("[data-sidebar-lists]")].some(l=>l.contains(document.querySelector(".aegis-sidebar-panel [aria-label=\\""+label+"\\"]"))))'),false,'the actions are in neither');
+  assert.deepEqual(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).map(e=>e.hasAttribute("data-sidebar-scroll-region")?"bots":e.hasAttribute("data-active-scroll-region")?"active":e.tagName)'),['bots','active'],'two scrollers and no other: the Bots\' and Active\'s');
+  // The drawer stands at the end of the panel, and the Bots' scroller ends where it starts: nothing is left under Active,
+  // and neither covers the other.
+  const end=await js(panelEnd),openDrawer=await box(drawer),openHeading=await box(heading);
+  assert.ok(near(openDrawer.bottom,end),'the drawer reaches the end of the panel: '+JSON.stringify({openDrawer,end}));
+  assert.ok(near((await box(scroller)).bottom,openDrawer.y),'the Bots\' scroller ends where the drawer starts');
+  assert.ok(near(openHeading.y,openDrawer.y)&&(await box(activeScroller)).y>=openHeading.bottom-1,'the heading leads the drawer, its tasks under it');
+  // There are no bots yet, so the lists above need little: Active takes the room they leave, more than half, and
+  // scrolls by itself for what is beyond that.
+  assert.ok(await js(scroller+'.scrollHeight<='+scroller+'.clientHeight+1'),'the lists above fit: their scroller has nothing to scroll');
+  assert.ok(openDrawer.height>(await box(lists)).height/2,'so Active takes more than half of the room: '+JSON.stringify(openDrawer));
+  assert.ok(await js(activeScroller+'.scrollHeight>'+activeScroller+'.clientHeight'),'and scrolls by itself for the rest');
+  // Folding it lets the drawer down: part-way the heading is on its way to the end of the panel, the list still showing
+  // under it and the Bots' scroller following it. It slides; it does not jump.
+  assert.equal(await js('getComputedStyle('+fold+').transitionProperty+" "+getComputedStyle('+fold+').transitionDuration'),'grid-template-rows 0.2s');
+  // The click and the stop are one script, so the transition cannot run on in between: React draws the fold in a microtask after the click.
+  assert.equal(await js('(async()=>{'+activeToggle+'.click();await new Promise(r=>queueMicrotask(r));const a='+fold+'.getAnimations()[0];if(!a)return false;a.pause();a.currentTime=40;return true})()'),true,'the fold is a transition');
+  const midDrawer=await box(drawer);
+  assert.ok(midDrawer.y>openDrawer.y+20&&midDrawer.height>60,'part-way the drawer is neither open nor folded: '+JSON.stringify({openDrawer,midDrawer}));
+  assert.ok(near(midDrawer.bottom,end),'still on the end of the panel');
+  assert.ok(near((await box(scroller)).bottom,midDrawer.y),'the Bots\' scroller follows it');
+  await js(fold+'.getAnimations()[0].finish();0');await foldSettled();
+  // Folded, Active is its heading alone at the end of the panel, with the usual margin under it, and the lists above
+  // have all the room it gave up.
+  const foldedDrawer=await box(drawer),foldedToggle=await box(activeToggle);
+  assert.equal(await js('qa.view.getState().activeSectionCollapsed'),true,'the fold is the remembered one');
+  assert.equal(await js(activeToggle+'.getAttribute("aria-expanded")'),'false');
+  assert.ok(near(foldedDrawer.bottom,end)&&foldedDrawer.height<40,'folded: the heading alone, at the end of the panel: '+JSON.stringify({foldedDrawer,end}));
+  assert.ok(end-foldedToggle.bottom>=4&&end-foldedToggle.bottom<=12,'with the usual margin under it: '+JSON.stringify({foldedToggle,end}));
+  assert.ok(near((await box(scroller)).bottom,foldedDrawer.y),'the lists above take the room');
+  assert.equal(await js('(()=>{const l='+activeScroller+'.parentElement;return l.inert&&l.getBoundingClientRect().height===0})()'),true,'the tasks are put away: no height, out of reach');
+  // It stays there whatever the Bots do.
+  await js('document.querySelector("[data-bots-toggle]").click()');await until('document.querySelector("[data-bots-toggle]").getAttribute("aria-expanded")==="false"');
+  assert.deepEqual(await box(drawer),foldedDrawer,'folding Bots leaves Active at the end of the panel');
+  await js('document.querySelector("[data-bots-toggle]").click()');await until('document.querySelector("[data-bots-toggle]").getAttribute("aria-expanded")==="true"');
+  assert.deepEqual(await box(drawer),foldedDrawer);
+  await shot('sidebar-active-folded');
+  // Opened again it comes back up to where it was. Again and again, it ends in the same two places.
+  await js(activeToggle+'.click()');await until('!qa.view.getState().activeSectionCollapsed');await foldSettled();
+  assert.deepEqual(await box(drawer),openDrawer,'opened again, the drawer is where it was');
+  for(let i=0;i<6;i++)await js(activeToggle+'.click()');
+  await foldSettled();
+  assert.deepEqual([await js('qa.view.getState().activeSectionCollapsed'),await box(drawer)],[false,openDrawer],'six quick clicks later it is open, in the same place');
+  await js(activeToggle+'.click()');await foldSettled();assert.deepEqual(await box(drawer),foldedDrawer,'and folds to the same place');
+  await js(activeToggle+'.click()');await foldSettled();assert.deepEqual(await box(drawer),openDrawer);
   // Active shows the five tasks that changed last, the last of them on top (the order of the ages
   // on the rows; every task here was made at the same time), and a Show more for the rest.
   const families=()=>js('[...document.querySelectorAll("[data-active-family]")].map(e=>e.dataset.activeFamily)');
@@ -140,18 +200,22 @@ app.whenReady().then(async()=>{
   assert.equal(await js(more+'.getAttribute("aria-expanded")'),'false');
   assert.equal(await js('(()=>{const m='+more+'.firstElementChild,t=document.querySelector("[data-active-tasks] [data-session-id=running] .truncate");const r=document.createRange();r.selectNodeContents(m);const a=r.getBoundingClientRect().x;r.selectNodeContents(t);return Math.abs(a-r.getBoundingClientRect().x)<1})()'),true,'its words start where the titles do');
   assert.equal(await js('!!document.querySelector("[data-active-tasks] [data-session-id=waiting]")'),false,'the oldest task is behind it');
-  await js(more+'.scrollIntoView({block:"end"})');await shot('sidebar-show-more');await scrollTo(0);
+  await js(more+'.scrollIntoView({block:"end"})');await shot('sidebar-show-more');await activeScrollTo(0);
   await js(more+'.click()');await until(more+'.textContent==="Show less"');
   assert.equal(await js(more+'.getAttribute("aria-expanded")'),'true');
   assert.equal((await families()).length,26,'Show more brings out every task that belongs in Active');
-  // The same scroller reaches the last of them, and the Show less under it, in this short window.
-  assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight*2'),'the sidebar overflows');
-  await js(scroller+'.scrollTop='+scroller+'.scrollHeight');await until(edge+'.dataset.sidebarScrollEdge==="visible"');
-  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),w=document.querySelector("[data-active-tasks] [data-session-id=waiting]").getBoundingClientRect(),m='+more+'.getBoundingClientRect();return w.top>=s.top&&w.bottom<=m.top+1&&m.bottom<=s.bottom+1})()'),true,'scrolled to its end, the last task and Show less are in view');
+  // Active's own scroller reaches the last of them, and the Show less under it, in this short window. The drawer
+  // itself did not grow for them, and the lists above stayed put.
+  assert.ok(await js(activeScroller+'.scrollHeight>'+activeScroller+'.clientHeight*2'),'Active overflows');
+  assert.deepEqual(await box(drawer),openDrawer,'the drawer is as tall as it was with five tasks');
+  await activeScrollTo(await js(activeScroller+'.scrollHeight'));
+  assert.equal(await js('(()=>{const s='+activeScroller+'.getBoundingClientRect(),w=document.querySelector("[data-active-tasks] [data-session-id=waiting]").getBoundingClientRect(),m='+more+'.getBoundingClientRect();return w.top>=s.top&&w.bottom<=m.top+1&&m.bottom<=s.bottom+1})()'),true,'scrolled to its end, the last task and Show less are in view');
+  assert.equal(await js(scroller+'.scrollTop'),0,'the lists above did not move');
+  assert.equal(await state(),'hidden','and show no edge');
   await js(more+'.click()');await until(more+'.textContent.startsWith("Show more")');
   assert.deepEqual(await families(),['running','review','parent','seen','p0'],'Show less puts them away again');
   await js(more+'.click()');await until(more+'.textContent==="Show less"');
-  await scrollTo(0);
+  await activeScrollTo(0);
   const sidebarRows=await active();
   assert.deepEqual(sidebarRows.slice(0,2),['running','review'],'the one that changed last first: a task you just started is on top');
   assert.equal(sidebarRows.at(-1),'waiting','an old task that needs you is last, where its age puts it');
@@ -229,9 +293,14 @@ app.whenReady().then(async()=>{
   assert.equal(await js(nav('Search')+'.title.startsWith("Search")'),true,'Search keeps its tooltip');
   await js(nav('Search')+'.click()');await until('!!document.querySelector("input[placeholder^=\\"Search sessions\\"]")');
   await js('qa.store.getState().setSearchPaletteOpen(false)');await until('!document.querySelector("input[placeholder^=\\"Search sessions\\"]")');
-  // The lists scroll under the actions.
+  // The lists scroll under the actions. Eight bots, for this check only, are more than their scroller holds.
+  await js('(()=>{const s=qa.store.getState().sessions,base=s.running,now=Date.now(),next={...s},bots=[];for(let i=1;i<=8;i++){next["manyChat"+i]={...base,id:"manyChat"+i,title:"Bot "+i,status:"completed",pinned:false,lastAssistantPreview:"",updatedAt:now,createdAt:now};bots.push({id:"many"+i,sessionId:"manyChat"+i,name:"Bot "+i,role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"orange",folder:"/bots/many"+i,createdAt:now,updatedAt:now})}qa.store.setState({sessions:next});qa.bots.setState({loaded:true,bots,tasks:[]})})();0');
+  await until('document.querySelectorAll("[data-bot-row]").length===8');
   assert.equal(await state(),'hidden','no edge at the top of the list');assert.equal(await opacity(),'0');
   assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight'),'list overflows');
+  // Both lists are long now: each has half of the room, and the edge over the drawer says the bots go on beneath it.
+  assert.ok(near((await box(drawer)).height,(await box(lists)).height/2),'Active and the lists above share the room half and half: '+JSON.stringify([await box(drawer),await box(lists)]));
+  await until(endEdge+'.dataset.sidebarScrollEndEdge==="visible"&&getComputedStyle('+endEdge+').opacity==="1"');
   // The main bot's row goes with them: far enough, all of it is gone under the actions, which stay where they are.
   const mainBotRow='document.querySelector("[data-sidebar-main-bot] [data-main-bot-row]")';
   const pinned=async()=>JSON.stringify([await rect('document.querySelector(".aegis-sidebar-panel .aegis-sidebar-brand")'),await rect(nav('New Task')),await rect(nav('Search')),await rect(nav('My Tasks'))]);
@@ -245,8 +314,14 @@ app.whenReady().then(async()=>{
   assert.ok(mainBotAway.bottom<=listTop,'and is out of sight altogether: '+JSON.stringify({mainBotAway,listTop}));
   assert.equal(await pinned(),pinnedAtTop,'the panel name and the three actions did not move');
   await shot('sidebar-main-bot-scrolled-away');
+  // Active took no part in it, and at the end of the bots the edge over the drawer goes.
+  assert.equal(await js(activeScroller+'.scrollTop'),0,'Active did not scroll with them');
+  await js(scroller+'.scrollTop='+scroller+'.scrollHeight');await until(endEdge+'.dataset.sidebarScrollEndEdge==="hidden"');
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),b=document.querySelector("[data-bot-row=many8]").getBoundingClientRect();return b.top>=s.top&&b.bottom<=s.bottom})()'),true,'the last bot is in view above the drawer, not under it');
   await scrollTo(0);assert.equal(await opacity(),'0','edge goes away back at the top');
   assert.deepEqual(await rect(mainBotRow),mainBotAtTop,'back at the top the main bot is there again');
+  await js('(()=>{const next={...qa.store.getState().sessions};for(let i=1;i<=8;i++)delete next["manyChat"+i];qa.bots.setState({bots:[],tasks:[]});qa.store.setState({sessions:next})})();0');
+  await until('document.querySelectorAll("[data-bot-row]").length===0');
   // My Tasks opens the page, most urgent first.
   await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
   assert.equal(await title(),'My Tasks');
@@ -519,7 +594,7 @@ app.whenReady().then(async()=>{
   await shot('sidebar-pinned');
   await toggleRunningPin(false);
   assert.equal(await js('!!'+pinIcon),false,'unpin removes the indicator');
-  // A bot's tasks sit in the same scroller: the five that changed last under it, the last of them on top, and a
+  // A bot's tasks sit in the scroller of the Bots: the five that changed last under it, the last of them on top, and a
   // Show more of its own. They were made in the opposite order (bt7 last), so the order is not that of their making.
   await js('(()=>{const s=qa.store.getState().sessions,base=s.running,now=Date.now(),next={...s,botChat:{...base,id:"botChat",title:"Ada",status:"completed",pinned:false,updatedAt:now,createdAt:now}};for(let i=1;i<=7;i++)next["bt"+i]={...base,id:"bt"+i,title:"Bot task "+i,status:"running",pinned:false,updatedAt:now-i*60000,createdAt:now-(10-i)*3600000};qa.store.setState({sessions:next});qa.bots.setState({loaded:true,bots:[{id:"ada",sessionId:"botChat",name:"Ada",role:"Developer",instructions:"",avatarShape:"circle",avatarColor:"orange",folder:"/bots/ada",createdAt:now,updatedAt:now}],tasks:[1,2,3,4,5,6,7].map(i=>({sessionId:"bt"+i,botId:"ada",givenBy:"aegis",createdAt:now-i*60000}))})})();0');
   const botRows=()=>js('[...document.querySelectorAll("[data-bot-tasks=ada] [data-session-id]")].map(e=>e.dataset.sessionId)');
@@ -531,19 +606,45 @@ app.whenReady().then(async()=>{
   assert.equal(await js(more+'.getAttribute("aria-expanded")'),'true','Active still shows all of its own');
   await js(botMore+'.click()');await until(botMore+'.textContent==="Show less"');
   assert.deepEqual(await botRows(),['bt1','bt2','bt3','bt4','bt5','bt6','bt7'],'Show more brings out the rest under that bot');
-  assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),1,'still one scroller: the bot\'s list does not scroll by itself');
+  assert.equal(await js('[...document.querySelectorAll(".aegis-sidebar-panel *")].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).length'),2,'still two scrollers: the bot\'s list does not scroll by itself');
   assert.equal(await js('(()=>{const l=document.querySelector("[data-bots-list]");return l.scrollHeight<=l.clientHeight+1&&getComputedStyle(l).maxHeight==="none"})()'),true,'the Bots list is as tall as its rows');
-  // With both lists open in this short window, the one scroller goes from the bots at the top to the end of Active.
+  // With both lists long in this short window each has half of the room and scrolls by itself, and neither moves the other.
   assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),b=document.querySelector("[data-bot-row=ada]").getBoundingClientRect();return b.top>=s.top&&b.bottom<=s.bottom})()'),true,'at the top: the bot');
-  await shot('sidebar-one-scroller');
+  assert.ok(await js(scroller+'.scrollHeight>'+scroller+'.clientHeight&&'+activeScroller+'.scrollHeight>'+activeScroller+'.clientHeight'),'both overflow');
+  const sharedDrawer=await box(drawer);
+  assert.ok(near(sharedDrawer.height,(await box(lists)).height/2)&&near(sharedDrawer.bottom,await js(panelEnd)),'half each, the drawer on the end of the panel: '+JSON.stringify(sharedDrawer));
+  await shot('sidebar-two-scrollers');
   await js(scroller+'.scrollTop='+scroller+'.scrollHeight');await until(edge+'.dataset.sidebarScrollEdge==="visible"');
-  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),m='+more+'.getBoundingClientRect(),b='+botMore+'.getBoundingClientRect(),h='+heading+'.getBoundingClientRect();return m.top>=s.top&&m.bottom<=s.bottom+1&&b.bottom<=s.top&&h.bottom<=s.top})()'),true,'at the end: the last of Active, with the bot\'s list and the Active heading slid away above');
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),b='+botMore+'.getBoundingClientRect(),d='+drawer+'.getBoundingClientRect();return b.top>=s.top&&b.bottom<=s.bottom+1&&s.bottom<=d.top+1})()'),true,'at the end of the Bots: the bot\'s Show less, above the drawer and not under it');
+  assert.equal(await js(activeScroller+'.scrollTop'),0,'Active stayed at its top');
+  assert.deepEqual(await box(drawer),sharedDrawer,'and where it was');
+  const botsEnd=await js(scroller+'.scrollTop');
+  await activeScrollTo(await js(activeScroller+'.scrollHeight'));
+  assert.equal(await js('(()=>{const s='+activeScroller+'.getBoundingClientRect(),m='+more+'.getBoundingClientRect(),h='+heading+'.getBoundingClientRect();return m.top>=s.top&&m.bottom<=s.bottom+1&&h.bottom<=s.top+1})()'),true,'at the end of Active: its Show less, under the heading that stayed');
+  assert.equal(await js(scroller+'.scrollTop'),botsEnd,'the Bots stayed where they were');
   assert.equal(await js('(()=>{const a=document.querySelector(".aegis-sidebar-panel [aria-label=\\"My Tasks\\"]").getBoundingClientRect(),s='+scroller+'.getBoundingClientRect();return a.bottom<=s.top+1&&a.top>0})()'),true,'the actions stay where they were, above the scroller');
-  await shot('sidebar-one-scroller-end');
-  await scrollTo(0);
+  await shot('sidebar-two-scrollers-end');
+  // Folded now, Active goes to the end of the panel and the Bots take its half; open again, both are where you left them.
+  await js(activeToggle+'.click()');await foldSettled();
+  const foldedAgain=await box(drawer);
+  assert.ok(near(foldedAgain.bottom,await js(panelEnd))&&foldedAgain.height<40&&near((await box(scroller)).bottom,foldedAgain.y),'folded under long Bots: the heading alone at the end of the panel: '+JSON.stringify(foldedAgain));
+  assert.equal(await js('(()=>{const s='+scroller+'.getBoundingClientRect(),b='+botMore+'.getBoundingClientRect();return b.bottom<=s.bottom+1})()'),true,'the end of the Bots is still in view over it');
+  await shot('sidebar-two-scrollers-folded');
+  await js(activeToggle+'.click()');await foldSettled();
+  assert.deepEqual(await box(drawer),sharedDrawer,'open again at half');
+  assert.ok(near(await js(activeScroller+'.scrollTop'),await js(activeScroller+'.scrollHeight-'+activeScroller+'.clientHeight')),'Active is where you left it');
+  // A shorter window, then the first one again: the drawer keeps to the end of the panel and to its half.
+  win.setSize(1280,420);await until('innerHeight<400');
+  const smallDrawer=await box(drawer);
+  assert.ok(near(smallDrawer.bottom,await js(panelEnd))&&near(smallDrawer.height,(await box(lists)).height/2)&&near((await box(scroller)).bottom,smallDrawer.y),'in a short window: '+JSON.stringify([smallDrawer,await box(lists)]));
+  assert.ok((await box(heading)).y>=(await box(lists)).y,'its heading is in view');
+  await shot('sidebar-two-scrollers-short-window');
+  win.setSize(1280,640);await until('innerHeight>600');
+  assert.deepEqual(await box(drawer),sharedDrawer,'back in the first window, back in place');
+  await activeScrollTo(0);await scrollTo(0);
   // Dark.
   await js('qa.store.getState().setTheme("dark")');await js(nav('My Tasks')+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');await shot('page-dark');
-  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the one scroller, the Active list and its Show more, Change status, the Project filter, the My Tasks page, its task numbers and its breadcrumb');app.exit(0);
+  assert.deepEqual(errors,[]);console.log('PASS: sidebar actions, the Bots scroller, the Active drawer and its Show more, Change status, the Project filter, the My Tasks page, its task numbers and its breadcrumb');app.exit(0);
  }catch(e){console.error(e,errors);await shot('failure');app.exit(1)}
 });
 `;
