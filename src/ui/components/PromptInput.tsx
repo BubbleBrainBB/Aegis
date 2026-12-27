@@ -159,7 +159,7 @@ export function PromptInput({
   /** 'chat' is the bottom composer (large rounded pill, no tray). 'landing'
    * places the context controls (`footer`) above the input on an inset tray, matching
    * the new-thread first-entry composer. */
-  composerSurface?: 'chat' | 'landing';
+  composerSurface?: 'chat' | 'landing' | 'dock';
   /** Content rendered inside the inset tray, above the input (landing only) —
    * e.g. the project / branch context pills. */
   footer?: ReactNode;
@@ -1810,7 +1810,7 @@ export function PromptInput({
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
       <div className="mx-auto max-w-[var(--chat-column-width)]">
-        {isMainBotConversation && activeSession?.backgroundTasks?.length ? (
+        {(isMainBotConversation || composerSurface === 'dock') && activeSession?.backgroundTasks?.length ? (
           <BackgroundTasksControl key={activeSession.id} session={activeSession} tasks={activeSession.backgroundTasks} />
         ) : null}
         {queuedMessages.length > 0 ? (

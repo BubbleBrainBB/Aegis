@@ -227,7 +227,7 @@ export function PageAgentDock({ page, codexModelConfig }: { page: PageInfo; code
         {/* Tucked away, a conversation still takes what is sent to it through its composer; its messages are drawn only while it shows. */}
         {isDraft || !shown ? (
           <div className="aegis-page-dock-composer" data-page-dock-composer>
-            <PromptInput key={session.id} sessionId={session.id} idlePlaceholder="Do anything" />
+            <PromptInput key={session.id} sessionId={session.id} composerSurface="dock" idlePlaceholder="Do anything" />
           </div>
         ) : (
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-page-dock-chat>

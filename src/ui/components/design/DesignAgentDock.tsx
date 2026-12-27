@@ -212,6 +212,7 @@ export function DesignAgentDock({
               <div className="design-dock-composer" data-design-dock-composer>
                 <PromptInput
                   sessionId={sessionId}
+                  composerSurface="dock"
                   leadingControls={<DesignComposerControls sessionId={sessionId} />}
                   idlePlaceholder={documentId ? "Describe a change, or ask for a new board…" : "Design anything…"}
                 />

@@ -53,10 +53,11 @@ const git={overview:{ok:true,hasRepo:true,repoRoot:'/tmp',branch:'feature/usage'
 function Harness(){
  useEffect(subscribeAppPreferences,[]);
  const session=useAppStore(s=>s.sessions[id]);
+ const [dock,setDock]=React.useState(false);window.qa.setDock=setDock;
  const context={session,sessionId:id,contextKey:id,effectiveCwd:'/tmp',projectCwd:'/tmp'};
  return <AppearancePreferences><Tooltip.Provider><EnvironmentPanelProvider><div style={{height:'100vh',display:'flex',flexDirection:'column',justifyContent:'space-between',padding:20,background:'var(--bg-primary)',color:'var(--text-primary)'}}>
-  <header className="flex justify-between items-center"><span>Usage indicator</span><EnvironmentHub context={context} git={git} onOpenProjectPanel={()=>{}}/></header>
-  <PromptInput sessionId={id}/></div></EnvironmentPanelProvider></Tooltip.Provider></AppearancePreferences>;
+  <header className="flex justify-between items-center"><span>Usage indicator</span>{!dock && <EnvironmentHub context={context} git={git} onOpenProjectPanel={()=>{}}/>}</header>
+  <PromptInput sessionId={id} composerSurface={dock?'dock':'chat'}/></div></EnvironmentPanelProvider></Tooltip.Provider></AppearancePreferences>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 `;
@@ -93,6 +94,9 @@ app.whenReady().then(async()=>{
  try{
   await win.loadURL(process.env.QA_URL);await until('!!document.querySelector('+JSON.stringify(hub)+')','Environment');
   assert.equal(await js('!!'+byText('Wait for CI rerun to finish')),false,'no composer chips');
+  await js('qa.setDock(true)');await delay(250);
+  assert.equal(await js('!!'+byText('Wait for CI rerun to finish')),true,'detached dock keeps task controls without a hub');
+  await js('qa.setDock(false)');await delay(250);
   await click(hub);await until('!!'+byText('Wait for CI rerun to finish'),'background rows');
   assert.equal(await js('document.body.innerText.includes("Subagents")'),false,'no duplicate agent');
   await shot('list');
@@ -121,11 +125,13 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelectorAll("[data-testid=background-task-peek]").length'),1,'switch replaces the command popup');
   await clickText('Open subagent trace');
   assert.deepEqual(await js('window.qaPanels'),['toolu_a2'],'subagent opens its panel');
-  await click(hub);await clickText('Wait for CI rerun to finish');await clickText('Stop');
+  await js('qa.setDock(true)');await until('!!'+byText('Wait for CI rerun to finish'),'dock tasks');
+  await clickText('Wait for CI rerun to finish');await until('!!'+byText('Open CI run on GitHub'),'dock output');await shot('dock');await clickText('Stop');
   assert.equal(await js('qaEvents.some(e=>e.type==="session.stopBackgroundTask")'),false);
   await clickText('Confirm stop');
   assert.deepEqual(await js('qaEvents.filter(e=>e.type==="session.stopBackgroundTask").map(e=>e.payload.taskId)'),['b1']);
   await js('qa.patch({backgroundTasks:[]})');await until('!document.querySelector("section[aria-label=Background]")','empty section removed');
+  await js('qa.setDock(false)');await delay(250);await click(hub);
   await js('qa.patch({provider:"kimi",backgroundTasks:[{taskId:"k1",taskType:"local_bash",description:"Kimi command"}]})');
   await until('!!'+byText('Kimi command'),'Kimi row');const before=await js('qaReads.length');await clickText('Kimi command');
   assert.equal(await js('!!'+byText('Stop')),false);assert.equal(await js('qaReads.length'),before);
