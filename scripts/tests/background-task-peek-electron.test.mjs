@@ -1,6 +1,4 @@
-// The background task peek: a command chip opens its output tail and the
-// links in it (a CI run folds its job URLs); the link opens externally,
-// Escape closes it, and a subagent chip still opens its trace panel.
+// The Environment card opens command output and subagent traces in a floating peek.
 // Captures light and dark for review.
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -15,6 +13,8 @@ import {createRoot} from 'react-dom/client';
 import {Tooltip} from '@base-ui-components/react/tooltip';
 import {AppearancePreferences} from '/src/ui/components/AppearancePreferences';
 import {PromptInput} from '/src/ui/components/PromptInput';
+import {EnvironmentHub} from '/src/ui/components/environment/EnvironmentHub';
+import {EnvironmentPanelProvider} from '/src/ui/components/environment/EnvironmentPanelLayout';
 import {useAppStore} from '/src/ui/store/useAppStore';
 import {subscribeAppPreferences} from '/src/ui/store/useAppPreferences';
 import '/src/ui/index.css';
@@ -24,14 +24,15 @@ window.electron={...window.preferenceBridge,
  getCodexRateLimits:async()=>{throw Error('No test account');},getClaudePlanUsage:async()=>{throw Error('No test account');},
  getGrokPlanUsage:async()=>{throw Error('No test account');},getQoderPlanUsage:async()=>{throw Error('No test account');},
  getBubbleProvidersConfig:async()=>({providers:[],defaultProviderId:null}),
- getRecentCwds:async()=>['/tmp'],getSessionUserPrompts:async()=>[],sendClientEvent:()=>{},
+ getRecentCwds:async()=>['/tmp'],getSessionUserPrompts:async()=>[],sendClientEvent:e=>window.qaEvents.push(e),
+ listSessionPullRequests:async()=>[],onSessionPullRequestsChanged:()=>()=>{},
  getAgentRuntimeDirectory:async()=>({checkedAt:Date.now(),entries:[]}),
  getSessionGoal:async id=>({sessionId:id,supported:false,goal:null,revision:0}),onSessionGoalChanged:()=>()=>{},
  getProjectGitSummary:async()=>({isGitRepository:false}),getProjectTree:async()=>null,
  openExternalUrl:async url=>{window.qaOpened.push(url);return {ok:true};},
  readBackgroundTaskOutput:async(sessionId,taskId)=>{window.qaReads.push(taskId);return taskId==='b1'?{text:window.qaOutput,truncated:false,repo:'BubbleBrainBB/Aegis'}:null;},
 };
-window.qaOpened=[];window.qaReads=[];
+window.qaOpened=[];window.qaReads=[];window.qaEvents=[];
 const run='https://github.com/BubbleBrainBB/Aegis/actions/runs/18842391207';
 window.qaOutput=['Refreshing checks status every 10 seconds. Press Ctrl+C to quit.','',
  'CI/Lint & Typecheck\\tpass\\t1m12s\\t'+run+'/job/53719921034','CI/Unit tests\\tpass\\t2m40s\\t'+run+'/job/53719921102',
@@ -41,14 +42,21 @@ window.electron.getDevinThoughtLevels=async()=>({model:null,levels:[],defaultLev
 window.electron.getMinimaxThinkingEfforts=async()=>({model:null,levels:[],defaultLevel:null});window.electron.getAntigravityThoughtLevels=async()=>({model:null,levels:[],defaultLevel:null});
 const store=useAppStore.getState();const id=store.createDraftSession('/tmp');
 const call={type:'assistant',uuid:'a1',createdAt:Date.now()-252000,message:{role:'assistant',content:[{type:'tool_use',id:'toolu_b1',name:'Bash',input:{command:'gh pr checks 103 --watch',run_in_background:true,description:'Wait for CI rerun to finish'}}]}};
-useAppStore.setState(s=>({sessions:{...s.sessions,[id]:{...s.sessions[id],isDraft:false,provider:'claude',status:'idle',model:'claude-opus-5-5',messages:[call],
+const agent={...call,uuid:'a2',createdAt:Date.now()-87000,message:{role:'assistant',content:[{type:'tool_use',id:'toolu_a2',name:'Agent',input:{subagent_type:'Explore',prompt:'Locate the usage indicator in the composer.'}}]}};
+const child={...call,uuid:'a3',parentToolUseId:'toolu_a2',message:{role:'assistant',content:[{type:'tool_use',id:'read',name:'Read',input:{file_path:'src/ui/components/PromptInput.tsx'}}]}};
+useAppStore.setState(s=>({connected:true,sessions:{...s.sessions,[id]:{...s.sessions[id],isDraft:false,provider:'claude',status:'idle',model:'claude-opus-5-5',messages:[call,agent,child],
  backgroundTasks:[{taskId:'b1',toolUseId:'toolu_b1',description:'Wait for CI rerun to finish',taskType:'local_bash'},
   {taskId:'a2',toolUseId:'toolu_a2',description:'Find where usage chips render',taskType:'local_agent',subagentType:'Explore'}]}},pendingStart:false}));
 window.qaPanels=[];useAppStore.setState({openSubagentPanel:t=>window.qaPanels.push(t)});
-window.qa={id,store:useAppStore};
+window.qa={id,store:useAppStore,patch:patch=>useAppStore.setState(s=>({sessions:{...s.sessions,[id]:{...s.sessions[id],...patch}}}))};
+const git={overview:{ok:true,hasRepo:true,repoRoot:'/tmp',branch:'feature/usage',totalChanges:2,insertions:42,deletions:8,hasUpstream:true,aheadCount:0,behindCount:0},refresh:async()=>{}};
 function Harness(){
  useEffect(subscribeAppPreferences,[]);
- return <AppearancePreferences><Tooltip.Provider><div style={{height:'100vh',display:'flex',flexDirection:'column',justifyContent:'flex-end',background:'var(--bg-primary)',color:'var(--text-primary)'}}><PromptInput sessionId={id}/></div></Tooltip.Provider></AppearancePreferences>;
+ const session=useAppStore(s=>s.sessions[id]);
+ const context={session,sessionId:id,contextKey:id,effectiveCwd:'/tmp',projectCwd:'/tmp'};
+ return <AppearancePreferences><Tooltip.Provider><EnvironmentPanelProvider><div style={{height:'100vh',display:'flex',flexDirection:'column',justifyContent:'space-between',padding:20,background:'var(--bg-primary)',color:'var(--text-primary)'}}>
+  <header className="flex justify-between items-center"><span>Usage indicator</span><EnvironmentHub context={context} git={git} onOpenProjectPanel={()=>{}}/></header>
+  <PromptInput sessionId={id}/></div></EnvironmentPanelProvider></Tooltip.Provider></AppearancePreferences>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 `;
@@ -79,16 +87,20 @@ app.whenReady().then(async()=>{
  const hover=async s=>{const p=await center(s);win.webContents.sendInputEvent({type:'mouseMove',...p});await delay(150);};
  const click=async s=>{const p=await center(s);win.webContents.sendInputEvent({type:'mouseMove',...p});win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p});await delay(200);};
 
- const chip='[aria-label="Wait for CI rerun to finish output"]',peek='[data-testid="background-task-peek"]';
+ const hub='[aria-label="Open environment panel"]',peek='[data-testid="background-task-peek"]';
  const byText=t=>'document.evaluate('+JSON.stringify("//button[contains(., '"+t+"')]")+',document,null,9,null).singleNodeValue';
  const clickText=async t=>{const p=await js('(()=>{const r='+byText(t)+'.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()');win.webContents.sendInputEvent({type:'mouseMove',...p});win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p});await delay(200);};
  try{
-  await win.loadURL(process.env.QA_URL);await until('!!'+byText('Wait for CI rerun to finish'),'chips');
+  await win.loadURL(process.env.QA_URL);await until('!!document.querySelector('+JSON.stringify(hub)+')','Environment');
+  assert.equal(await js('!!'+byText('Wait for CI rerun to finish')),false,'no composer chips');
+  await click(hub);await until('!!'+byText('Wait for CI rerun to finish'),'background rows');
+  assert.equal(await js('document.body.innerText.includes("Subagents")'),false,'no duplicate agent');
+  await shot('list');
   assert.equal(await js('window.qaReads.length'),0,'nothing is read while the peek is closed');
   await clickText('Wait for CI rerun to finish');
   await until('!!document.querySelector('+JSON.stringify(peek)+')?.innerText.includes("Open CI run on GitHub")','peek opens with the run link');
   const text=await js('document.querySelector('+JSON.stringify(peek)+').innerText');
-  for(const part of ['$ gh pr checks 103 --watch','Running · 4m','CI/Test & Build (macOS)','BubbleBrainBB/Aegis · run 18842391207','Show in transcript','Stop'])assert(text.includes(part),'peek shows '+part);
+  for(const part of ['$ gh pr checks 103 --watch','Running','4m','CI/Test & Build (macOS)','BubbleBrainBB/Aegis · run 18842391207','Show in transcript','Stop'])assert(text.includes(part),'peek shows '+part);
   assert.equal((text.match(/Open /g)||[]).length,1,'job URLs of one run fold into one link');
   assert.equal(await js('document.querySelectorAll("[data-testid=background-task-output] > span").length'),5,'the output tail, trailing newline dropped');
   // It follows the output while open.
@@ -104,12 +116,26 @@ app.whenReady().then(async()=>{
   await js('qa.store.getState().setTheme("dark")');await until('document.documentElement.classList.contains("dark")','dark theme');
   await clickText('Wait for CI rerun to finish');await until('!!document.querySelector('+JSON.stringify(peek)+')','peek reopens');await delay(300);
   await shot('dark-open');
-  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
-  await until('!document.querySelector('+JSON.stringify(peek)+')','closed again');
-  // A subagent chip keeps opening its trace panel, with no peek.
   await clickText('Find where usage chips render');
+  await until('!!'+byText('Open subagent trace'),'agent details');await shot('agent');
+  assert.equal(await js('document.querySelectorAll("[data-testid=background-task-peek]").length'),1,'switch replaces the command popup');
+  await clickText('Open subagent trace');
   assert.deepEqual(await js('window.qaPanels'),['toolu_a2'],'subagent opens its panel');
-  assert.equal(await js('!!document.querySelector('+JSON.stringify(peek)+')'),false,'no peek for a subagent');
+  await click(hub);await clickText('Wait for CI rerun to finish');await clickText('Stop');
+  assert.equal(await js('qaEvents.some(e=>e.type==="session.stopBackgroundTask")'),false);
+  await clickText('Confirm stop');
+  assert.deepEqual(await js('qaEvents.filter(e=>e.type==="session.stopBackgroundTask").map(e=>e.payload.taskId)'),['b1']);
+  await js('qa.patch({backgroundTasks:[]})');await until('!document.querySelector("section[aria-label=Background]")','empty section removed');
+  await js('qa.patch({provider:"kimi",backgroundTasks:[{taskId:"k1",taskType:"local_bash",description:"Kimi command"}]})');
+  await until('!!'+byText('Kimi command'),'Kimi row');const before=await js('qaReads.length');await clickText('Kimi command');
+  assert.equal(await js('!!'+byText('Stop')),false);assert.equal(await js('qaReads.length'),before);
+  await js('qa.store.setState({connected:false})');await until('document.body.innerText.includes("1 unknown")','disconnected');
+  await js('qa.store.setState({connected:true});qa.patch({provider:"codex",backgroundTasks:[],messages:[{type:"assistant",message:{content:[{type:"tool_use",name:"Bash",id:"c",input:{command:"npm run dev"},execution:{background:true}}]}}]})');
+  await until('document.body.innerText.includes("Reported")','Codex event');
+  assert.equal(await js('document.querySelector("section[aria-label=Background]").innerText.includes("running")'),false);
+  await js('qa.patch({provider:"deepseek",messages:[{type:"assistant",message:{content:[{type:"tool_use",name:"job_list",id:"j",input:{}}]}},{type:"user",message:{content:[{type:"tool_result",tool_use_id:"j",content:"bash-42 pending"}]}}]})');
+  await until('!!'+byText('Background jobs'),'DeepSeek snapshot');await clickText('Background jobs');
+  await until('document.body.innerText.includes("Last checked") && document.body.innerText.includes("bash-42 pending")','last query result');
   assert.deepEqual(errors,[]);console.log(JSON.stringify({ok:true,captures:process.env.QA_CAPTURE}));app.exit(0);
  }catch(error){console.error(error);await shot('failure');app.exit(1);}
 });

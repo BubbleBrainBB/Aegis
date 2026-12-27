@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, BrandGithub, Globe, Link, Terminal } from './icons';
+import { Popover } from '@base-ui-components/react/popover';
+import { ArrowUpRight, BrandGithub, Globe, Link, X } from './icons';
+import { PROVIDERS } from '../utils/provider';
+import { getToolSummary } from '../utils/tool-summary';
+import type { SessionView } from '../types';
+import type { BackgroundRow } from './BackgroundTasksControl';
 import { useAppStore } from '../store/useAppStore';
 import { findToolCallMessage } from '../utils/tool-call-lookup';
 import { getMessageContentBlocks, normalizeToolUseBlock } from '../utils/message-content';
@@ -11,17 +16,10 @@ import {
   type BackgroundTaskLink,
   type BackgroundTaskOutput,
 } from '../../shared/background-task-output';
-import type { BackgroundTaskInfo } from '../../shared/types';
 
 /** Output lines the peek shows. */
 const TAIL_LINES = 6;
 const POLL_MS = 1000;
-
-/** When the renderer first saw each task: the start time when the call's isn't known. */
-const firstSeen = new Map<string, number>();
-export function noteBackgroundTaskSeen(taskId: string): void {
-  if (!firstSeen.has(taskId)) firstSeen.set(taskId, Date.now());
-}
 
 export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -31,26 +29,11 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-/** The command a background Bash call runs, and when the call was made. */
-function useTaskCall(sessionId: string, toolUseId: string | undefined) {
-  const messages = useAppStore((state) => state.sessions[sessionId]?.messages);
-  return useMemo(() => {
-    if (!toolUseId || !messages) return { command: undefined, startedAt: undefined };
-    const message = findToolCallMessage(messages, toolUseId);
-    if (!message) return { command: undefined, startedAt: undefined };
-    const block = getMessageContentBlocks(message)
-      .map((item) => normalizeToolUseBlock(item))
-      .find((item) => item?.id === toolUseId);
-    const command = typeof block?.input.command === 'string' ? block.input.command : undefined;
-    const startedAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt) ? message.createdAt : undefined;
-    return { command, startedAt };
-  }, [messages, toolUseId]);
-}
-
 /** The output tail, read again every second while the peek is open. */
-function useTaskOutput(sessionId: string, taskId: string) {
+function useTaskOutput(sessionId: string, taskId?: string) {
   const [output, setOutput] = useState<BackgroundTaskOutput | null | undefined>(undefined);
   useEffect(() => {
+    if (!taskId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
@@ -69,15 +52,6 @@ function useTaskOutput(sessionId: string, taskId: string) {
     };
   }, [sessionId, taskId]);
   return output;
-}
-
-function useNow(intervalMs: number) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
 }
 
 function openLink(sessionId: string, link: BackgroundTaskLink) {
@@ -100,64 +74,85 @@ function LinkIcon({ kind }: { kind: BackgroundTaskLink['kind'] }) {
   return <Link className={className} aria-hidden="true" />;
 }
 
-/**
- * A running background command at a glance: what it runs, the last lines of
- * its output, and the links in that output (a CI run, a dev server).
- */
 export function BackgroundTaskPeek({
-  sessionId,
-  task,
-  stopping,
-  onStop,
-  onShowInTranscript,
+  session, task, live, elapsed, kind, icon, stopping, onStop, onTrace, onShowInTranscript,
 }: {
-  sessionId: string;
-  task: BackgroundTaskInfo;
+  session: SessionView;
+  task: BackgroundRow;
+  live: boolean;
+  elapsed?: string;
+  kind: string;
+  icon: React.ReactNode;
   stopping: boolean;
-  onStop: () => void;
+  onStop?: () => void;
+  onTrace?: () => void;
   onShowInTranscript?: () => void;
 }) {
-  const { command, startedAt } = useTaskCall(sessionId, task.toolUseId);
-  const output = useTaskOutput(sessionId, task.taskId);
-  const now = useNow(1000);
-  const started = startedAt ?? firstSeen.get(task.taskId);
+  const [confirm, setConfirm] = useState(false);
+  const sessionId = session.id;
+  const agent = task.taskType === 'local_agent';
+  const { input, activity } = useMemo(() => {
+    const message = task.toolUseId && findToolCallMessage(session.messages, task.toolUseId);
+    const input = message ? getMessageContentBlocks(message).map(normalizeToolUseBlock)
+      .find(block => block?.id === task.toolUseId)?.input : undefined;
+    const activity = agent && task.toolUseId ? session.messages.filter(m => m.parentToolUseId === task.toolUseId)
+      .flatMap(m => getMessageContentBlocks(m).map(normalizeToolUseBlock)).filter(block => !!block).slice(-2)
+      .map(block => getToolSummary(block.name, block.input) || block.name) : [];
+    return { input, activity };
+  }, [session.messages, task.toolUseId, agent]);
+  const command = typeof input?.command === 'string' ? input.command : undefined;
+  const shell = task.taskType === 'local_bash';
+  const canRead = shell && live && session.provider === 'claude';
+  const output = useTaskOutput(sessionId, canRead ? task.taskId : undefined);
   const lines = output ? outputTailLines(output.text, TAIL_LINES) : [];
   const links = useMemo(
     () => backgroundTaskLinks({ command, output: output?.text, repo: output?.repo }),
     [command, output?.text, output?.repo]
   );
-  const status = stopping ? 'Stopping…' : started ? `Running · ${formatElapsed(now - started)}` : 'Running';
+  const status = task.report ?? (!live ? 'Unknown' : stopping ? 'Stopping…' : 'Running');
+  const provider = PROVIDERS.find(p => p.id === session.provider)?.label ?? session.provider;
 
   return (
-    <div className="flex flex-col gap-2 px-3 pb-2 pt-3 text-[13px]" data-testid="background-task-peek">
+    <div className="flex flex-col gap-2 px-3.5 pb-2 pt-3 text-[12px] text-[var(--text-secondary)]" data-testid="background-task-peek">
       <div className="flex min-w-0 items-center gap-2">
-        <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-        <span className="truncate font-medium text-[var(--text-primary)]">{task.description}</span>
-        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-[var(--text-muted)]">{status}</span>
+        {icon}
+        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]" title={task.description}>{task.description}</span>
+        <Popover.Close aria-label="Close details" className="ml-auto shrink-0 rounded p-1 hover:bg-[var(--sidebar-item-hover)]"><X className="h-3.5 w-3.5" /></Popover.Close>
       </div>
+      <div className="flex gap-1 border-b border-[var(--border)] pb-2 text-[11px] text-[var(--text-muted)]">
+        <span className={live ? 'text-[var(--accent)]' : ''}>{status}</span> · {provider} · {kind}
+        <span className="ml-auto tabular-nums">{elapsed}</span>
+      </div>
+      {agent && <>
+        <strong>{task.subagentType || String(input?.subagent_type || 'Subagent')}</strong>
+        {typeof input?.prompt === 'string' && <p className="line-clamp-3 break-words">{input.prompt}</p>}
+        {activity.map((entry, i) => <div key={i} className="truncate" title={entry}>{entry}</div>)}
+        {onTrace && <button type="button" className="self-start text-[var(--accent)] hover:underline" onClick={onTrace}>↗ Open subagent trace</button>}
+      </>}
+      {task.result && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px]">{task.result}</pre>}
       {command ? (
-        <div className="truncate font-mono text-[11.5px] text-[var(--text-secondary)]" title={command}>
+        <div className="truncate rounded-md bg-[var(--bg-secondary)] p-2 font-mono text-[11.5px]" title={command}>
           $ {command}
         </div>
       ) : null}
-      <div
-        className="flex min-h-[34px] flex-col justify-center overflow-hidden rounded-lg bg-[var(--bg-secondary)] px-2.5 py-2 font-mono text-[11px] leading-[17px] text-[var(--text-secondary)]"
+      {shell && !task.report && <div
+        className="scrollbar-slim flex flex-col overflow-x-auto px-1 font-mono text-[11px] leading-[17px]"
         data-testid="background-task-output"
       >
-        {output === undefined ? (
-          <span className="text-[var(--text-muted)]">Reading output…</span>
-        ) : output === null ? (
+        {!canRead && !output || output === null ? (
           <span className="text-[var(--text-muted)]">Output isn't available for this task</span>
+        ) : output === undefined ? (
+          <span className="text-[var(--text-muted)]">Reading output…</span>
         ) : lines.length === 0 ? (
           <span className="text-[var(--text-muted)]">No output yet</span>
         ) : (
           lines.map((line, index) => (
-            <span key={index} className="overflow-hidden text-ellipsis whitespace-pre">
+            <span key={index} className="whitespace-pre">
               {line || ' '}
             </span>
           ))
         )}
-      </div>
+      </div>}
       {links.map((link) => (
         <button
           key={link.url}
@@ -167,13 +162,14 @@ export function BackgroundTaskPeek({
           className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-tertiary)]"
         >
           <LinkIcon kind={link.kind} />
-          <span className="shrink-0">{link.label}</span>
-          {link.detail ? <span className="min-w-0 truncate text-[12px] text-[var(--text-muted)]">{link.detail}</span> : null}
+          <span className="min-w-0 truncate">{link.label}
+            {link.detail && <span className="block truncate text-[11px] text-[var(--text-muted)]">{link.detail}</span>}
+          </span>
           <ArrowUpRight className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
         </button>
       ))}
-      <div className="flex items-center gap-1.5 border-t border-[var(--border)] pt-1.5 text-[12.5px] text-[var(--text-secondary)]">
-        {onShowInTranscript ? (
+      {(onShowInTranscript || onStop) && <div className="flex items-center gap-1.5 border-t border-[var(--border)] pt-1.5 text-[12px] text-[var(--accent)]">
+        {confirm && onStop ? <button type="button" onClick={() => setConfirm(false)}>Cancel</button> : onShowInTranscript ? (
           <button
             type="button"
             onClick={onShowInTranscript}
@@ -182,15 +178,15 @@ export function BackgroundTaskPeek({
             Show in transcript
           </button>
         ) : null}
-        <button
+        {onStop && <button
           type="button"
-          onClick={onStop}
+          onClick={() => { if (confirm) onStop(); setConfirm(!confirm); }}
           disabled={stopping}
-          className="ml-auto rounded-md px-2 py-0.5 transition-colors hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          className="ml-auto rounded-md px-2 py-0.5 text-[var(--error)] hover:bg-[var(--bg-tertiary)] disabled:opacity-50"
         >
-          Stop
-        </button>
-      </div>
+          {stopping ? 'Stopping…' : confirm ? 'Confirm stop' : 'Stop'}
+        </button>}
+      </div>}
     </div>
   );
 }

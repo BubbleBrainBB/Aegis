@@ -1810,8 +1810,8 @@ export function PromptInput({
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
       <div className="mx-auto max-w-[var(--chat-column-width)]">
-        {activeSession?.backgroundTasks?.length ? (
-          <BackgroundTasksControl sessionId={activeSession.id} tasks={activeSession.backgroundTasks} />
+        {isMainBotConversation && activeSession?.backgroundTasks?.length ? (
+          <BackgroundTasksControl key={activeSession.id} session={activeSession} tasks={activeSession.backgroundTasks} />
         ) : null}
         {queuedMessages.length > 0 ? (
           // Codex-Desktop-style queue bar: a card tucked BEHIND the composer

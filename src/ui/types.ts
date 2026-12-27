@@ -430,8 +430,8 @@ export interface SessionView {
   latestClaudeModelUsage?: import('../shared/types').LatestClaudeModelUsage;
   /** Claude Code's own context window usage after the latest turn (live only). */
   claudeContextUsage?: import('../shared/types').ClaudeContextUsage;
-  /** Claude's running background tasks, each stoppable on its own (live only). */
-  backgroundTasks?: import('../shared/types').BackgroundTaskInfo[];
+  /** Live provider snapshot, with a renderer timestamp for tasks without a loaded call. */
+  backgroundTasks?: (import('../shared/types').BackgroundTaskInfo & { firstSeenAt?: number })[];
   messages: import('../shared/types').StreamMessage[];
   /**
    * Prompts sent into a busy Claude runner that the CLI has not read yet

@@ -28,6 +28,7 @@ import { EnvironmentComputerUseSection, environmentHasComputerUseSection } from 
 import { useAppStore } from '../../store/useAppStore';
 import { deriveSubagentSummaries } from '../../utils/subagent-registry';
 import { SubagentAvatar } from '../SubagentAvatar';
+import { backgroundRows, BackgroundTasksControl } from '../BackgroundTasksControl';
 import { Users, Paperclip } from '../icons';
 import type { Attachment } from '../../types';
 import { SourceRow } from '../SessionSourcesPanel';
@@ -332,7 +333,14 @@ export function EnvironmentHub({
   const previewSessionId = useAppStore((s) => s.computerUsePreviewSessionId);
   const previewOpen = Boolean(context.sessionId) && previewSessionId === context.sessionId;
   const knownNonGit = !context.unavailableReason && !overview.hasRepo && (overview.error === 'not-a-repo' || overview.ok);
-  const subagents = useMemo(() => context.session ? deriveSubagentSummaries(context.session.messages) : [], [context.session?.messages]);
+  const tasks = useMemo(() => backgroundRows(context.session), [context.session?.messages, context.session?.backgroundTasks, context.session?.provider]);
+  const connected = useAppStore(state => state.connected);
+  const running = connected ? context.session?.backgroundTasks?.length ?? 0 : 0;
+  const subagents = useMemo(() => {
+    if (!context.session) return [];
+    const backgroundIds = new Set(tasks.filter(task => task.taskType === 'local_agent').map(task => task.toolUseId));
+    return deriveSubagentSummaries(context.session.messages).filter(agent => !backgroundIds.has(agent.id));
+  }, [context.session?.messages, tasks]);
   const hasComputerUse = environmentHasComputerUseSection(context.session);
 
 
@@ -372,7 +380,7 @@ export function EnvironmentHub({
   // A chat without a project always has its outputs and sources to show.
   const chatSession = !context.unavailableReason && context.session?.isChat ? context.session : null;
   const bot = useBotOfSession(context.sessionId);
-  const available = Boolean(chatSession) || Boolean(bot) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
+  const available = tasks.length > 0 || Boolean(chatSession) || Boolean(bot) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
   const setRequested = layout?.setRequested;
   useLayoutEffect(() => {
     setRequested?.(available && dockedOpen);
@@ -401,6 +409,9 @@ export function EnvironmentHub({
   // sections remain available independently when they contain information.
   if (!available || isMainBot) return null;
 
+  const background = context.session && tasks.length > 0 ? (
+    <BackgroundTasksControl key={context.session.id} session={context.session} tasks={tasks} onNavigate={() => setOpen(false)} />
+  ) : null;
   const card = open ? (
         <div
           ref={panelRef}
@@ -412,6 +423,7 @@ export function EnvironmentHub({
             {!bot && context.sessionId ? <EnvironmentBotTaskSection sessionId={context.sessionId} onNavigate={() => setOpen(false)} /> : null}
             {chatSession ? <>
               <EnvironmentChatSection session={chatSession} open={open} onOpenSources={onOpenSources} onNavigate={() => setOpen(false)} />
+              {background}
               <EnvironmentComputerUseSection
                 session={context.session}
                 sessionId={context.sessionId}
@@ -508,6 +520,7 @@ export function EnvironmentHub({
               )}
             </div>
             </> : null}
+            {background}
             {(sources.length > 0 || sourcesError) && onOpenSources ? (
               <section className="environment-summary-section" aria-label="Sources">
                 <div className="px-2 text-[11px] font-medium text-[var(--text-muted)]">Sources</div>
@@ -545,11 +558,12 @@ export function EnvironmentHub({
             ? 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]'
         }`}
-        title="Environment"
+        title={!open && running ? `Environment · ${running} running` : 'Environment'}
         aria-label="Open environment panel"
         aria-expanded={open}
       >
         <EnvironmentListIcon />
+        {!open && running > 0 && <span aria-hidden="true" className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
       </button>
       {pinnedMode && layout?.surface ? createPortal(card, layout.surface) : card}
     </div>
