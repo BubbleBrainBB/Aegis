@@ -434,6 +434,85 @@ async function main() {
   useSidebarViewStore.setState({ layout: 'list', properties: ['date'] });
   assert.doesNotMatch(renderTasks(), /data-task-provider|data-task-bot|Handoff:/);
 
+  // --- 10. List filters that match nothing leave one line -------------------
+  const { useSessionOrganizationStore } = await import('../../src/ui/store/useSessionOrganizationStore');
+  useBotStore.setState({ loaded: true, bots: [], tasks: [] });
+  useFollowUpStore.setState({ loaded: true, proposals: {} });
+  useAppStore.setState({
+    sessions: Object.fromEntries([
+      makeSession('busy', 'Running in coworker', 'coworker', { status: 'running' }),
+      makeSession('quiet', 'Finished in the daily', 'CloudFlare-AI-Insight-Daily', { runtimeNotice: 'completed' }),
+      makeSession('filed', 'Archived in the daily', 'CloudFlare-AI-Insight-Daily', { runtimeNotice: 'completed' }),
+    ]),
+  });
+  useSessionOrganizationStore.setState({
+    sessions: { filed: { archived: true } },
+    sections: [{ id: 'later', name: 'Later' }],
+    projectSources: {},
+  } as unknown as ReturnType<typeof useSessionOrganizationStore.getState>);
+  const plainView = { ...DEFAULT_SIDEBAR_VIEW, taskFilter: 'all' as const, project: null, projectTabs: [] };
+  const noMatch = { taskFilter: 'running' as const, project: '/projects/CloudFlare-AI-Insight-Daily' };
+  const archivedEntry = />Archived<\/button>/;
+  const emptyLine = /<div[^>]*data-task-empty-filtered[^>]*><p[^>]*>No tasks match these filters\.<\/p><\/div>/;
+  for (const display of [
+    { groupBy: 'none' as const },
+    { groupBy: 'state' as const, showEmptyGroups: true },
+    { groupBy: 'project' as const, showEmptyGroups: true },
+  ]) {
+    const label = `list grouped by ${display.groupBy}`;
+    useSidebarViewStore.setState({ ...plainView, ...display, ...noMatch });
+    const html = renderTasks();
+    assert.match(html, emptyLine, `${label}: the empty state is the one line`);
+    assert.doesNotMatch(html, /data-task-empty-clear|Clear filters|without changing Display options/, `${label}: no Clear filters button or caption`);
+    assert.doesNotMatch(html, archivedEntry, `${label}: no Archived entry under the line`);
+    assert.doesNotMatch(html, /data-task-group=|data-session-id=|>Later<|No tasks yet/, `${label}: no group or section headings over nothing`);
+  }
+  // Still one line in the archived list, which keeps its way back.
+  useSidebarViewStore.setState({ ...plainView, ...noMatch, status: 'archived' });
+  assert.match(renderTasks(), emptyLine);
+  assert.match(renderTasks(), />Back to active tasks<\/button>/);
+  // Filters with matches, and no filters at all, keep the Archived entry.
+  useSidebarViewStore.setState({ ...plainView, taskFilter: 'running' });
+  const matched = renderTasks();
+  assert.match(matched, /data-session-id="busy"/);
+  assert.match(matched, archivedEntry, 'a filtered list with rows keeps the Archived entry');
+  assert.match(matched, /data-task-hidden-clear/, 'and its hidden-tasks footer');
+  assert.doesNotMatch(matched, /data-task-empty-filtered/);
+  useSidebarViewStore.setState({ ...plainView, groupBy: 'project' });
+  const unfilteredList = renderTasks();
+  assert.match(unfilteredList, archivedEntry, 'the unfiltered list keeps the Archived entry');
+  assert.match(unfilteredList, />Later<[\s\S]*No tasks yet/, 'and its empty sections');
+  // The board is the same one line, with or without empty columns asked for.
+  for (const display of [
+    { groupBy: 'none' as const },
+    { groupBy: 'state' as const, showEmptyGroups: true },
+    { groupBy: 'project' as const, subGroupBy: 'state' as const, showEmptyGroups: true },
+  ]) {
+    const label = `board grouped by ${display.groupBy}`;
+    useSidebarViewStore.setState({ ...plainView, layout: 'board', ...display, ...noMatch });
+    const html = renderTasks();
+    assert.match(html, emptyLine, `${label}: the empty state is the one line`);
+    assert.doesNotMatch(html, /data-task-empty-clear|Clear filters|without changing Display options/, `${label}: no Clear filters button or caption`);
+    assert.doesNotMatch(html, archivedEntry, `${label}: no Archived entry under the line`);
+    assert.doesNotMatch(html, /data-task-board|data-task-column=|data-task-subgroup=|data-session-id=/, `${label}: no columns over nothing`);
+    assert.match(html, /data-filter-remove="state"[\s\S]*data-filter-remove="project"[\s\S]*data-task-filter-add[\s\S]*data-task-filter-clear/, `${label}: chips, + and Clear all stay`);
+  }
+  useSidebarViewStore.setState({ ...plainView, layout: 'board', ...noMatch, status: 'archived' });
+  assert.match(renderTasks(), emptyLine);
+  assert.match(renderTasks(), />Back to active tasks<\/button>/, 'the archived board keeps its way back');
+  // A board with matches, and one with no filters, are boards as before.
+  useSidebarViewStore.setState({ ...plainView, layout: 'board', taskFilter: 'running' });
+  const matchedBoard = renderTasks();
+  assert.match(matchedBoard, /data-task-board/);
+  assert.match(matchedBoard, /data-task-column="state:running"[\s\S]*data-session-id="busy"/);
+  assert.doesNotMatch(matchedBoard, /data-task-empty-filtered/);
+  useSidebarViewStore.setState({ ...plainView, layout: 'board', showEmptyGroups: true });
+  const plainBoard = renderTasks();
+  assert.equal((plainBoard.match(/data-task-column=/g) ?? []).length, 4, 'an unfiltered board with empty columns shows all four states');
+  assert.match(plainBoard, /data-session-id="busy"[\s\S]*data-session-id="quiet"/);
+  assert.doesNotMatch(plainBoard, /data-task-empty-filtered|data-session-id="filed"/);
+  useSidebarViewStore.setState(plainView);
+
   console.log('PASS: My Tasks filter controls, shortcuts, ratios, empty recovery, Display and list bot avatars');
 }
 
