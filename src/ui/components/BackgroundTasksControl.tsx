@@ -89,7 +89,7 @@ export function backgroundRows(session: SessionView | null): BackgroundRow[] {
 export function BackgroundTasksControl({ session, tasks, onNavigate }: {
   session: SessionView;
   tasks: BackgroundRow[];
-  onNavigate?: () => void;
+  onNavigate: () => void;
 }) {
   const connected = useAppStore(state => state.connected);
   const [expanded, setExpanded] = useState(true);
@@ -122,15 +122,15 @@ export function BackgroundTasksControl({ session, tasks, onNavigate }: {
 }
 
 function TaskRow({ session, task, elapsed, live, onNavigate }: {
-  session: SessionView; task: BackgroundRow; elapsed?: string; live: boolean; onNavigate?: () => void;
+  session: SessionView; task: BackgroundRow; elapsed?: string; live: boolean; onNavigate: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const id = task.toolUseId || task.taskId;
   const navigate = (trace: boolean) => {
     setOpen(false);
+    onNavigate();
     openBackgroundTaskDetail(session.id, trace ? task : { toolUseId: task.toolUseId });
-    onNavigate?.();
   };
   const canControl = live && session.provider === 'claude';
   return (
@@ -144,7 +144,7 @@ function TaskRow({ session, task, elapsed, live, onNavigate }: {
         {live && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner side={onNavigate ? 'left' : 'top'} align="start" sideOffset={16} collisionAvoidance={{ side: 'shift' }} className="z-[9999]">
+        <Popover.Positioner side="left" align="start" sideOffset={16} collisionAvoidance={{ side: 'shift' }} className="z-[9999]">
           <Popover.Popup data-environment-hub-layer aria-label={task.description}
             className="popover-surface scrollbar-slim max-h-[calc(100vh-32px)] w-[316px] max-w-[calc(100vw-32px)] overflow-y-auto text-left font-normal tracking-normal">
             <BackgroundTaskPeek session={session} task={task} elapsed={elapsed} live={live} stopping={stopping}

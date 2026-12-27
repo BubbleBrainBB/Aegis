@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom';
+import { Popover } from '@base-ui-components/react/popover';
 import { useEnvironmentPanelLayout } from './EnvironmentPanelLayout';
 import { useAppPreferences } from '../../store/useAppPreferences';
 import { useEnvironmentPanelStore } from '../../store/useEnvironmentPanelStore';
@@ -18,8 +19,9 @@ import {
 } from '../icons';
 import { SessionWorkspaceControl } from '../ChatPane';
 import type { EnvironmentEditorLauncher, GitPatchScope } from '../../../shared/types';
-import type { ActiveEnvironmentContext } from './useActiveEnvironmentContext';
-import type { GitEnvironmentState } from './useGitEnvironment';
+import { useSessionEnvironmentContext, type ActiveEnvironmentContext } from './useActiveEnvironmentContext';
+import { useGitEnvironment, type GitEnvironmentState } from './useGitEnvironment';
+import { buildWorkspaceReviewSelection } from '../../utils/review-diff-selection';
 import { EnvironmentGitActionsSection } from './EnvironmentGitActionsSection';
 import { EnvironmentChatSection } from './EnvironmentChatSection';
 import { EnvironmentBotSection, EnvironmentBotTaskSection } from '../bots/EnvironmentBotSection';
@@ -284,6 +286,19 @@ export function EnvironmentEditorPicker({ context }: { context: ActiveEnvironmen
   );
 }
 
+/** A detached chat owns its workspace. Never fall back to the main pane's project. */
+export function DockEnvironmentHub({ sessionId }: { sessionId: string }) {
+  const context = useSessionEnvironmentContext(sessionId, 'dock', null);
+  const git = useGitEnvironment(context.unavailableReason || context.session?.isChat ? null : context.effectiveCwd, context.contextKey);
+  if (!context.session || context.isDraft) return null;
+  return <EnvironmentHub key={sessionId} context={context} git={git} onOpenProjectPanel={(view, scope) => {
+    const app = useAppStore.getState();
+    app.setActiveSession(sessionId);
+    if (view === 'changes' && scope) app.setReviewDiffSelection(buildWorkspaceReviewSelection(scope));
+    app.openRightUtilityTab(view === 'changes' ? 'review' : 'files');
+  }} />;
+}
+
 export function EnvironmentHub({
   context,
   git,
@@ -301,21 +316,25 @@ export function EnvironmentHub({
   onOpenSources?: (path: string | null) => void;
 }) {
   const prs = useSessionPullRequests(context, git);
-  // The main bot's conversation has no environment card and no way into one.
+  const detached = context.paneId === 'dock';
+  const [dockOpen, setDockOpen] = useState(false);
   const isMainBot = useAppStore(s => Boolean(context.sessionId) && s.mainBotSessionId === context.sessionId);
+  const tasks = useMemo(() => backgroundRows(context.session), [context.session?.messages, context.session?.backgroundTasks, context.session?.provider]);
   // A restored split pane can have an ID before the session list arrives.
-  const panelSessionId = context.session && !isMainBot ? context.sessionId : null;
+  const panelSessionId = context.session && (!isMainBot || tasks.length) ? context.sessionId : null;
   const overlayOpen = useEnvironmentPanelStore(s => !!panelSessionId && !!s.overlayBySession[panelSessionId]);
   const setOverlayOpen = useEnvironmentPanelStore(s => s.setOverlayOpen);
   const dockedClosed = useEnvironmentPanelStore(s => panelSessionId ? s.dockedClosedBySession[panelSessionId] : undefined);
   const dockedOpen = !!panelSessionId && !dockedClosed;
   const setDockedOpen = useEnvironmentPanelStore(s => s.setDockedOpen);
   const setOpen = (value: boolean) => {
-    if (context.sessionId) setOverlayOpen(context.sessionId, value);
+    if (detached) setDockOpen(value);
+    else if (context.sessionId) setOverlayOpen(context.sessionId, value);
   };
-  const layout = useEnvironmentPanelLayout();
+  const parentLayout = useEnvironmentPanelLayout();
+  const layout = detached ? null : parentLayout;
   const pinnedMode = !!layout?.surface && layout.mode !== 'overlay';
-  const open = pinnedMode ? dockedOpen && !!layout?.visible : overlayOpen;
+  const open = detached ? dockOpen : pinnedMode ? dockedOpen && !!layout?.visible : overlayOpen;
   const toggle = () => {
     if (!pinnedMode) { setOpen(!overlayOpen); return; }
     if (context.sessionId) setDockedOpen(context.sessionId, !open);
@@ -332,8 +351,7 @@ export function EnvironmentHub({
   const changesIncomplete = overview.changesIncomplete === true;
   const previewSessionId = useAppStore((s) => s.computerUsePreviewSessionId);
   const previewOpen = Boolean(context.sessionId) && previewSessionId === context.sessionId;
-  const knownNonGit = !context.unavailableReason && !overview.hasRepo && (overview.error === 'not-a-repo' || overview.ok);
-  const tasks = useMemo(() => backgroundRows(context.session), [context.session?.messages, context.session?.backgroundTasks, context.session?.provider]);
+  const knownNonGit = (detached && !!context.unavailableReason) || (!context.unavailableReason && !overview.hasRepo && (overview.error === 'not-a-repo' || overview.ok));
   const connected = useAppStore(state => state.connected);
   const running = connected ? context.session?.backgroundTasks?.length ?? 0 : 0;
   const subagents = useMemo(() => {
@@ -345,7 +363,7 @@ export function EnvironmentHub({
 
 
   useEffect(() => {
-    if (!open || pinnedMode) return;
+    if (!open || pinnedMode || detached) return;
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -369,18 +387,18 @@ export function EnvironmentHub({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, pinnedMode, context.sessionId, setOverlayOpen, layout?.surface]);
+  }, [open, pinnedMode, detached, context.sessionId, setOverlayOpen, layout?.surface]);
 
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMainBot) return;
     void git.refresh({ force: false });
-  }, [context.contextKey, open, git.refresh]);
+  }, [context.contextKey, open, isMainBot, git.refresh]);
 
   // A chat without a project always has its outputs and sources to show.
   const chatSession = !context.unavailableReason && context.session?.isChat ? context.session : null;
   const bot = useBotOfSession(context.sessionId);
-  const available = tasks.length > 0 || Boolean(chatSession) || Boolean(bot) || !(knownNonGit && !hasComputerUse && subagents.length === 0 && prs.items.length === 0 && !prs.error && !sources.length && !sourcesError);
+  const available = tasks.length > 0 || (!isMainBot && (Boolean(chatSession) || Boolean(bot) || !knownNonGit || hasComputerUse || subagents.length > 0 || prs.items.length > 0 || !!prs.error || sources.length > 0 || !!sourcesError));
   const setRequested = layout?.setRequested;
   useLayoutEffect(() => {
     setRequested?.(available && dockedOpen);
@@ -407,18 +425,24 @@ export function EnvironmentHub({
 
   // A plain directory has no Git environment to summarize. Other task
   // sections remain available independently when they contain information.
-  if (!available || isMainBot) return null;
+  if (!available) return null;
 
+  const navigateToSession = () => {
+    setOpen(false);
+    // Transcript and trace navigation resolve against the main chat.
+    if (detached && context.sessionId) useAppStore.getState().setActiveSession(context.sessionId);
+  };
   const background = context.session && tasks.length > 0 ? (
-    <BackgroundTasksControl key={context.session.id} session={context.session} tasks={tasks} onNavigate={() => setOpen(false)} />
+    <BackgroundTasksControl key={context.session.id} session={context.session} tasks={tasks} onNavigate={navigateToSession} />
   ) : null;
   const card = open ? (
         <div
           ref={panelRef}
           data-environment-panel={pinnedMode ? 'pinned' : 'overlay'}
-          className={`no-drag overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)] ${pinnedMode ? 'environment-panel-pinned' : 'absolute right-0 top-full z-[70] mt-1.5 max-h-[min(680px,calc(100vh-64px))] w-[300px] max-w-[calc(100vw-24px)]'}`}
+          className={`no-drag overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)] ${detached ? 'w-[300px] max-w-[calc(100vw-24px)]' : pinnedMode ? 'environment-panel-pinned' : 'absolute right-0 top-full z-[70] mt-1.5 max-h-[min(680px,calc(100vh-64px))] w-[300px] max-w-[calc(100vw-24px)]'}`}
         >
           <div className="scrollbar-slim max-h-[min(680px,calc(100vh-64px))] overflow-y-auto py-2.5">
+            {isMainBot ? background : <>
             {bot && context.session ? <EnvironmentBotSection bot={bot} session={context.session} open={open} onNavigate={() => setOpen(false)} /> : null}
             {!bot && context.sessionId ? <EnvironmentBotTaskSection sessionId={context.sessionId} onNavigate={() => setOpen(false)} /> : null}
             {chatSession ? <>
@@ -429,7 +453,7 @@ export function EnvironmentHub({
                 sessionId={context.sessionId}
                 previewOpen={previewOpen}
               />
-              <EnvironmentSubagentSection session={context.session} summaries={subagents} onNavigate={() => setOpen(false)} />
+              <EnvironmentSubagentSection session={context.session} summaries={subagents} onNavigate={navigateToSession} />
             </> : <>
             {!knownNonGit ? <>
             <div className="flex items-center gap-2 px-3.5 pb-1">
@@ -531,7 +555,7 @@ export function EnvironmentHub({
                 </button>
               </section>
             ) : null}
-            {!context.unavailableReason ? (
+            {!context.unavailableReason || detached ? (
               <>
                 <EnvironmentPullRequestsSection prs={prs} />
                 <EnvironmentComputerUseSection
@@ -539,20 +563,20 @@ export function EnvironmentHub({
                   sessionId={context.sessionId}
                   previewOpen={previewOpen}
                 />
-                <EnvironmentSubagentSection session={context.session} summaries={subagents} onNavigate={() => setOpen(false)} />
+                <EnvironmentSubagentSection session={context.session} summaries={subagents} onNavigate={navigateToSession} />
               </>
             ) : null}
+            </>}
             </>}
           </div>
         </div>
   ) : null;
 
-  return (
-    <div className="relative">
+  const trigger = (
       <button
         ref={triggerRef}
         type="button"
-        onClick={toggle}
+        onClick={detached ? undefined : toggle}
         className={`no-drag relative inline-flex h-7 w-7 items-center justify-center rounded-lg text-[11px] font-medium transition-colors ${
           open
             ? 'bg-[var(--sidebar-item-active)] text-[var(--text-primary)]'
@@ -565,6 +589,23 @@ export function EnvironmentHub({
         <EnvironmentListIcon />
         {!open && running > 0 && <span aria-hidden="true" className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
       </button>
+  );
+  // Dock headers clip their children and can sit at the bottom of the window.
+  if (detached) return (
+    <Popover.Root open={dockOpen} onOpenChange={setDockOpen}>
+      <Popover.Trigger render={trigger} />
+      <Popover.Portal>
+        <Popover.Positioner align="end" sideOffset={6} className="z-[85]">
+          <Popover.Popup aria-label="Environment" className="outline-none" onPointerDown={event => event.stopPropagation()}>
+            {card}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+  return (
+    <div className="relative">
+      {trigger}
       {pinnedMode && layout?.surface ? createPortal(card, layout.surface) : card}
     </div>
   );
@@ -597,8 +638,8 @@ function EnvironmentSubagentSection({ session, summaries, onNavigate }: {
             key={s.id}
             type="button"
             onClick={() => {
-              openSubagentPanel(s.id);
               onNavigate();
+              openSubagentPanel(s.id);
             }}
             title={s.persona.functionalName}
             className="environment-summary-row"

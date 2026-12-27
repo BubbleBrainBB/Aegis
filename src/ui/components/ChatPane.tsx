@@ -2696,7 +2696,6 @@ export function ChatPane({
               {sessionId ? <ComputerUseGrantBadge sessionId={sessionId} grants={session?.computerUseGrants || []} /> : null}
               {!activePermissionRequest && !asyncQuestion && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
               <PromptInput sessionId={sessionId} approvalPending={!!(activePermissionRequest || asyncQuestion)}
-                composerSurface={isHostedPane || paneId.startsWith('page-dock:') ? 'dock' : 'chat'}
                 approvalPanel={<>
                   {activePermissionRequest && <ComposerPendingPermissionPanel request={activePermissionRequest}
                     pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />}

@@ -6,6 +6,7 @@ import type { AgentProvider, CodexModelConfig } from '../../types';
 import { pageChatAgent, pageCommentRequest, quotedPassage } from '../../utils/page-actions';
 import { ProviderIcon } from '../AgentModelPicker';
 import { ChatPane } from '../ChatPane';
+import { DockEnvironmentHub } from '../environment/EnvironmentHub';
 import { ExternalLink, MessageCircle, Minus, SquarePen } from '../icons';
 import { PromptInput } from '../PromptInput';
 
@@ -215,6 +216,7 @@ export function PageAgentDock({ page, codexModelConfig }: { page: PageInfo; code
           </span>
           {!isDraft ? (
             <>
+              {shown && <DockEnvironmentHub sessionId={session.id} />}
               <button type="button" className={ICON_BUTTON} aria-label="New chat" title="New chat" data-page-dock-new onClick={() => newDockSession(pageId)}>
                 <SquarePen className="h-3.5 w-3.5" strokeWidth={1.6} />
               </button>
@@ -227,7 +229,7 @@ export function PageAgentDock({ page, codexModelConfig }: { page: PageInfo; code
         {/* Tucked away, a conversation still takes what is sent to it through its composer; its messages are drawn only while it shows. */}
         {isDraft || !shown ? (
           <div className="aegis-page-dock-composer" data-page-dock-composer>
-            <PromptInput key={session.id} sessionId={session.id} composerSurface="dock" idlePlaceholder="Do anything" />
+            <PromptInput key={session.id} sessionId={session.id} idlePlaceholder="Do anything" />
           </div>
         ) : (
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-page-dock-chat>

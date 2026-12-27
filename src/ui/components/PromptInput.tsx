@@ -64,7 +64,6 @@ import {
   type PromptHistoryNav,
   type PromptHistoryStep,
 } from '../utils/prompt-history';
-import { BackgroundTasksControl } from './BackgroundTasksControl';
 import { ClaudeContextIndicator } from './ClaudeContextIndicator';
 import { CodexContextIndicator } from './CodexContextIndicator';
 import { OpenCodeContextIndicator } from './OpenCodeContextIndicator';
@@ -159,7 +158,7 @@ export function PromptInput({
   /** 'chat' is the bottom composer (large rounded pill, no tray). 'landing'
    * places the context controls (`footer`) above the input on an inset tray, matching
    * the new-thread first-entry composer. */
-  composerSurface?: 'chat' | 'landing' | 'dock';
+  composerSurface?: 'chat' | 'landing';
   /** Content rendered inside the inset tray, above the input (landing only) —
    * e.g. the project / branch context pills. */
   footer?: ReactNode;
@@ -1810,9 +1809,6 @@ export function PromptInput({
   return (
     <div className="bg-transparent" data-composer-empty={!prompt && !hasAttachments}>
       <div className="mx-auto max-w-[var(--chat-column-width)]">
-        {(isMainBotConversation || composerSurface === 'dock') && activeSession?.backgroundTasks?.length ? (
-          <BackgroundTasksControl key={activeSession.id} session={activeSession} tasks={activeSession.backgroundTasks} />
-        ) : null}
         {queuedMessages.length > 0 ? (
           // Codex-Desktop-style queue bar: a card tucked BEHIND the composer
           // (the composer's top edge overlaps its extra bottom padding), one

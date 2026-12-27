@@ -4,7 +4,7 @@ import { useAppStore } from '../../store/useAppStore';
 import type { ChatPaneId, SessionView } from '../../types';
 
 export interface ActiveEnvironmentContext {
-  paneId: ChatPaneId;
+  paneId: ChatPaneId | 'dock';
   paneLabel: string;
   sessionId: string | null;
   session: SessionView | null;
@@ -53,6 +53,10 @@ export function useActiveEnvironmentContext(): ActiveEnvironmentContext {
   const paneId = activePaneId || 'primary';
   const paneSessionId = paneId === 'secondary' ? secondaryPaneSessionId : primaryPaneSessionId;
   const sessionId = paneSessionId || activeSessionId || null;
+  return useSessionEnvironmentContext(sessionId, paneId, projectCwd);
+}
+
+export function useSessionEnvironmentContext(sessionId: string | null, paneId: ActiveEnvironmentContext['paneId'], projectCwd: string | null): ActiveEnvironmentContext {
   const session = useAppStore((s) => (sessionId ? s.sessions[sessionId] ?? null : null));
 
   return useMemo(() => {
@@ -74,7 +78,7 @@ export function useActiveEnvironmentContext(): ActiveEnvironmentContext {
 
     return {
       paneId,
-      paneLabel: paneLabelFor(paneId),
+      paneLabel: paneId === 'dock' ? 'Dock' : paneLabelFor(paneId),
       sessionId,
       session,
       title: session?.title || 'Untitled thread',

@@ -83,7 +83,7 @@ import { getSubagentPersona } from './utils/subagent-persona';
 import { WorkspaceHost } from './components/WorkspaceHost';
 import { ChatPane } from './components/ChatPane';
 import { useBrowserStateStore, type RememberedPage } from './store/useBrowserStateStore';
-import { EnvironmentHub } from './components/environment/EnvironmentHub';
+import { DockEnvironmentHub, EnvironmentHub } from './components/environment/EnvironmentHub';
 import { SessionSourcesPanel } from './components/SessionSourcesPanel';
 import { useSessionSources } from './hooks/useSessionSources';
 import {
@@ -1891,6 +1891,9 @@ function RightUtilityTabStrip({
   onToggleFullscreen: (() => void) | null;
 }) {
   const tabListRef = useRef<HTMLDivElement | null>(null);
+  const dockSessionId = activeTab?.startsWith('side-chat:') && !isSideChatPendingTab(activeTab)
+    ? getProjectUtilitySideChatSessionId(activeTab)
+    : getTaskTabSessionId(activeTab) ?? getWorkflowMemberSessionId(activeTab);
 
   useEffect(() => {
     if (!activeTab) return;
@@ -2017,6 +2020,7 @@ function RightUtilityTabStrip({
       <div className="min-w-4 flex-1 self-stretch" aria-hidden="true" />
 
       <div className="no-drag ml-1 flex h-full shrink-0 items-center gap-0.5">
+        {dockSessionId && activePanel && !chatTab?.active && <DockEnvironmentHub sessionId={dockSessionId} />}
         {activeTab?.startsWith('images:') && (
           <Suspense fallback={null}>
             <ImageStudioFileActions sessionId={activeTab.slice(7)} />
