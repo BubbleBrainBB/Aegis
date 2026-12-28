@@ -78,6 +78,8 @@ export class RemoteHostClient {
   private seq = 0;
   private held?: RemoteEvent[];
   state?: RemoteState;
+  /** Source timestamp sampled on authentication for legacy report lookups. */
+  serverOffsetMs = 0;
 
   constructor(private options: HostClientOptions) {
     this.invite = options.pairing.invite;
@@ -230,11 +232,13 @@ export class RemoteHostClient {
     const giveUp = setTimeout(() => channel.close(), PAIRING_TIMEOUT);
     const first = await channel.messages.next();
     clearTimeout(giveUp);
-    const hello = first.value as { type?: string; snapshot?: RemoteSnapshot; lan?: RemoteLan };
+    const hello = first.value as { type?: string; serverTime?: number; snapshot?: RemoteSnapshot; lan?: RemoteLan };
     if (hello?.type !== "authenticated") {
       if (this.invite || hello?.type === "auth-rejected") this.setStatus("rejected");
       return channel.close();
     }
+    const serverTime = hello.serverTime ?? hello.snapshot?.serverTime;
+    this.serverOffsetMs = Number.isFinite(serverTime) ? serverTime! - Date.now() : 0;
     this.invite = undefined;
     this.attempt = 0;
     this.channel = channel;

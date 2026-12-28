@@ -1,3 +1,5 @@
+import { RemotePicture, RemotePictures, ReportPictures, usePictureRoute, useRemoteDevice } from '../components/RemotePictures';
+import { picturePath } from '../../shared/remote/pictures';
 import { ImageStudioSessionContext, openImageStudio } from '../lib/image-studio';
 import { isValidElement, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
@@ -358,6 +360,15 @@ function useProjectFileNavigation(sessionOverride?: string | null) {
 }
 
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const route = usePictureRoute(src);
+  if (route && src && !/^https?:/i.test(src)) {
+    return route.length ? <RemotePictures items={route.map(p => ({ ...p, name: alt || p.name }))} />
+      : <span title={src}>{alt || src} · Image source unavailable</span>;
+  }
+  return <LocalMarkdownImage src={src} alt={alt} />;
+}
+
+function LocalMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const imageSessionId = useContext(ImageStudioSessionContext);
   const [resolvedImagePath, setResolvedImagePath] = useState<string | null>(null);
   const { cwd, roots, openProjectFile } = useProjectFileNavigation(imageSessionId);
@@ -499,6 +510,7 @@ function MarkdownAnchor({
   children: ReactNode;
 }) {
   const { cwd, roots, openProjectFile } = useProjectFileNavigation();
+  const route = usePictureRoute(href);
   const projectFile = getProjectFileLink(href, roots);
   const chatSessionId = useContext(DesignLinkSessionContext);
 
@@ -536,6 +548,11 @@ function MarkdownAnchor({
     }}><FileText className="md-file-link-icon" aria-hidden="true" /><span className="md-link-label">{children}</span></a>;
   }
 
+  if (route && (picturePath(href) || projectFile)) {
+    if (route.length === 1) return <RemotePicture picture={route[0]}>{children}</RemotePicture>;
+    if (route.length > 1) return <RemotePictures items={route} />;
+    return <span title={href}>{children} · Open on original device</span>;
+  }
   if (projectFile) {
     const showLine = shouldShowLineSuffix(children, projectFile.line);
     const isHtmlFile = isHtmlFilePath(projectFile.path);
@@ -598,6 +615,10 @@ function MarkdownAnchor({
 
 function InlineProjectFileCode({ projectFile }: { projectFile: ProjectFileLink }) {
   const { cwd, openProjectFile } = useProjectFileNavigation();
+  const route = usePictureRoute(projectFile.path);
+  if (route) {
+    return route?.length === 1 ? <RemotePicture picture={route[0]}>{projectFile.path}</RemotePicture> : <code>{projectFile.path}</code>;
+  }
   const isHtmlFile = isHtmlFilePath(projectFile.path);
   const title = projectFile.line
     ? `Open ${projectFile.path} at line ${projectFile.line}`
@@ -647,6 +668,10 @@ function InlineProjectFileCode({ projectFile }: { projectFile: ProjectFileLink }
 
 function InlinePathCode({ text }: { text: string }) {
   const [revealing, setRevealing] = useState(false);
+  const route = usePictureRoute(text);
+  if (route !== null) {
+    return route.length === 1 ? <RemotePicture picture={route[0]}>{text}</RemotePicture> : <code>{text}</code>;
+  }
 
   const handleReveal = async () => {
     setRevealing(true);
@@ -907,7 +932,10 @@ const components: Components = {
 const chatRemarkPlugins = [...markdownRemarkPlugins, remarkMermaidFences];
 
 function MDContentImpl({ content, className = '', allowHtml = false }: MDContentProps) {
+  const remote = useRemoteDevice();
+  const report = useContext(ReportPictures);
   const generatedMedia = useAppStore((state) => {
+    if (remote || report) return EMPTY_GENERATED_MEDIA;
     const session = state.activeSessionId ? state.sessions[state.activeSessionId] : null;
     return session ? extractGeneratedMediaFromMessages(session.messages) : EMPTY_GENERATED_MEDIA;
   });

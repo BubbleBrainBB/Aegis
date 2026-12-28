@@ -682,6 +682,8 @@ export interface WechatClipboardHtmlWriteResult {
 export type AttachmentKind = 'file' | 'image';
 
 export interface Attachment {
+  /** A mirrored prompt on the controlling Mac. Its path belongs to this task's host. */
+  remoteTaskId?: string;
   id: string;
   path: string;
   name: string;
@@ -1089,9 +1091,10 @@ export type ServerEvent =
   | { type: 'session.deleted'; payload: { sessionId: string } }
   | { type: 'session.pinned'; payload: { sessionId: string; pinned: boolean } }
   | { type: 'session.renamed'; payload: { sessionId: string; title: string; updatedAt: number } }
+  | { type: 'stream.task_pictures'; payload: { sessionId: string; createdAt: number; reportPictures: import('./remote/pictures').TaskPicture[] } }
   | {
       type: 'stream.user_prompt';
-      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
+      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; reportPictures?: import('./remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
         /** Sent into a busy runner: not stored until the CLI takes it (stream.prompt_started), or withdrawn. */
         deferred?: boolean };
     }
@@ -1201,6 +1204,8 @@ export type ServerEvent =
 export type WorkflowPromptKind = 'event' | 'task' | 'follow-up' | 'sub-session';
 
 export interface SessionStartPayload {
+  /** The first runner turn of a task started by a paired desktop. */
+  remotePictureOutbox?: boolean;
   /** For a task on another Mac: the choices it should run with there. */
   remoteSettings?: import('./remote/protocol').RemoteTaskSettings;
   /** The draft chat this start promotes; its browser pages move to the new id. */
@@ -1384,6 +1389,7 @@ export interface DesignSelectionRef {
 }
 
 export interface SessionContinuePayload {
+  reportPictures?: import('./remote/pictures').TaskPicture[] | null;
   sessionId: string;
   /** For a session on another Mac: the choices it should run with there. */
   remoteSettings?: import('./remote/protocol').RemoteTaskSettings;
@@ -2109,6 +2115,11 @@ export interface WithdrawnPrompt {
 }
 
 export type StreamMessageBase = {
+  reportSources?: { sessionId: string; device: string; before: number }[];
+  remotePictures?: import('./remote/pictures').TaskPicture[];
+  /** reportPictures uses null for a known local delivery, [] for a remote turn
+   * without usable images, and undefined for old history or turns without a remote lookup. */
+  reportPictures?: import('./remote/pictures').TaskPicture[] | null;
   createdAt?: number;
   agentId?: string | null;
   agentRunId?: string | null;

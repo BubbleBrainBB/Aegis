@@ -1,3 +1,4 @@
+import { RemotePictures, useRemoteDevice } from './RemotePictures';
 import { CompactionActivity } from './CompactionActivity';
 import { BackgroundTaskEndedRow } from './BackgroundTaskEndedRow';
 import { useWorkstreamDisclosure } from './WorkstreamDisclosureState';
@@ -566,6 +567,13 @@ function StageGenericDetail({ entries }: { entries: WorkstreamEntry[] }) {
 }
 
 function ComputerUseScreenshots({ refs }: { refs: NonNullable<ToolResultBlock['mediaRefs']> }) {
+  const source = useRemoteDevice();
+  if (source) return <RemotePictures items={refs.map(ref =>
+    ({ ...source, name: 'Screenshot', attachmentId: 'cu:' + ref.sha256 }))} />;
+  return <LocalComputerUseScreenshots refs={refs} />;
+}
+
+function LocalComputerUseScreenshots({ refs }: { refs: NonNullable<ToolResultBlock['mediaRefs']> }) {
   const [previews, setPreviews] = useState<Record<string, string | null>>({});
 
   useEffect(() => {

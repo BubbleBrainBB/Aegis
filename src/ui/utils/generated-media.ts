@@ -5,12 +5,13 @@ import {
   isMediaGenerationTool,
   mediaKindFromToolName,
   readGeneratedMediaFromToolInput,
-  type GeneratedMediaItem,
+  type GeneratedMediaItem as MediaItem,
 } from '../../shared/generated-media';
 import { getMessageContentBlocks } from './message-content';
 import { extractDeliveredMedia } from './deliver-assets';
 
-export type { GeneratedMediaItem, GeneratedMediaKind } from '../../shared/generated-media';
+export type GeneratedMediaItem = MediaItem & { remotePicture?: import('../../shared/remote/pictures').TaskPicture };
+export type { GeneratedMediaKind } from '../../shared/generated-media';
 export { getGeneratedMediaKind, isMediaGenerationTool } from '../../shared/generated-media';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,7 +52,9 @@ export function extractGeneratedMediaFromMessages(messages: StreamMessage[], opt
   const byIdentity = new Map<string, GeneratedMediaItem>();
   const toolMeta = new Map<string, { name: string; prompt?: string }>();
 
-  const addItem = (item: GeneratedMediaItem) => {
+  const addItem = (item: GeneratedMediaItem, message?: StreamMessage) => {
+    const remotePicture = message?.remotePictures?.find(p => p.path === item.path);
+    if (remotePicture) item = { ...item, remotePicture };
     const id = options?.identity === 'path' ? item.path : mediaIdentity(item.path);
     byIdentity.set(id, preferMediaItem(byIdentity.get(id), item));
   };
@@ -65,7 +68,7 @@ export function extractGeneratedMediaFromMessages(messages: StreamMessage[], opt
         : undefined;
       toolMeta.set(block.id, { name: block.name, prompt });
       for (const item of readGeneratedMediaFromToolInput(block.input)) {
-        addItem({ ...item, toolUseId: block.id, prompt: item.prompt || prompt });
+        addItem({ ...item, toolUseId: block.id, prompt: item.prompt || prompt }, message);
       }
     }
   }
@@ -74,7 +77,7 @@ export function extractGeneratedMediaFromMessages(messages: StreamMessage[], opt
   for (const message of messages) {
     if (message.type !== 'assistant') continue;
     for (const block of getMessageContentBlocks(message)) {
-      if (block.type === 'text' && block.text) extractDeliveredMedia(block.text).forEach(addItem);
+      if (block.type === 'text' && block.text) extractDeliveredMedia(block.text).forEach(item => addItem(item, message));
     }
   }
 
@@ -85,7 +88,7 @@ export function extractGeneratedMediaFromMessages(messages: StreamMessage[], opt
       const meta = toolMeta.get(block.tool_use_id);
       if (!meta || !isMediaGenerationTool(meta.name)) continue;
       for (const item of extractMediaPathsFromValue(block.content, mediaKindFromToolName(meta.name))) {
-        addItem({ ...item, toolUseId: block.tool_use_id, prompt: meta.prompt });
+        addItem({ ...item, toolUseId: block.tool_use_id, prompt: meta.prompt }, message);
       }
     }
   }

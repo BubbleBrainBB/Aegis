@@ -1,3 +1,5 @@
+import type { PictureClient, PictureConnection } from "./picture-client";
+import { messagePictures, remoteSteer, type PictureAction, type PictureResult, type TaskPicture } from "../../shared/remote/pictures";
 // Shows sessions from other Macs in this app's existing chat UI: their messages and
 // approvals become ordinary ServerEvents under a namespaced session id, and the
 // ClientEvents that act on those ids go back as commands to the Mac that owns them.
@@ -22,6 +24,7 @@ export interface SavedHosts {
   hosts: Array<Pairing & { lan?: RemoteLan }>;
 }
 export interface HostBridgeOptions {
+  pictures?: PictureClient;
   load(): SavedHosts;
   save(saved: SavedHosts): void;
   createIdentity(): Promise<{ privateKey: string; peerId: string }>;
@@ -63,6 +66,17 @@ interface Host {
 const OFFLINE_AFTER = 30000;
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const PLAN_APPROVE = "Approve and execute";
+
+function received(message: RemoteMessage, id: string, device: string): StreamMessage {
+  const raw = toMessage(message);
+  // Never forward routing metadata asserted by another peer.
+  const { reportPictures: _, remotePictures: __, reportSources: ___, ...clean } = raw;
+  if (clean.type === "user_prompt" && clean.attachments?.length) {
+    clean.attachments = clean.attachments.map(item => ({ ...item, remoteTaskId: id }));
+  }
+  const remotePictures = messagePictures(message, id, device);
+  return remotePictures.length || message.foreignPictures ? { ...clean, remotePictures } : clean;
+}
 
 function toMessage(message: RemoteMessage): StreamMessage {
   if (message.raw) return message.raw as StreamMessage;
@@ -153,6 +167,7 @@ export class RemoteHostBridge {
     }
     const key = hostKeyOf(pairing);
     this.hosts.get(key)?.client.close();
+    this.options.pictures?.clear(key);
     const host = this.attach(pairing);
     const { invite: _invite, expiresAt: _expiresAt, ...kept } = pairing;
     this.saved = { ...this.saved, hosts: [...this.saved.hosts.filter((h) => hostKeyOf(h) !== key), kept] };
@@ -164,6 +179,7 @@ export class RemoteHostBridge {
     if (!host) return;
     host.client.close();
     this.hosts.delete(key);
+    this.options.pictures?.clear(key);
     this.saved = { ...this.saved, hosts: this.saved.hosts.filter((h) => hostKeyOf(h) !== key) };
     this.options.save(this.saved);
     this.options.listChanged();
@@ -187,6 +203,7 @@ export class RemoteHostBridge {
         lan,
         events: {
           status: (status) => {
+            if (status === "revoked" || status === "rejected") this.options.pictures?.clear(key);
             if (status === "connected") host.downSince = undefined;
             else if (host.downSince === undefined) {
               host.downSince = Date.now();
@@ -354,6 +371,13 @@ export class RemoteHostBridge {
     this.options.listChanged();
   }
   private onState(host: Host, state: RemoteState, machineName?: string) {
+    const visible = new Set(state.sessions.map(s => s.id));
+    for (const id of host.statuses.keys()) {
+      if (!visible.has(id)) {
+        this.options.pictures?.clear(host.key, id);
+        host.statuses.delete(id);
+      }
+    }
     if (machineName) host.name = machineName;
     // A choice made here ends where that Mac has since said otherwise.
     for (const session of state.sessions) {
@@ -403,7 +427,7 @@ export class RemoteHostBridge {
         payload: {
           sessionId: id,
           status: (session?.status ?? "idle") as SessionInfo["status"],
-          messages: messages.map(toMessage),
+          messages: messages.map(m => received(m, id, host.name)),
           cursor: change.before != null ? String(change.before) : null,
           hasMore: change.before != null,
         },
@@ -411,7 +435,7 @@ export class RemoteHostBridge {
       return;
     }
     for (const message of messages) {
-      const raw = toMessage(message);
+      const raw = received(message, id, host.name);
       if (raw.type === "user_prompt") {
         // A prompt sent into the running turn, now read by the agent: it takes its place from where it waited.
         const waiting = host.steers.get(sessionId);
@@ -443,13 +467,21 @@ export class RemoteHostBridge {
     const target = this.resolve(id);
     if (!target) throw new Error("Unknown session");
     const page = await target.host.client.older(target.sessionId, Number(cursor));
-    return { messages: page.messages.map(toMessage), cursor: page.before != null ? String(page.before) : null, hasMore: page.before != null };
+    return { messages: page.messages.map(m => received(m, id, target.host.name)), cursor: page.before != null ? String(page.before) : null, hasMore: page.before != null };
   }
   /** Sends files to that Mac in chunks; a message can then refer to them by id. */
   private async upload(host: Host, attachments: Attachment[] | undefined): Promise<string[]> {
     const ids: string[] = [];
     for (const attachment of attachments ?? []) {
-      const data = await readFile(attachment.path);
+      // A retry of a remote prompt must never upload a controller-side namesake.
+      let data: Buffer;
+      if (attachment.remoteTaskId) {
+        if (this.resolve(attachment.remoteTaskId)?.host !== host || attachment.kind !== "image") throw new Error("FILE_UNAVAILABLE");
+        const original = await this.picture({ sessionId: attachment.remoteTaskId, device: host.name,
+          name: attachment.name, path: attachment.path, attachmentId: attachment.id }, "open");
+        if (!original.url) throw new Error(original.error || "FILE_UNAVAILABLE");
+        data = Buffer.from(original.url.split(",")[1], "base64");
+      } else data = await readFile(attachment.path);
       if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new Error("ATTACHMENT_TOO_LARGE");
       const uploadId = randomUUID();
       const total = Math.max(1, Math.ceil(data.byteLength / ATTACHMENT_CHUNK_BYTES));
@@ -564,12 +596,37 @@ export class RemoteHostBridge {
     const result = await host.client.command("stop", { sessionId, runId });
     return result.state === "completed" || result.error === "STALE_RUN" ? { ok: true } : { error: this.refusal(host, result) };
   }
+  async catalog(id: string, before: number) {
+    const target = this.resolve(id);
+    if (!target || !this.options.pictures) throw new Error("UNPAIRED");
+    return this.options.pictures.catalog(this.pictureConnection(target), before, target.host.name);
+  }
+  async picture(p: TaskPicture, action: PictureAction): Promise<PictureResult> {
+    const target = this.resolve(p.sessionId);
+    if (!target || !this.options.pictures) return { error: "UNPAIRED" };
+    return this.options.pictures.run(this.pictureConnection(target), p, action);
+  }
+  private pictureConnection({ host, sessionId }: { host: Host; sessionId: string }): PictureConnection {
+    return {
+      host: host.key, session: sessionId, serverOffsetMs: host.client.serverOffsetMs,
+      status: () => {
+        if (this.hosts.get(host.key) !== host || ["revoked", "rejected"].includes(host.client.status)) return "denied";
+        if (host.client.state && !host.client.state.sessions.some(s => s.id === sessionId)) return "denied";
+        if (host.client.status !== "connected") return "offline";
+        return host.client.state ? "online" : "offline";
+      },
+      request: (fields, timeout) => host.client.request(fields, timeout),
+    };
+  }
   /** The latest messages of a session on another Mac, oldest first. */
-  async read(id: string): Promise<Array<{ role: RemoteMessage["role"]; text: string }>> {
+  async read(id: string): Promise<Array<{ role: RemoteMessage["role"]; text: string; steer?: boolean; pictures?: TaskPicture[] }>> {
     const target = this.resolve(id);
     if (!target) throw new Error("This device is no longer connected.");
     const messages = await target.host.client.peek(target.sessionId);
-    return messages.filter((message) => !message.streaming).map((message) => ({ role: message.role, text: message.text }));
+    return messages.filter(m => !m.streaming).map(m => {
+      const pictures = messagePictures(m, id, target.host.name);
+      return { role: m.role, text: m.text, ...(remoteSteer(m) ? { steer: true } : {}), ...(pictures.length ? { pictures } : {}) };
+    });
   }
   /** A composer start for a project on another Mac. True when it was one. */
   private startTask(payload: SessionStartPayload): boolean {

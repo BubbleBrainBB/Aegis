@@ -1,3 +1,4 @@
+import { mainBotReportTitles } from "../main-bot";
 import type { StreamMessage } from "../types";
 import type { WorkflowRunView } from "../workflow";
 import type { RemoteMessage, RemoteWorkflow } from "./protocol";
@@ -11,7 +12,7 @@ const TEXT_LIMIT = 64000;
 const VALUE_LIMIT = 8000;
 const ARRAY_LIMIT = 200;
 const MESSAGE_BYTES = 192 * 1024;
-const DROPPED_KEYS = new Set(["signature", "encrypted_content", "directoryReferences"]);
+const DROPPED_KEYS = new Set(["signature", "encrypted_content", "directoryReferences", "reportPictures", "remotePictures", "reportSources"]);
 /** Pictures a tool result names: the phone shows them and asks the Mac for each by id. */
 const MEDIA_LIMIT = 20;
 const pick = (value: unknown, keys: string[]) => {
@@ -79,8 +80,9 @@ const roleOf = (message: StreamMessage): RemoteMessage["role"] =>
         ? "tool"
         : "system";
 
-export function projectMessages(messages: StreamMessage[]): RemoteMessage[] {
+export function projectMessages(messages: StreamMessage[], inline?: (data: string, mime: string, frames: string[]) => { id: string; name: string } | undefined): RemoteMessage[] {
   const result: RemoteMessage[] = [];
+  let foreignPictures = false;
   for (let index = 0; index < messages.length; index++) {
     const message = normalizeLegacyCodexReset(messages[index], messages[index - 1]);
     // Token deltas and provider bootstrap carry nothing the transcript shows.
@@ -91,6 +93,12 @@ export function projectMessages(messages: StreamMessage[]): RemoteMessage[] {
       ["init", "available_commands_update", "token_usage"].includes(message.subtype)
     )
       continue;
+    if (message.type === "user_prompt" && !message.steer) {
+      // No second-hop file delegation: do not let a translated answer on this
+      // host offer import of a namesake. Treat pre-marker reports conservatively.
+      foreignPictures = message.reportPictures != null || Boolean(message.reportSources?.length) ||
+        (message.reportPictures === undefined && message.workflowPrompt === "follow-up" && !!mainBotReportTitles(message.prompt));
+    }
     const id =
       ("uuid" in message && message.uuid) ||
       `${message.type}:${message.createdAt ?? 0}:${index}`;
@@ -101,7 +109,38 @@ export function projectMessages(messages: StreamMessage[]): RemoteMessage[] {
     let raw = sanitize(marked) as StreamMessage;
     if (JSON.stringify(raw).length > MESSAGE_BYTES)
       raw = sanitize(JSON.parse(JSON.stringify(raw, (k, v) => (typeof v === "string" ? trim(v, 1000) : v)))) as StreamMessage;
+    const inlinePictures: NonNullable<RemoteMessage['inlinePictures']> = [];
+    if (!foreignPictures && inline && (message.type === 'assistant' || message.type === 'user') && Array.isArray(message.message.content)) {
+      const projected = (raw as { message?: { content?: unknown[] } }).message?.content;
+      for (const [index, record] of message.message.content.slice(0, ARRAY_LIMIT).entries()) {
+        const block = record as { type: string; content?: unknown };
+        const nested = block.type === 'tool_result' && Array.isArray(block.content);
+        const blocks = nested ? block.content as unknown[] : [block];
+        for (const item of blocks.slice(0, ARRAY_LIMIT)) {
+          if (inlinePictures.length >= MEDIA_LIMIT) break;
+          if (!item || typeof item !== 'object' || !('type' in item) || item.type !== 'image') continue;
+          const source = ('source' in item ? item.source : item) as Record<string, unknown> | null;
+          if (typeof source?.data !== 'string') continue;
+          const mime = source.media_type ?? source.mimeType;
+          if (typeof mime !== 'string') continue;
+          const refs = (block as { mediaRefs?: {sha256?: string}[] }).mediaRefs;
+          const frames = nested && Array.isArray(refs)
+            ? refs.slice(0, MEDIA_LIMIT).flatMap(ref => ref?.sha256 ? [ref.sha256] : []) : [];
+          const picture = inline(source.data, mime, frames);
+          if (!picture || frames.includes(picture.id.slice(4, 68))) continue;
+          if (inlinePictures.some(p => p.id === picture.id)) continue;
+          inlinePictures.push(picture);
+          // Tool-only messages are folded into their call in the desktop trace.
+          const result = projected?.[index] as { images?: unknown[] } | undefined;
+          if (nested && result && (!result.images || Array.isArray(result.images))) {
+            (result.images ??= []).push({ ...picture, kind: 'image', path: '', mimeType: mime });
+          }
+        }
+      }
+    }
     result.push({
+      ...(foreignPictures ? { foreignPictures: true } : {}),
+      ...(inlinePictures.length ? { inlinePictures } : {}),
       id,
       role: roleOf(message),
       text: trim(plainText(message), TEXT_LIMIT),

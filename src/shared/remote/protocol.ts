@@ -211,6 +211,9 @@ export const requestSchema = z.discriminatedUnion("method", [
       text: z.string().trim().min(1).max(4000),
     })
     .strict(),
+  z.object({ id, method: z.literal("attachment.catalog"), sessionId: id, before: z.number().positive() }).strict(),
+  z.object({ id, method: z.literal("attachment.resolve"), sessionId: id, path: z.string().min(1).max(4096),
+    messageId: z.string().min(1).max(512).optional(), approve: z.boolean().optional() }).strict(),
   // A file attached to a message in a session the phone may read: a small picture of it, or its bytes.
   z
     .object({ id, method: z.literal("attachment.preview"), sessionId: id, attachmentId: id })
@@ -483,6 +486,9 @@ export interface RemoteSession {
   pinned?: boolean;
 }
 export interface RemoteMessage {
+  /** This turn reports another device. No onward file delegation. */
+  foreignPictures?: boolean;
+  inlinePictures?: { id: string; name: string }[];
   id: string;
   role: "user" | "assistant" | "tool" | "system";
   text: string;

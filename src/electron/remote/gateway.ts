@@ -1,8 +1,11 @@
+import { messagePictures, remoteSteer, uniquePictures } from "../../shared/remote/pictures";
+import type { PictureFiles } from "./picture-files";
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "crypto";
 import { listProjectDir, readProjectFile, searchProjectFiles } from "./project-files";
 import { networkInterfaces } from "os";
 import { join } from "path";
 import { open } from "fs/promises";
+import { constants } from "fs";
 import type { AddressInfo } from "net";
 // The server class is a named export: under esbuild's "import" condition (the
 // packaged main bundle) ws's default export is the client class alone, with no `.Server`.
@@ -147,10 +150,12 @@ export interface RemoteRuntime {
   page?(id: string): PageDocument | null;
   /** A file in a page's own media folder, by the path its Markdown names; null for anything else. */
   pageMedia?(pageId: string, path: string): { path: string; mimeType: string } | null;
-  /** Whether `path` is one of the Mac's own copies of attached files, which a phone may read. */
+  pictures?: PictureFiles;
+  workingDirectory?(session: string): string;
+  /** Only the app's copies of attached files. */
   attachmentReadable?(path: string): boolean;
   /** Whether `path`, which a tool result of the session names, is a picture a phone may read. */
-  imageReadable?(path: string): boolean;
+  imageReadable?(path: string, id: string): boolean;
   /** Where a session's Computer use screenshot with this hash is kept, once checked; null when it is not. */
   computerUseFrame?(sessionId: string, sha256: string): { path: string; mimeType: string } | null;
   /** A JPEG of the file (a picture, a video's frame, a document's page); null when there is none. */
@@ -701,6 +706,8 @@ export class RemoteGateway {
    * history, and must be one of the Mac's attachment copies.
    */
   private attachmentOf(sessionId: string, attachmentId: string) {
+    // Check scope even when a previous chunk was authorized.
+    this.allowedSession(sessionId, this.reachable().all);
     // A video comes in thousands of chunks: look it up once a minute, not once a chunk.
     const key = sessionId + "\0" + attachmentId;
     const known = this.attachmentPaths.get(key);
@@ -718,6 +725,16 @@ export class RemoteGateway {
       return { id: attachmentId, path, mimeType: typeof mimeType === "string" ? mimeType : "application/octet-stream" };
     };
     for (const message of this.historyOf(sessionId).messages) {
+      if (attachmentId.startsWith("pic:")) {
+        const files = this.runtime.pictures;
+        if (files && (message.inlinePictures?.some(item => item.id === attachmentId) ||
+          (message.role === "assistant" && messagePictures(message, sessionId, "").some(item =>
+            item.path && files.registered(sessionId, message.id, item.path) === attachmentId)))) {
+          const picture = files.lookup(sessionId, attachmentId);
+          if (picture) return picture;
+        }
+        continue;
+      }
       const raw = message.raw as { type?: unknown; attachments?: unknown; message?: { content?: unknown } } | undefined;
       // What the person attached to a message: one of the app's attachment copies.
       if (raw?.type === "user_prompt" && Array.isArray(raw.attachments)) {
@@ -728,13 +745,14 @@ export class RemoteGateway {
       const content = raw?.message?.content;
       if (!Array.isArray(content)) continue;
       for (const block of content as Array<Record<string, unknown>>) {
-        if (Array.isArray(block?.images))
+        if (raw?.type !== "user" || block?.type !== "tool_result") continue;
+        if (Array.isArray(block.images))
           for (const item of block.images as Array<Record<string, unknown>>)
-            if (item?.id === attachmentId) return found(item.path, item.mimeType, this.runtime.imageReadable?.bind(this.runtime));
+            if (item?.id === attachmentId) return found(item.path, item.mimeType, path => this.runtime.imageReadable?.(path, attachmentId) === true);
         if (Array.isArray(block?.mediaRefs) && attachmentId.startsWith("cu:"))
           for (const ref of block.mediaRefs as Array<Record<string, unknown>>) {
-            if ("cu:" + ref?.sha256 !== attachmentId || typeof ref.sessionId !== "string" || typeof ref.sha256 !== "string") continue;
-            const frame = this.runtime.computerUseFrame?.(ref.sessionId, ref.sha256);
+            if ("cu:" + ref?.sha256 !== attachmentId || ref.sessionId !== sessionId || typeof ref.sha256 !== "string") continue;
+            const frame = this.runtime.computerUseFrame?.(sessionId, ref.sha256);
             if (!frame) throw new Error("FILE_UNAVAILABLE");
             return { id: attachmentId, ...frame };
           }
@@ -1129,24 +1147,79 @@ export class RemoteGateway {
         if (!page) throw new Error("NOT_FOUND");
         return { type: "response", id: request.id, result: pageChunk(page, request.offset) };
       }
+      if (request.method === "attachment.catalog") {
+        this.allowedSession(request.sessionId);
+        const history = this.historyOf(request.sessionId).messages;
+        const items = [];
+        for (let i = history.length - 1; i >= 0; i--) {
+          const m = history[i];
+          if (!m.at || m.at > request.before) continue;
+          if (m.role === "user") {
+            if (remoteSteer(m)) continue;
+            break;
+          }
+          items.push(...messagePictures(m, request.sessionId, "").reverse());
+        }
+        const result = uniquePictures(items.reverse()).filter(p => Buffer.byteLength(JSON.stringify(p)) < 4000);
+        return { type: "response", id: request.id, result };
+      }
+      if (request.method === "attachment.resolve") {
+        const { sessionId, path, messageId } = request;
+        const task = this.allowedSession(sessionId);
+        const messages = this.historyOf(sessionId).messages;
+        const candidates = messages.filter(m => m.role === "assistant" && (!messageId || messageId === m.id)
+          && messagePictures(m, sessionId, "").some(item => item.path === path));
+        if (!candidates.length) throw new Error("SCOPE_DENIED");
+        // A tool or prompt may already have registered this exact picture. No basename matching.
+        const ids = new Set(messages.flatMap(m => m.role === "assistant" ? [] : messagePictures(m, sessionId, ""))
+          .filter(item => item.path === path && item.attachmentId).map(item => item.attachmentId!));
+        let attachmentId = ids.size === 1 ? [...ids][0] : undefined;
+        if (!attachmentId) {
+          const files = this.runtime.pictures;
+          if (!files) throw new Error("UNSUPPORTED");
+          if (candidates.length !== 1) throw new Error("AMBIGUOUS_IMAGE");
+          const message = candidates[0];
+          attachmentId = files.registered(sessionId, message.id, path);
+          if (!attachmentId) {
+            const peer = this.journal.state.devices.find(d => d.peerId === peerId);
+            const allowed = () => Boolean(this.journal.state.config?.enabled &&
+              this.journal.state.devices.some(d => d.peerId === peerId) && this.runtime.sessions().some(s => s.id === sessionId));
+            try {
+              attachmentId = await files.collect(sessionId, message.id, path, allowed);
+              if (!attachmentId && request.approve) {
+                if (!peer || peer.kind !== "desktop") throw new Error("SCOPE_DENIED");
+                attachmentId = await files.approve(sessionId, message.id, path, this.runtime.workingDirectory?.(sessionId) ?? "",
+                  peer.name, task.title, allowed);
+              }
+            } catch (error) {
+              const code = error instanceof Error ? error.message : "";
+              throw new Error(/^[A-Z_]+$/.test(code) ? code : "FILE_UNAVAILABLE");
+            }
+          }
+        }
+        if (!attachmentId) throw new Error("NEEDS_APPROVAL");
+        this.attachmentOf(sessionId, attachmentId);
+        return { type: "response", id: request.id, result: { attachmentId } };
+      }
       if (request.method === "attachment.preview" || request.method === "attachment.read") {
         const attachment = this.attachmentOf(request.sessionId, request.attachmentId);
         if (request.method === "attachment.preview") {
-          let preview = this.previews.get(attachment.id);
+          const key = JSON.stringify([request.sessionId, attachment.id]);
+          let preview = this.previews.get(key);
           if (!preview) {
             const jpeg = await this.runtime.attachmentPreview?.(attachment.path).catch(() => null);
             // One response must stay under the relay's message cap, as an upload chunk does.
             preview = jpeg && jpeg.byteLength <= ATTACHMENT_CHUNK_BYTES
               ? { mimeType: "image/jpeg", data: jpeg.toString("base64") }
               : { mimeType: null, data: null };
-            this.previews.set(attachment.id, preview);
+            this.previews.set(key, preview);
             if (this.previews.size > MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!);
           }
           return { type: "response", id: request.id, result: preview satisfies RemoteAttachmentPreview };
         }
         let chunk: RemoteAttachmentChunk;
         try {
-          const file = await open(attachment.path, "r");
+          const file = await open(attachment.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
           try {
             const { size } = await file.stat();
             if (request.offset > size) throw new Error("FILE_UNAVAILABLE");
@@ -1475,6 +1548,7 @@ export class RemoteGateway {
         // Anything else may have written the session's history or changed the list.
         if (id) {
           this.histories.delete(id);
+          for (const key of this.attachmentPaths.keys()) if (key.startsWith(id + "\0")) this.attachmentPaths.delete(key);
           this.historyDirty.add(id);
           this.liveDirty.add(id);
         }

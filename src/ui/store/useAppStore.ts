@@ -6,6 +6,7 @@ import { useBotStore } from './useBotStore';
 import { usePageStore } from './usePageStore';
 import { useSessionOrganizationStore, changeSessionOrganization } from './useSessionOrganizationStore';
 import { create } from 'zustand';
+import { opensTurn } from '../../shared/turn-boundary';
 import { MAIN_BOT_NAME } from '../../shared/main-bot';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { rendererStateStorage } from '../utils/renderer-state-storage';
@@ -1156,6 +1157,22 @@ export const useAppStore = create<Store>()(
         clearDraftComposer(event.payload.sessionId);
         handleSessionDeleted(event.payload.sessionId, set, get);
         break;
+
+      case 'stream.task_pictures': {
+        const { sessionId, createdAt, reportPictures } = event.payload;
+        set(state => {
+          const session = state.sessions[sessionId];
+          if (!session?.messages.length) return state;
+          const messages = session.messages.slice();
+          // The live turn may be longer than the loaded history window.
+          const opener = messages.findLastIndex(opensTurn);
+          if (opener >= 0 && messages[opener].createdAt !== createdAt) return state;
+          const index = Math.max(opener, 0);
+          messages[index] = { ...messages[index], reportPictures };
+          return { sessions: { ...state.sessions, [sessionId]: { ...session, messages } } };
+        });
+        break;
+      }
 
       case 'stream.user_prompt':
         // The prompt echo resets the streaming buffer; deltas buffered from
@@ -3846,7 +3863,7 @@ function handleSessionDeleted(
 
 // 处理用户 prompt
 function handleUserPrompt(
-  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
+  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; reportPictures?: import('../../shared/remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
   set: SetState
 ) {
   const { sessionId, prompt, attachments, createdAt, workflowPrompt, design, designSelection, reviewComments, steer, promptId, deferred } = payload;
@@ -3862,6 +3879,7 @@ function handleUserPrompt(
       directoryReferences: payload.directoryReferences,
       createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
       ...(workflowPrompt ? { workflowPrompt } : {}),
+      ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}),
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
       ...(reviewComments?.length ? { reviewComments } : {}),
