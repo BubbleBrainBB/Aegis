@@ -34,6 +34,7 @@ import {SidebarActiveSection} from '/src/ui/components/sidebar/SidebarActiveTask
 import {SidebarBots,SidebarMainBot} from '/src/ui/components/sidebar/SidebarBots.tsx';
 import {EnvironmentBotSection, EnvironmentBotTaskSection} from '/src/ui/components/bots/EnvironmentBotSection.tsx';
 import {SubSessionCard} from '/src/ui/components/follow-up/SubSessionCard.tsx';
+import {AssistantWorkstream} from '/src/ui/components/AssistantWorkstream.tsx';
 import {MainBotTaskLine} from '/src/ui/components/main-bot/MainBotTaskLine.tsx';
 import {BotDialogHost, openMakeBotDialog, openEditBotDialog} from '/src/ui/components/bots/BotDialog.tsx';
 import {ConfirmDialogHost} from '/src/ui/components/ui/confirm-dialog.tsx';
@@ -68,6 +69,13 @@ useFollowUpStore.setState({loaded:true,proposals:{f1:child('f1','release','work1
 followWindowFocus();
 window.qa={app:useAppStore,bots:useBotStore,openMake:()=>openMakeBotDialog({id:'plain',title:'Release v0.0.99'},'Codex'),openEdit:()=>openEditBotDialog(useBotStore.getState().bots[0])};
 function Card(){const bot=useBotStore(s=>s.bots[0]);const session=useAppStore(s=>s.sessions.release);return bot?<EnvironmentBotSection bot={bot} session={session} open onNavigate={()=>{}}/>:null}
+// A live trace with only a send must also lose its group and footer, including
+// when the tool result names no session and the input identifies the task.
+const sentTrace={state:'running',entries:[{
+ id:'send',type:'task',kind:'subagent',toolName:'message_task',status:'success',summary:'Sent to #131',
+ block:{type:'tool_use',id:'send',name:'message_task',input:{task:'#131',message:'One more pass, please.'}},
+ result:{type:'tool_result',tool_use_id:'send',content:'{}',is_error:false},
+}]};
 function Harness(){
  const release=useAppStore(s=>s.sessions.release);
  const given=useAppStore(s=>s.sessions.given1);
@@ -83,6 +91,7 @@ function Harness(){
   <div data-qa="givers" style={{maxWidth:560}}><BotTaskGiverLine sessionId="auto1"/><BotTaskGiverLine sessionId="given1"/><BotTaskGiverLine sessionId="ask1"/><BotTaskGiverLine sessionId="task1"/></div>
   <div data-qa="created" style={{maxWidth:560}}><MessageCard message={{type:'user_prompt',prompt:'Bot created',workflowPrompt:'event',createdAt:now}} sessionId="release"/></div>
   <div data-qa="sent" style={{maxWidth:560}}><MainBotTaskLine toolName="message_task" input={{task:'#131',message:'One more pass, please.'}} resultText={JSON.stringify({sessionId:'given1',title:'Draft the 0.1.0 notes'})} failed={false} pending={false}/></div>
+  <div data-qa="sent-live"><AssistantWorkstream model={sentTrace} live/></div>
   <div data-qa="marked" style={{maxWidth:560}}><MainBotTaskLine toolName="set_task_status" input={{task:'#120',status:'completed'}} resultText={JSON.stringify({sessionId:'given2',title:'Check the changelog',status:'completed'})} failed={false} pending={false}/><MainBotTaskLine toolName="set_task_status" input={{task:'#131',status:'review'}} resultText={'"Draft the 0.1.0 notes" is still working. It can be marked ready for review once it has finished.'} failed pending={false}/></div>
   <div data-qa="ask" style={{maxWidth:560}}><SubSessionCard toolUseId="toolu_ask" input={{title:'Last green commit',bot:'PR watch'}} resultText={JSON.stringify({proposalId:'f3'})} failed={false}/></div>
   <div data-qa="task-card" className="overflow-hidden rounded-[20px] bg-[var(--popover-bg)] shadow-[var(--popover-shadow-lg)]" style={{width:300,marginTop:12,padding:'10px 0'}}><EnvironmentBotTaskSection sessionId="given1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="ask1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="auto1" onNavigate={()=>{}}/><EnvironmentBotTaskSection sessionId="task1" onNavigate={()=>{}}/></div>
@@ -371,14 +380,8 @@ app.whenReady().then(async()=>{
   // In the asker's conversation it is one line: who was asked, what, and how it stands; it opens that task.
   assert.equal(await js('document.querySelector("[data-qa=ask] [data-bot-ask]").textContent'),'AskedPR watchLast green commitWorking');
   assert.equal(await js('document.querySelector("[data-qa=ask] [data-bot-ask] [data-bot-avatar]").dataset.botAvatar'),'squircle:blue');
-  // What the main bot wrote to a task a bot does reads as one speaker to another: its face and name, "sent to", the bot's face and name. The task is in the tooltip, and the line opens it.
-  assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-task-line=message]").textContent'),'Aegissent toRelease');
-  assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=sent] [data-bot-avatar]")].map(e=>e.dataset.botAvatar)'),['circle:black','circle:orange']);
-  assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-message-to]").dataset.mainBotMessageTo'),'b1');
-  assert.match(await js('document.querySelector("[data-qa=sent] button").title'),/^Draft the 0\\.1\\.0 notes #131 · /,'the tooltip names the task with its number');
-  assert.equal(await js('document.querySelector("[data-qa=sent] button").getAttribute("aria-label")'),'Aegis sent to Release: Draft the 0.1.0 notes #131');
-  assert.equal(await js('!!document.querySelector("[data-qa=sent] [data-main-bot-task-number]")'),false,'the bot is named on the line, so the number stays with the title in the tooltip');
-  assert.equal(await js('document.querySelector("[data-qa=sent] [data-main-bot-task-mark]").dataset.mainBotTaskMark'),'working','how the task stands shows beside it');
+  assert.equal(await js('document.querySelector("[data-qa=sent]").innerHTML'), '', 'a successful message to a bot leaves no receipt or spacer');
+  assert.equal(await js('document.querySelector("[data-qa=sent-live]").innerHTML'), '', 'a live send leaves no empty trace group');
   // The main bot marked a task for the person: one line that names the task, with its number, and how it now stands, and opens it. One it could not mark says why.
   assert.deepEqual(await js('[...document.querySelectorAll("[data-qa=marked] [data-main-bot-task-line=status]")].map(e=>[e.textContent,(e.querySelector("[data-main-bot-task-status]")||{dataset:{}}).dataset.mainBotTaskStatus||null,e.firstElementChild.tagName,e.firstElementChild.title])'),[
    ['Marked Check the changelog #120Completed','completed','BUTTON',''],

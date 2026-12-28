@@ -1,27 +1,25 @@
 // What the main bot did to a task, in the turn where it did it. A task it
 // started is a chip under the message that asked for it (MainBotTaskChip), so
-// here a start draws only when it failed. A message to a task reads as one
-// speaker writing to another, centered between the turns: the main bot's
-// face and name, "sent to", then the bot that does the task with its face,
-// or the task's title when no bot does it. Stopping a task, marking it as
-// done or back for review, or answering for a workflow, is a single line of
-// the trace. Each opens that task beside the
-// conversation and shows its state as it is now, so nothing more is drawn
-// when its result comes back. What it did to a wait (set one, called one off) is a
-// line of the same kind, drawn by MainBotWaitLine.
+// here a start draws only when it failed. Messages to bots show only while
+// sending or on failure. A message to an ordinary task still links to it
+// by title. Stopping a task, marking it as done or back for review, or
+// answering for a workflow is a single line of the trace. Each opens that
+// task beside the conversation and shows its current state. MainBotWaitLine
+// draws the same kind of line for waits.
 
 import { MAIN_BOT_NAME, MAIN_BOT_TASK_STATUS_LABELS, mainBotStatusOf, mainBotToolKind, mainBotWorkflowCalledOff, parseMainBotTaskResult } from '../../../shared/main-bot';
 import { isRemoteSessionId, parseTaskReference } from '../../../shared/session-links';
 import { turnReportNeedsUser } from '../../../shared/turn-report';
 import { useAppStore } from '../../store/useAppStore';
-import { useBotStore } from '../../store/useBotStore';
+import type { SessionView } from '../../types';
+import { ensureBotsLoaded, useBotOfTask, useBotStore } from '../../store/useBotStore';
 import { BotAvatar } from '../bots/BotAvatar';
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../store/useWorkflowStore';
 import { cn } from '../../utils/cn';
 import { NEEDS_YOU_LABEL } from '../../utils/sidebar-view';
 import { taskNumberLabel } from '../../utils/task-mentions';
 import { openTaskBeside } from '../../utils/task-state';
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Eye, LoaderCircle, Play, Square } from '../icons';
 import { TraceLine } from '../TraceLine';
 import { MainBotTaskNumber } from './MainBotTaskChip';
@@ -101,6 +99,30 @@ export function formatMainBotMessageError(reason: string | null, resolvedTaskTit
   return cleaned || raw;
 }
 
+function localTaskByNumber(sessions: Record<string, SessionView>, number: number) {
+  return Object.values(sessions).find((entry) => !entry.device && entry.number === number);
+}
+
+// On reload, wait for ownership before showing a successful send as an ordinary
+// task link. Otherwise a bot receipt briefly appears under the task title.
+export function useBotReceiptFilter(needed: boolean, resolveInputs = false) {
+  const tasks = useBotStore((state) => needed && state.loaded ? state.tasks : null);
+  const sessions = useAppStore((state) => resolveInputs ? state.sessions : null);
+  useEffect(() => {
+    if (needed && !tasks) ensureBotsLoaded();
+  }, [needed, tasks]);
+
+  return useCallback((sessionId: string | undefined, bot?: string, input?: unknown) => {
+    if (!tasks || bot) return true;
+    // A result without a session id uses the same link or local number as TaskLine.
+    if (!sessionId && sessions) {
+      const ref = parseTaskInputRef(field(input, 'task'));
+      sessionId = ref.taskNumber !== null ? localTaskByNumber(sessions, ref.taskNumber)?.id : ref.sessionId;
+    }
+    return tasks.some((task) => task.sessionId === sessionId);
+  }, [tasks, sessions]);
+}
+
 interface MainBotLineProps {
   toolName: string;
   input: unknown;
@@ -123,11 +145,13 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
   const session = useAppStore((state) => {
     if (lookupId) return state.sessions[lookupId];
     if (parsedRef.taskNumber !== null) {
-      return Object.values(state.sessions).find((entry) => !entry.device && entry.number === parsedRef.taskNumber);
+      return localTaskByNumber(state.sessions, parsedRef.taskNumber);
     }
     return undefined;
   });
   const sessionId = result.sessionId || session?.id || parsedRef.sessionId;
+  const sent = kind === 'message' && !pending && !failed;
+  const hideReceipt = useBotReceiptFilter(sent);
   const title = session?.title || result.title || field(input, 'title') || parsedRef.fallbackTitle || 'a task';
   // The task's own number, after its title; not a second time when the number is all there is to name it by.
   const ownNumber = taskNumberLabel(session);
@@ -164,6 +188,7 @@ function TaskLine({ toolName, input, resultText, failed, pending }: MainBotLineP
   }
 
   if (kind === 'message') {
+    if (sent && hideReceipt(sessionId, result.bot)) return null;
     return <MessageLine title={title} number={number} sessionId={sessionId} canOpen={!failed && Boolean(session)} pending={pending} failed={failed} reason={failed ? resultText : null} mark={mark} standing={session ? state.label : null} />;
   }
 
@@ -262,10 +287,7 @@ function MessageLine({
   mark: ReactNode;
   standing: string | null;
 }) {
-  const bot = useBotStore((state) => {
-    const task = sessionId ? state.tasks.find((entry) => entry.sessionId === sessionId) : null;
-    return task ? (state.bots.find((entry) => entry.id === task.botId) ?? null) : null;
-  });
+  const bot = useBotOfTask(sessionId);
   const verb = pending ? 'sending to' : failed ? 'could not send to' : 'sent to';
   const to = bot ? bot.name : title;
   const named = [title, number].filter(Boolean).join(' ');

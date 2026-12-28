@@ -9,6 +9,8 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MAIN_BOT_INSTRUCTIONS } from '../../src/shared/main-bot';
 import { createSessionLink, createTaskLink, extractSessionLinks, parseSessionLink, parseSessionReference, parseTaskLink, parseTaskReferenceLink } from '../../src/shared/session-links';
 import { MarkdownSessionLink } from '../../src/ui/components/main-bot/MainBotTaskChip';
+import { MainBotTaskLine } from '../../src/ui/components/main-bot/MainBotTaskLine';
+import { useBotStore } from '../../src/ui/store/useBotStore';
 import { useAppStore } from '../../src/ui/store/useAppStore';
 
 const MAIN_ID = 'ce3f53aa-7278-4fc6-bdb5-54bd5b868112';
@@ -137,6 +139,28 @@ const renderInSession = (chatSessionId: string | null, content: string) =>
       {content}
     </ReactMarkdown>
   );
+
+// A bot send has no separate row, even before ownership loads. The answer's
+// Markdown task links below still render and open those same tasks.
+{
+  const message = (sessionId: string, resultText: string | null = JSON.stringify({ sessionId }), failed = false) =>
+    renderToStaticMarkup(
+      <MainBotTaskLine toolName="mcp__aegis-sessions__message_task" input={{ task: sessionId }}
+        resultText={resultText} failed={failed} pending={resultText === null} />
+    );
+  assert.equal(message(TASK_488), '');
+  useBotStore.setState({
+    loaded: true,
+    tasks: [TASK_488, TASK_487].map((sessionId, i) => ({
+      sessionId, botId: 'bot-' + i, givenBy: 'aegis', createdAt: now,
+    })),
+  });
+  assert.equal(message(TASK_488), '');
+  assert.equal(message(TASK_487), '');
+  assert.match(message(TASK_488, null), /sending to/);
+  assert.match(message(TASK_488, 'Mac is offline.', true), /data-main-bot-message-error="true">Mac is offline\./);
+  assert.match(message(TASK_REMOTE), /aria-label="Aegis sent to Run the nightly regression"/);
+}
 
 // 1. Screenshot shorthand links in the main bot chat render the live full task title + status icon.
 {
