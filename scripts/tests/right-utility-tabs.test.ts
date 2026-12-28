@@ -117,12 +117,17 @@ async function main() {
     'collapsing a browser tab must detach the native view before the next paint'
   );
 
-  const attachmentPreviewSource = await readFile(
-    new URL('../../src/ui/components/AttachmentPreviewGrid.tsx', import.meta.url),
+  for (const component of ['AttachmentPreviewGrid', 'RemotePictures']) {
+    const source = await readFile(new URL(`../../src/ui/components/${component}.tsx`, import.meta.url), 'utf8');
+    assert.match(source, /<ImageLightbox\b[^>]*\bselectedPreview=\{/, `${component} must use the shared lightbox`);
+  }
+  const lightboxSource = await readFile(
+    new URL('../../src/ui/components/ImageLightbox.tsx', import.meta.url),
     'utf8'
   );
+  assert.match(lightboxSource, /<Dialog\s+open=\{lightboxOpen\}/);
   assert.match(
-    attachmentPreviewSource,
+    lightboxSource,
     /useBrowserNativeOverlayRegistration\(lightboxOpen\)/,
     'the attachment lightbox must hide the native browser view while open'
   );

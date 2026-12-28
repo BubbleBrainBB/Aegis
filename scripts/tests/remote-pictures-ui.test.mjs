@@ -33,6 +33,7 @@ import {createRoot} from 'react-dom/client';
 import {ImageStudioSessionContext} from './src/ui/lib/image-studio';
 import {RemotePictures, ReportPictures} from './src/ui/components/RemotePictures';
 import {AttachmentPreviewGrid} from './src/ui/components/AttachmentPreviewGrid';
+import {BrowserNativeOverlayContext} from './src/ui/components/browser/browser-native-overlay';
 import {MDContent} from './src/ui/render/markdown';
 const sessionId='rh-abcdef123456-22222222-2222-4222-8222-222222222222',device='Test Mac Mini';
 const path='/Users/tester/Downloads/Aegis-example/sidebar-first/failure.png';
@@ -57,7 +58,12 @@ const codePaths=[path,'~/offline.png','/tmp/denied.png','/tmp/private.txt','~/un
 const codeRefs=[items[0],...codePaths.slice(1,3).map(path=>({...items[0],path})),
  ...['a','b'].map(messageId=>({...items[0],path:codePaths[5],messageId}))];
 const report='侧栏回归发现两处问题，截图已随任务报告返回。';
-createRoot(document.querySelector('#root')).render(<>
+window.activeOverlays = new Set();
+const overlay = {hidden:false, setOverlayOpen(id, open) {
+  if (open) window.activeOverlays.add(id);
+  else window.activeOverlays.delete(id);
+}};
+createRoot(document.querySelector('#root')).render(<BrowserNativeOverlayContext.Provider value={overlay}>
   <small>AEGIS　/　COMPONENT TEST　·　模拟设备与图片</small>
   <h1>侧栏 Active 抽屉回归验证</h1>
   <h2>远程任务　·　{device}</h2>
@@ -84,7 +90,7 @@ createRoot(document.querySelector('#root')).render(<>
       </ReportPictures.Provider>
     </ImageStudioSessionContext.Provider>
   </section>)}
-</>);`;
+</BrowserNativeOverlayContext.Provider>);`;
 const js = await build({ stdin: {contents:entry,resolveDir:process.cwd(),loader:'tsx'}, jsx:'automatic',
   define:{'process.env.NODE_ENV':'"production"'}, write:false, bundle:true, loader:{'.svg':'dataurl','.png':'dataurl','.css':'empty'},
   plugins:[{name:'mock-host',setup(b){
@@ -134,12 +140,15 @@ try {
  await page.locator('button.md-file-link').first().click();
  const dialog=page.getByRole('dialog');
  await dialog.waitFor();
+ assert.equal(await page.evaluate(()=>window.activeOverlays.size),2,'both ImageLightbox and DialogContent must register the overlay');
  assert.equal(await dialog.locator('img').getAttribute('src'),fixture);
  if (out) await page.screenshot({path:join(out,'original.png')});
  await dialog.locator('img').click();
  assert.match(await dialog.locator('img').getAttribute('class'),/cursor-zoom-out/);
  await page.getByRole('button',{name:'Download image'}).click();
  await page.getByRole('button',{name:'Close image preview'}).click();
+ await dialog.waitFor({state:'hidden'});
+ assert.equal(await page.evaluate(()=>window.activeOverlays.size),0,'closing must release the native browser view');
  await page.getByText('查看首次失败截图').click();
  await dialog.waitFor();
  await page.keyboard.press('Escape');
