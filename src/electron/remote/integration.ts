@@ -10,6 +10,7 @@ import { RemoteJournal } from "./journal";
 import { describeError } from "./log-error";
 import { defaultRelay } from "./relay-auth";
 import { projectMessages } from "../../shared/remote/projection";
+import { guardLegacyLookups } from "../libs/main-bot/report-images";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
 import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
@@ -34,6 +35,9 @@ import { getMimoModelConfig } from "../libs/mimo-cli";
 import { getMinimaxModelConfig, getMinimaxThinkingEfforts } from "../libs/minimax-cli";
 import { getAntigravityModelConfig, getAntigravityThoughtLevels } from "../libs/antigravity-cli";
 import { importAttachmentBytes } from "../libs/file-attachments";
+import { PictureClient } from "./picture-client";
+import { resolveDeepseekAttachmentHome } from "../libs/provider/deepseek-images";
+import { checkPicture, digest, PictureFiles } from "./picture-files";
 import { attachmentPreview, fittedJpeg } from "./attachment-preview";
 import { composerCapabilities } from "./capabilities";
 import { isRemoteSessionId, RemoteHostBridge, type SavedHosts } from "./host-bridge";
@@ -195,21 +199,29 @@ let accent: RemoteAccent | null = null;
 function attachmentCopy(path: string): boolean {
   try {
     const root = realpathSync(join(app.getPath("userData"), "attachments")) + sep;
-    return realpathSync(path).startsWith(root);
+    const actual = realpathSync(path);
+    return actual === path && actual.startsWith(root) && lstatSync(actual).isFile();
   } catch {
     return false;
   }
 }
 
-/** A picture a tool saved (DeepSeek, Pi, Qoder…): a plain file named as a picture, no larger than an attachment may be. */
-function savedPicture(path: string): boolean {
-  if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) return false;
+/** Only app-owned copies and verified provider snapshots are tool attachments.
+ * An image-looking name in arbitrary tool output grants no file access. */
+function savedPicture(path: string, id: string): boolean {
+  const match = /^deepseek-image:([0-9a-f]{64})$/.exec(id);
+  const extension = /\.(png|jpe?g|webp|gif)$/i.exec(path)?.[1]?.toLowerCase();
+  if (!extension) return false;
   try {
+    if (match) {
+      if (path !== join(resolveDeepseekAttachmentHome(), "previews", match[1] + "." + extension)) return false;
+    } else if (!attachmentCopy(path)) return false;
     const stats = lstatSync(path);
-    return stats.isFile() && stats.size > 0 && stats.size <= MAX_ATTACHMENT_BYTES;
-  } catch {
-    return false;
-  }
+    if (realpathSync(path) !== path || !stats.isFile() || stats.size <= 0 || stats.size > MAX_ATTACHMENT_BYTES) return false;
+    const bytes = readFileSync(path);
+    checkPicture(bytes, "image/" + (extension === "jpg" ? "jpeg" : extension));
+    return !match || digest(bytes) === match[1];
+  } catch { return false; }
 }
 
 export function closeRemoteGateway() {
@@ -236,6 +248,7 @@ export function setupRemoteHosts(emit: (event: ServerEvent) => void, listChanged
   const file = join(app.getPath("userData"), "remote-hosts.enc");
   const empty: SavedHosts = { hosts: [] };
   hostBridge = new RemoteHostBridge({
+    pictures: new PictureClient(join(app.getPath("userData"), "remote-picture-cache"), () => app.getPath("downloads")),
     load: () => {
       if (!existsSync(file) || !safeStorage.isEncryptionAvailable()) return empty;
       try {
@@ -255,6 +268,15 @@ export function setupRemoteHosts(emit: (event: ServerEvent) => void, listChanged
   });
   ipcMainHandle("remote-hosts", async (_event, action: string, payload: any) => {
     if (action === "list") return hostBridge!.list();
+    if (action === "picture-catalog" && isRemoteSessionId(payload?.sessionId) && Number.isFinite(payload.before)) {
+      return hostBridge!.catalog(payload.sessionId, payload.before);
+    }
+    if (action === "picture") {
+      const p = payload?.picture;
+      if (!isRemoteSessionId(p?.sessionId) || typeof p.name !== "string" || !["preview", "open", "save", "import"].includes(payload.action)
+        || (p.path != null && typeof p.path !== "string") || (p.attachmentId != null && typeof p.attachmentId !== "string")) return { error: "INVALID_REQUEST" };
+      return hostBridge!.picture(p, payload.action);
+    }
     if (action === "add" && typeof payload?.link === "string") return hostBridge!.add(payload.link);
     if (action === "remove" && typeof payload?.id === "string") return hostBridge!.remove(payload.id);
     if (action === "retry" && typeof payload?.id === "string") return hostBridge!.retry(payload.id);
@@ -419,7 +441,18 @@ export function setupRemoteIPC(
       (value) => safeStorage.encryptString(value).toString("base64"),
       (value) => safeStorage.decryptString(Buffer.from(value, "base64")),
     );
+    const pictures = new PictureFiles(join(app.getPath("userData"), "task-pictures"), async (peer, task, expected) => {
+      const choice = await dialog.showOpenDialog({
+        title: "Share one task image with a paired Mac",
+        message: `Share a copy with paired devices for “${task}” (requested by ${peer}). Select only this file:\n${expected}`,
+        buttonLabel: "Share this image", properties: ["openFile", "noResolveAliases"],
+        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      });
+      return choice.canceled ? undefined : choice.filePaths[0];
+    });
     gateway = new RemoteGateway(journal, {
+      pictures,
+      workingDirectory: id => sessions.getSession(id)?.cwd ?? "",
       ...actions,
       environment: app.isPackaged ? "production" : "development",
       // Phones on this Mac's network connect directly; AEGIS_REMOTE_LAN=0 keeps them on the relay.
@@ -479,7 +512,7 @@ export function setupRemoteIPC(
       history: (id) => {
         const row = sessions.getSession(id);
         const raw = sessions.getSessionHistory(id);
-        return projectMessages(row?.session_role === MAIN_BOT_ROLE ? stripMainBotHandoffTurns(raw) : raw);
+        return projectMessages(row?.session_role === MAIN_BOT_ROLE ? guardLegacyLookups(stripMainBotHandoffTurns(raw)) : raw, (data, mime, frames) => pictures.inline(id, data, mime, frames));
       },
       confirm: async (name, peerId) => {
         const result = await dialog.showMessageBox(window, {

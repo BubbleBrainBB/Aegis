@@ -1,3 +1,7 @@
+import { uniquePictures, type TaskPicture } from '../../shared/remote/pictures';
+import { opensTurn } from '../../shared/turn-boundary';
+import { copyComputerUseFrames } from './codex-computer-use';
+import { removeTaskPictures } from '../remote/picture-files';
 import { readKimiTurnRecords, type KimiTurnRecord } from './kimi-usage-history';
 import { addAgentCost, addCostByType, apiCostWeights, emptyCostByType, emptyCostDetails, usageTokenParts, validUsd, type UsageTypeParts } from './agent-cost';
 import { estimateCodexUsageCost, estimateCodexUsageCostParts, CODEX_API_PRICING_VERIFIED_AT, ASTRA_63_PRICING_VERIFIED_AT } from './codex-pricing';
@@ -845,6 +849,7 @@ function purgeImportedClaudeCodeSessions(): void {
   purgeTransaction(sessionIds);
   deleteArtifactFiles(artifactPaths);
   for (const sessionId of sessionIds) {
+    removeTaskPictures(join(app.getPath('userData'), 'task-pictures'), sessionId);
     try {
       rmSync(join(getMessageArtifactsRoot(), sessionId), { recursive: true, force: true });
     } catch {
@@ -2775,6 +2780,7 @@ export function deleteSession(sessionId: string): void {
   // 由于设置了 CASCADE，删除 session 会自动删除关联的 messages
   const stmt = getDb().prepare('DELETE FROM sessions WHERE id = ?');
   stmt.run(sessionId);
+  removeTaskPictures(join(app.getPath('userData'), 'task-pictures'), sessionId);
   deleteArtifactFiles(artifactPaths);
   try {
     rmSync(join(getMessageArtifactsRoot(), sessionId), { recursive: true, force: true });
@@ -3102,6 +3108,7 @@ export function copySessionHistory(sourceSessionId: string, destSessionId: strin
     }
   }
 
+  const copyFrames = copyComputerUseFrames(app.getPath('userData'), sourceSessionId, destSessionId);
   const copied = history.map((message) => {
     const source = message as { uuid?: string; parentTurnId?: string };
     const next = { ...message } as { uuid?: string; parentTurnId?: string };
@@ -3114,6 +3121,12 @@ export function copySessionHistory(sourceSessionId: string, destSessionId: strin
     if (message.type === 'result' || message.type === 'usage_record') {
       // A copy of a copy still names the task that ran the turn.
       (next as { copiedFromSessionId?: string }).copiedFromSessionId = message.copiedFromSessionId || sourceSessionId;
+    }
+    if (message.type === 'user' && Array.isArray(message.message.content)) {
+      const content = message.message.content.map(block =>
+        block.type === 'tool_result' && Array.isArray(block.mediaRefs)
+          ? { ...block, mediaRefs: copyFrames(block.mediaRefs) } : block);
+      return { ...message, ...next, message: { ...message.message, content } } as StreamMessage;
     }
     return next as StreamMessage;
   });
@@ -3173,6 +3186,54 @@ export function getSessionUsageRecords(sessionId: string): Array<Extract<StreamM
       return [];
     }
   });
+}
+
+/** A fresh agent thread can receive dispatch summaries even before their
+ * delivery. Persisted lookups also survive pagination and agent switches.
+ * This check can only deny local access, never resolve a path or device. */
+export function mainBotHasRemoteContext(sessionId: string, at: number): boolean {
+  const db = getDb();
+  if (db.prepare(`SELECT 1 FROM main_bot_dispatches
+    WHERE task_id LIKE 'rh-%' AND report_at <= ? LIMIT 1`).get(at)) return true;
+  // Look only at candidate openers. Large prompts can be stored out of line.
+  const rows = db.prepare(`SELECT data, created_at FROM messages
+    WHERE session_id = ? AND message_type = 'user_prompt' AND created_at <= ?
+      AND (instr(data, '"reportPictures"') OR instr(data, '"__aegisStorage"'))
+    ORDER BY created_at DESC`).iterate(sessionId, at) as Iterable<{ data: string; created_at: number }>;
+  for (const row of rows) {
+    const prompt = decodeStoredMessageRow(row);
+    if (prompt.reportPictures != null) return true;
+  }
+  return false;
+}
+
+/** Bind a remote result to the exact opener that initiated the lookup.
+ * Re-read it after the network request so concurrent lookups merge and a
+ * delayed result never annotates a subsequent turn. */
+export function mainBotPictureSink(sessionId: string) {
+  const latest = () => {
+    if (getSession(sessionId)?.session_role !== MAIN_BOT_ROLE) return;
+    const prompts = getDb().prepare(`
+      SELECT id, data, created_at FROM messages WHERE session_id = ? AND message_type = 'user_prompt'
+      ORDER BY COALESCE(sort_key, created_at) DESC, created_at DESC, rowid DESC
+    `).iterate(sessionId) as Iterable<{id: string; data: string; created_at: number}>;
+    for (const row of prompts) {
+      const message = readStoredMessagePayload(row.data, row.created_at);
+      if (opensTurn(message)) return { id: row.id, message, createdAt: row.created_at };
+    }
+  };
+  const opener = latest();
+  if (!opener) return null;
+  return (pictures: TaskPicture[]) => {
+    const current = latest();
+    if (!current || current.id !== opener.id) return null;
+    const reportPictures = uniquePictures([...(current.message.reportPictures ?? []), ...pictures]);
+    const record = buildMessagePersistenceRecord(sessionId, getSessionSourceOrigin(sessionId),
+      { ...current.message, reportPictures });
+    getDb().prepare('UPDATE messages SET data = ? WHERE session_id = ? AND id = ?').run(record.data, sessionId, current.id);
+    if (record.artifact) upsertMessagePayloadArtifact(sessionId, current.id, record.artifact);
+    return { sessionId, createdAt: current.createdAt, reportPictures };
+  };
 }
 
 /** The last prompts of a conversation, latest first: enough to tell how its last turn began without reading its history. */

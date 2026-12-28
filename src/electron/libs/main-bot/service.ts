@@ -1,3 +1,4 @@
+import { uniquePictures, type TaskPicture } from '../../../shared/remote/pictures';
 // The main bot's side of Aegis: what its tools do, which agent a task goes
 // to, and how a task's reply gets back to it. Everything it does to a task is
 // something the app already does for the user (start, send, stop, read), here
@@ -20,7 +21,7 @@ import {
   type MainBotWaitResult,
   type MainBotWaitView,
 } from '../../../shared/main-bot';
-import { createTaskLink, parseTaskReferenceLink } from '../../../shared/session-links';
+import { createTaskLink, parseTaskReferenceLink, isRemoteSessionId } from '../../../shared/session-links';
 import type { MainBotMemory, MainBotNote } from './memory';
 import type { MainBotDispatch, MainBotRan, MainBotReport, MainBotStore, MainBotWait, MainBotWatch } from './store';
 import {
@@ -189,6 +190,8 @@ export interface MainBotBots {
  * conversation only grows.
  */
 export interface MainBotChatLine {
+  /** Internal provenance only. Never expose this as tool-supplied authority. */
+  remote?: boolean;
   seq: number;
   at: number;
   who: 'person' | 'you' | 'report' | 'fresh';
@@ -219,7 +222,9 @@ export interface MainBotHost {
   /** Starts or calls off that run of the task; with a revision, only if the run still stands at it. */
   decideWorkflow(taskId: string, start: boolean, run: { id: string; revision?: number }): Promise<{ ok: true; title: string } | { error: string }>;
   /** The latest turn of a task: what it was asked and what the agent said. */
-  lastTurn(taskId: string): Promise<{ asked: string | null; reply: string } | null>;
+  /** Only the desktop host can bind a trusted lookup to its current conversation. */
+  pictureSink?(): ((pictures: TaskPicture[]) => boolean) | null;
+  lastTurn(taskId: string): Promise<{ asked: string | null; reply: string; pictures?: TaskPicture[] } | null>;
   /** Whether a task on this Mac still exists, listed or not: `tasks()` leaves archived ones out. Always true for one on another Mac. */
   exists(taskId: string): boolean;
   /**
@@ -238,7 +243,7 @@ export interface MainBotHost {
   /** Everything said in the bot's conversation, oldest first. Read when its context starts afresh and when it looks something up. */
   conversation(): MainBotChatLine[];
   /** A message from Aegis to the bot. False when it could not be sent. */
-  tellMain(label: string, text: string): Promise<boolean>;
+  tellMain(label: string, text: string, pictures?: TaskPicture[] | null): Promise<boolean>;
   /** The person's bots, when this Mac has them. */
   bots?: MainBotBots;
 }
@@ -1159,7 +1164,14 @@ export class MainBotService {
   async getTask(args: { task: string }): Promise<ToolOutcome> {
     const found = this.findTask(args.task);
     if ('error' in found) return fail(found.error);
+    const sink = found.deviceId !== null ? this.host.pictureSink?.() : undefined;
+    if (sink === null) return fail('Cannot attach this remote reply to the current turn.');
     const turn = await this.host.lastTurn(found.id).catch(() => null);
+    // Even an empty remote result fences off local paths. Never infer a
+    // target from the model's task argument, reply text or a filename.
+    if (sink && !sink((turn?.pictures ?? []).filter(p => p.sessionId === found.id))) {
+      return fail('The conversation changed while reading this remote task.');
+    }
     const tail = (text: string, max: number) => (text.length > max ? `…${text.slice(-max)}` : text);
     return json({
       ...this.describeTask(found, this.host.now()),
@@ -1188,6 +1200,12 @@ export class MainBotService {
     return json({ devices: listed, usualAgent: this.host.preferredAgent() });
   }
 
+  /** Text-only lookups confer no file authority, including when the
+   * triggering report is outside the loaded history window. */
+  private guardRemoteText(): boolean {
+    return !this.host.pictureSink || this.host.pictureSink()?.([]) === true;
+  }
+
   /** What the bot handed out, by the goal it serves: how each task stands now, and what it last reported. */
   listHandedOut(args: { goal?: string; open_only?: boolean } = {}): ToolOutcome {
     const now = this.host.now();
@@ -1211,6 +1229,9 @@ export class MainBotService {
       rows = rows.filter((row) => ['working', 'needs approval', 'asks', 'failed', 'unreachable'].includes(row.state) || (row.dispatch.report !== null && row.dispatch.report.readAt === null));
     }
     const shown = rows.slice(0, MAIN_BOT_LIMITS.listed);
+    if (shown.some(({ dispatch }) => dispatch.report && isRemoteSessionId(dispatch.taskId)) && !this.guardRemoteText()) {
+      return fail('Cannot attach these remote reports to the current turn.');
+    }
     const goals = new Map<string, { goal: string; tasks: unknown[] }>();
     for (const row of shown) {
       const key = row.goal.trim().toLowerCase();
@@ -1263,6 +1284,7 @@ export class MainBotService {
       return fail(`The conversation could not be read: ${failure instanceof Error ? failure.message : String(failure)}`);
     }
     const now = this.host.now();
+    const guard = (lines: MainBotChatLine[]) => !lines.some(line => line.remote) || this.guardRemoteText();
     const who = { person: 'the person', you: 'you', report: 'a task report came in', fresh: 'your context started afresh here' } as const;
     const shown = (line: MainBotChatLine, text: string) => ({ ref: `#${line.seq}`, when: ago(now, line.at), who: who[line.who], ...(line.who === 'fresh' ? {} : { text }) });
     const around = typeof args.around === 'number' ? args.around : Number(String(args.around ?? '').replace(/^#/, '').trim() || Number.NaN);
@@ -1270,11 +1292,13 @@ export class MainBotService {
       const at = said.findIndex((line) => line.seq === around);
       if (at < 0) return fail(`There is no #${around} in this conversation. It has #1 to #${said.length ? said[said.length - 1].seq : 0}.`);
       const lines = said.slice(Math.max(0, at - MAIN_BOT_LIMITS.chatAround), at + MAIN_BOT_LIMITS.chatAround + 1);
+      if (!guard(lines)) return fail('Cannot attach these remote replies to the current turn.');
       return json({ lines: lines.map((line) => shown(line, clipEnds(line.text, MAIN_BOT_LIMITS.chatLine))) });
     }
     const terms = [...new Set((args.query ?? '').toLowerCase().split(/\s+/).filter(Boolean))].slice(0, MAIN_BOT_LIMITS.chatTerms);
     if (!terms.length) {
       const lines = said.slice(-MAIN_BOT_LIMITS.chatFound * 2);
+      if (!guard(lines)) return fail('Cannot attach these remote replies to the current turn.');
       return json({ lines: lines.map((line) => shown(line, clipEnds(line.text, MAIN_BOT_LIMITS.chatListed))), note: 'The latest lines. Pass query to search all of it, or around to read one place in full.' });
     }
     // Any of the words is a hit; a line with more of them comes first, then the later one.
@@ -1284,8 +1308,10 @@ export class MainBotService {
       .filter((hit) => hit.score > 0)
       .sort((a, b) => b.score - a.score || b.line.seq - a.line.seq);
     if (!hits.length) return json({ lines: [], note: `Nothing in this conversation holds ${terms.map((term) => `"${term}"`).join(' or ')}. Try other words the person may have used; list_handed_out and your notes hold what is not in the conversation.` });
+    const selected = hits.slice(0, MAIN_BOT_LIMITS.chatFound);
+    if (!guard(selected.map(hit => hit.line))) return fail('Cannot attach these remote replies to the current turn.');
     return json({
-      lines: hits.slice(0, MAIN_BOT_LIMITS.chatFound).map((hit) => shown(hit.line, excerptAround(hit.line.text, terms, MAIN_BOT_LIMITS.chatHit))),
+      lines: selected.map((hit) => shown(hit.line, excerptAround(hit.line.text, terms, MAIN_BOT_LIMITS.chatHit))),
       note: `${hits.length > MAIN_BOT_LIMITS.chatFound ? `${hits.length} lines match; these are the best. ` : ''}around: a ref shows that place in full, with what was said before and after.`,
     });
   }
@@ -1778,7 +1804,7 @@ export class MainBotService {
       const standing = this.ranNow(taskId);
       const armed = watch.armedRan;
       const ran = standing && armed && same(standing.agent, armed.agent) && (standing.model ?? '') === (armed.model ?? '') ? standing : undefined;
-      this.store.setReport(taskId, { status, text, at, ...(ran ? { ran } : {}) });
+      this.store.setReport(taskId, { status, text, at, pictures: turn?.pictures, ...(ran ? { ran } : {}) });
       this.store.setDispatchReport(taskId, { status, gist: gistOf(text), at });
       // A task that goes on through a workflow has not said its last word.
       const now = status === 'stopped' ? undefined : this.host.tasks().find((task) => task.id === taskId);
@@ -1891,12 +1917,16 @@ export class MainBotService {
     await this.deliver();
   }
 
-  /** Send every report that is ready to the bot's conversation, as one message, when it is idle. */
+  /** Batch reports by file origin. The next idle turn drains the other group. */
   async deliver(): Promise<boolean> {
     if (this.delivering) return false;
     const main = this.host.main();
     if (!main || main.busy) return false;
-    const ready = this.store.all().filter((watch) => watch.report !== null || watch.earlier.length > 0);
+    const waiting = this.store.all().filter((watch) => watch.report !== null || watch.earlier.length > 0);
+    // Mixing local and remote paths in one rewritten answer makes them impossible
+    // to disambiguate safely. Keep the other group queued until the bot is idle.
+    const remote = waiting.length > 0 && isRemoteSessionId(waiting[0].taskId);
+    const ready = waiting.filter(watch => isRemoteSessionId(watch.taskId) === remote);
     // Waits that ended go in a message of their own: the turn it begins has rules of its own.
     if (!ready.length) return this.deliverWaits();
     this.delivering = true;
@@ -1913,7 +1943,11 @@ export class MainBotService {
     for (const watch of ready) this.onTheWay.set(watch.taskId, watch.earlier.length + (watch.report ? 1 : 0));
     let sent = false;
     try {
-      sent = await this.host.tellMain(mainBotReportLabel(ready.map((watch) => watch.title)), this.reportText(ready));
+      const pictures = uniquePictures(ready.flatMap(watch =>
+        [...watch.earlier, ...(watch.report ? [watch.report] : [])].flatMap(report =>
+          (report.pictures ?? []).filter(image => image.sessionId === watch.taskId))));
+      sent = await this.host.tellMain(mainBotReportLabel(ready.map(watch => watch.title)), this.reportText(ready),
+        remote ? pictures : null);
     } catch (failure) {
       console.error('[main-bot] could not deliver a report:', failure);
     } finally {

@@ -1,3 +1,5 @@
+import type { TaskPicture } from '../../../shared/remote/pictures';
+import { guardLegacyLookups, recoverReportSources, reportedTurn } from './report-images';
 // The main bot in the app: its one conversation, and the service wired to
 // this Mac's sessions and to the Macs it controls.
 
@@ -34,6 +36,7 @@ import { ghWaitProbes } from './wait-probes';
 /** What the main process lends the bot: the same entry points the composer and the phone use. */
 export interface MainBotDeps {
   userDataDir: string;
+  picturesChanged(update: { sessionId: string; createdAt: number; reportPictures: TaskPicture[] }): void;
   /**
    * Starts a session; resolves with its id once it exists, null when it could
    * not start. A startup that fails after that is a turn that ended in an
@@ -576,17 +579,9 @@ async function start(input: MainBotStart, needs: MainBotDeps): Promise<{ id: str
   }
 }
 
-async function lastTurn(taskId: string): Promise<{ asked: string | null; reply: string } | null> {
+async function lastTurn(taskId: string): Promise<{ asked: string | null; reply: string; pictures?: TaskPicture[] } | null> {
   if (isRemoteSessionId(taskId)) {
-    const messages = await readRemoteTask(taskId);
-    let last = -1;
-    messages.forEach((message, index) => {
-      if (message.role === 'user') last = index;
-    });
-    return {
-      asked: last >= 0 ? messages[last].text : null,
-      reply: messages.slice(last + 1).filter((message) => message.role === 'assistant' && message.text.trim()).map((message) => message.text).join('\n\n').trim(),
-    };
+    return reportedTurn(await readRemoteTask(taskId));
   }
   if (!sessions.getSession(taskId)) return null;
   const history = sessions.getSessionHistory(taskId);
@@ -632,8 +627,16 @@ function conversation(): MainBotChatLine[] {
   const row = mainBotSession();
   if (!row) return [];
   const lines: MainBotChatLine[] = [];
-  const add = (who: MainBotChatLine['who'], text: string, at: unknown) => lines.push({ seq: lines.length + 1, at: Number(at ?? 0), who, text });
-  for (const message of sessions.getSessionHistory(row.id)) {
+  let remote = false;
+  let mixed = false;
+  const add = (who: MainBotChatLine['who'], text: string, at: unknown) =>
+    lines.push({ seq: lines.length + 1, at: Number(at ?? 0), who, text, ...(remote ? { remote: true } : {}) });
+  const history = recoverReportSources(sessions.getDatabase(), sessions.getSessionHistory(row.id));
+  for (const message of guardLegacyLookups(history)) {
+    if (opensTurn(message)) {
+      mixed ||= message.reportPictures != null || Boolean(message.reportSources?.length);
+      remote = mixed && message.reportPictures !== null;
+    }
     if (message.type === 'user_prompt') {
       if (message.prompt.trim()) add(message.workflowPrompt ? 'report' : 'person', message.prompt, message.createdAt);
     } else if (message.type === 'system' && message.subtype === 'context_refreshed') {
@@ -682,6 +685,17 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
       return done.ok ? done : { error: done.error };
     },
     lastTurn,
+    pictureSink: () => {
+      const row = mainBotSession();
+      const bind = row && !handingOff && sessions.mainBotPictureSink(row.id);
+      if (!bind) return null;
+      return pictures => {
+        const update = bind(pictures);
+        if (!update) return false;
+        needs.picturesChanged(update);
+        return true;
+      };
+    },
     exists: (taskId) => isRemoteSessionId(taskId) || Boolean(sessions.getSession(taskId)),
     main: mainState,
     freshThread: (entering, automatic) => {
@@ -690,11 +704,11 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
     },
     conversation,
     ...(needs.bots ? { bots: needs.bots } : {}),
-    tellMain: (label, text) => {
+    tellMain: (label, text, reportPictures) => {
       const row = mainBotSession();
       // Held while the bot is handed over: it goes to the new agent (mainBotHandoffDone).
       if (!row || handingOff) return Promise.resolve(false);
-      return needs.continue({ sessionId: row.id, prompt: label, effectivePrompt: text, workflowPrompt: 'follow-up' } as SessionContinuePayload);
+      return needs.continue({ sessionId: row.id, prompt: label, effectivePrompt: text, workflowPrompt: 'follow-up', reportPictures } as SessionContinuePayload);
     },
   };
   // Beside the bot's own folder, so the person can open and correct what it noted.

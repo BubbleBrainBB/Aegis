@@ -1,3 +1,4 @@
+import { ReportPictures, RemotePictures, useRemoteDevice } from './RemotePictures';
 import { ImageStudioSessionContext, openImageStudio } from '../lib/image-studio';
 import { LayoutGrid } from './icons';
 import { supportsImageStudio } from '../utils/image-studio';
@@ -25,6 +26,18 @@ export function GeneratedMediaGallery({
   items: GeneratedMediaItem[];
   cwd: string | null;
 }) {
+  const source = useRemoteDevice();
+  const report = useContext(ReportPictures);
+  if (report && !source) return null;
+  if (source) return <RemotePictures items={items.flatMap(item => {
+    if (item.kind !== 'image') return [];
+    const ref = item.remotePicture ?? report?.find(p => p.path === item.path);
+    return ref?.sessionId === source.sessionId ? [ref] : [];
+  })} />;
+  return <LocalGallery items={items} cwd={cwd} />;
+}
+
+function LocalGallery({ items, cwd }: { items: GeneratedMediaItem[]; cwd: string | null }) {
   const sessionId = useContext(ImageStudioSessionContext);
   const provider = useAppStore(state => sessionId ? state.sessions[sessionId]?.provider : undefined);
   const openProjectFileInRightPanel = useAppStore((state) => state.openProjectFileInRightPanel);

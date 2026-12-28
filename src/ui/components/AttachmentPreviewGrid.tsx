@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Attachment } from '../types';
-import { Download, X } from './icons';
-import {
-  Dialog,
-  DialogContent,
-  DialogOverlay,
-  DialogPortal,
-  DialogTitle,
-} from './ui/dialog';
-import { useBrowserNativeOverlayRegistration } from './browser/browser-native-overlay';
+import { ImageLightbox } from './ImageLightbox';
+import { RemotePictures, useRemoteDevice } from './RemotePictures';
 
 export function AttachmentPreviewGrid({ attachments, align = 'end' }: { attachments: Attachment[]; align?: 'start' | 'end' }) {
+  const source = useRemoteDevice();
+  if (source) return <RemotePictures items={attachments.filter(a => a.kind === 'image').map(a =>
+    ({ ...source, name: a.name, path: a.path, attachmentId: a.id }))} />;
+  return <LocalPreviewGrid attachments={attachments} align={align} />;
+}
+
+function LocalPreviewGrid({ attachments, align }: { attachments: Attachment[]; align: 'start' | 'end' }) {
   const imageAttachments = useMemo(
     () => attachments.filter((a) => a.kind === 'image'),
     [attachments]
@@ -57,8 +57,7 @@ export function AttachmentPreviewGrid({ attachments, align = 'end' }: { attachme
   const selectedAttachment = imageAttachments.find((a) => a.id === selectedAttachmentId) ?? null;
   const selectedPreview = selectedAttachment ? previews[selectedAttachment.id] : null;
   const selectedName = selectedAttachment?.name || selectedAttachment?.path.split('/').pop() || 'Image attachment';
-  const lightboxOpen = Boolean(selectedAttachment && selectedPreview);
-  useBrowserNativeOverlayRegistration(lightboxOpen);
+
 
   if (imageAttachments.length === 0) {
     return null;
@@ -126,56 +125,8 @@ export function AttachmentPreviewGrid({ attachments, align = 'end' }: { attachme
         })}
       </div>
 
-      <Dialog
-        open={lightboxOpen}
-        onOpenChange={(open) => {
-          if (!open) setSelectedAttachmentId(null);
-        }}
-      >
-        <DialogPortal>
-          <DialogOverlay className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm" />
-          <DialogContent
-            className="fixed inset-0 z-[101] flex cursor-zoom-out items-center justify-center p-8 outline-none"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) {
-                setSelectedAttachmentId(null);
-              }
-            }}
-          >
-            <DialogTitle className="sr-only">{selectedName}</DialogTitle>
-            {selectedPreview ? (
-              <img
-                src={selectedPreview}
-                alt={selectedName}
-                className="max-h-[calc(100vh-64px)] max-w-[calc(100vw-64px)] cursor-default rounded-lg object-contain shadow-2xl"
-              />
-            ) : null}
-            <div className="absolute right-5 top-5 flex items-center gap-2">
-              <button
-                type="button"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white transition-colors hover:bg-black/65"
-                aria-label="Download image"
-                title="Download"
-                onClick={() => void handleDownload()}
-              >
-                <Download className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white transition-colors hover:bg-black/65"
-                aria-label="Close image preview"
-                title="Close"
-                onClick={() => setSelectedAttachmentId(null)}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="pointer-events-none absolute bottom-4 left-1/2 max-w-[70vw] -translate-x-1/2 truncate rounded-full bg-black/45 px-3 py-1.5 text-[12px] text-white/90">
-              {selectedName}
-            </div>
-          </DialogContent>
-        </DialogPortal>
-      </Dialog>
+      <ImageLightbox key={selectedAttachmentId ?? ''} selectedName={selectedName} selectedPreview={selectedPreview}
+        onClose={() => setSelectedAttachmentId(null)} handleDownload={handleDownload} />
     </>
   );
 }

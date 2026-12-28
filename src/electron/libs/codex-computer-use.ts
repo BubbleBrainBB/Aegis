@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachment-policy';
+import { checkPicture } from '../remote/picture-files';
+import { closeSync, constants, fstatSync, openSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import {
@@ -442,7 +444,8 @@ function openComputerUseArtifactDir(userDataDir: string, sessionId: string, crea
 export function resolveComputerUseArtifact(
   userDataDir: string,
   sessionId: string,
-  sha256: string
+  sha256: string,
+  maxBytes = Infinity,
 ): { mimeType: string; bytes: Buffer; path: string } | null {
   if (!SHA256_RE.test(sha256)) return null;
   const root = openComputerUseArtifactDir(userDataDir, sessionId, false);
@@ -458,7 +461,17 @@ export function resolveComputerUseArtifact(
     }
     // The file itself, not a link out of the folder.
     if (realFile !== candidate) return null;
-    const bytes = readFileSync(realFile);
+    let bytes: Buffer;
+    try {
+      const original = lstatSync(realFile);
+      if (!original.isFile() || original.nlink !== 1 || original.size > maxBytes) return null;
+      const fd = openSync(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const stat = fstatSync(fd);
+        if (original.dev !== stat.dev || original.ino !== stat.ino || stat.nlink !== 1 || stat.size > maxBytes) return null;
+        bytes = readFileSync(fd);
+      } finally { closeSync(fd); }
+    } catch { return null; }
     const digest = createHash('sha256').update(bytes).digest('hex');
     if (digest !== sha256) return null;
     return {
@@ -468,6 +481,35 @@ export function resolveComputerUseArtifact(
     };
   }
   return null;
+}
+
+/** A fork gets its own verified frames. Never use a transcript-supplied
+ * session as the source or authorize cross-session reads in the gateway. */
+export function copyComputerUseFrames(userDataDir: string, source: string, destination: string) {
+  const copies = new Map<string, ComputerUseMediaRef | null>();
+  return (refs: ComputerUseMediaRef[]): ComputerUseMediaRef[] => refs.flatMap(ref => {
+    if (ref?.sessionId !== source || typeof ref.sha256 !== 'string' || !SHA256_RE.test(ref.sha256)) return [];
+    const hash = ref.sha256;
+    if (!copies.has(hash)) {
+      copies.set(hash, null);
+      try {
+        const frame = resolveComputerUseArtifact(userDataDir, source, hash, MAX_ATTACHMENT_BYTES);
+        if (!frame) return [];
+        checkPicture(frame.bytes, frame.mimeType);
+        const root = openComputerUseArtifactDir(userDataDir, destination, true);
+        if (!root) return [];
+        const ext = frame.mimeType === 'image/png' ? 'png' : 'jpg';
+        try {
+          writeFileSync(join(root, hash + '.' + ext), frame.bytes, { mode: 0o600, flag: 'wx' });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' ||
+            !resolveComputerUseArtifact(userDataDir, destination, hash, MAX_ATTACHMENT_BYTES)) return [];
+        }
+        copies.set(hash, { sessionId: destination, sha256: hash, sizeBytes: frame.bytes.length, mimeType: frame.mimeType });
+      } catch { /* Missing or invalid frames must not prevent copying the conversation. */ }
+    }
+    return copies.get(hash) ?? [];
+  });
 }
 
 export const COMPUTER_USE_DENIED_TARGET_MESSAGE =

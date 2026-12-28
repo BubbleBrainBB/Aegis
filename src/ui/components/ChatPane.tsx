@@ -1,3 +1,5 @@
+import { EarlierReportPictures, ReportPictures, RemotePictures } from './RemotePictures';
+import { pictureScopes } from '../utils/picture-scopes';
 import { StreamRetryStatus } from './StreamRetryStatus';
 import { opensTurn } from '../../shared/turn-boundary';
 import { findClaudeRewindAnchor } from '../../shared/claude-rewind-anchor';
@@ -1370,6 +1372,8 @@ export function ChatPane({
     [activeTimelineWorkId]
   );
 
+  const isMainBotChat = useAppStore((state) => Boolean(sessionId) && state.mainBotSessionId === sessionId);
+  const pictureScope = useMemo(() => pictureScopes(session?.messages ?? [], isMainBotChat), [session?.messages, isMainBotChat]);
   const sessionHasGeneratedMedia = useMemo(
     () => (session ? extractGeneratedMediaFromMessages(session.messages).length > 0 : false),
     [session?.messages]
@@ -1419,7 +1423,6 @@ export function ChatPane({
   // started task under the message that opened the turn (while the turn runs
   // and after), and no trace row for what the bot does on the way to its
   // answer (isMainBotQuietWork): it reads as a chat, not as an agent's trace.
-  const isMainBotChat = useAppStore((state) => Boolean(sessionId) && state.mainBotSessionId === sessionId);
   /** Keyed by the index of the message that opens the turn; -1 when that message is not loaded. */
   const taskChipsByOpener = useMemo(() => {
     const map = new Map<number, TaskCardCall[]>();
@@ -2365,11 +2368,12 @@ export function ChatPane({
                       }
                     }
                     const turnMessages = session.messages.slice(turnStartIndex, turnEndIndex + 1);
-                    turnMedia = extractGeneratedMediaFromMessages(turnMessages);
+                    turnMedia = extractGeneratedMediaFromMessages(turnMessages, session.device ? { identity: 'path' } : undefined);
                   }
                   // One gallery only: keep it in the live workstream until that
                   // trace is no longer active, then move it above the answer.
-                  const workMedia = needsWorkMedia ? turnMedia : EMPTY_GENERATED_MEDIA;
+                  const reportIndex = item.type === 'work' ? item.group.originalIndices[0] : item.originalIndex;
+                  const workMedia = needsWorkMedia && (session.device || !pictureScope.has(reportIndex)) ? turnMedia : EMPTY_GENERATED_MEDIA;
                   const answerMedia = needsAnswerMedia ? turnMedia : EMPTY_GENERATED_MEDIA;
                   const turnMediaGallery = answerMedia.length > 0
                     ? <GeneratedMediaGallery items={answerMedia} cwd={session.cwd ?? null} />
@@ -2429,6 +2433,7 @@ export function ChatPane({
                           }
                         >
                           {cardsAfterAnswer && !item.active && quietWork.has(item.group.id) ? null : (
+                          <ReportPictures.Provider value={pictureScope.get(reportIndex) ?? null}>
                           <TaskCardsAfterAnswerProvider value={cardsAfterAnswer}>
                           <ToolExecutionBatch
                             messages={item.group.messages}
@@ -2454,6 +2459,7 @@ export function ChatPane({
                             foldWhileRunning
                           />
                           </TaskCardsAfterAnswerProvider>
+                          </ReportPictures.Provider>
                           )}
                         </div>
                         {designCards}
@@ -2504,6 +2510,11 @@ export function ChatPane({
                         }
                       >
                         {answerFollowsDesign ? designCards : null}
+                        <ReportPictures.Provider value={pictureScope.get(item.originalIndex) ?? null}>
+                        {item.message.reportSources?.map(source =>
+                          <EarlierReportPictures key={source.sessionId + source.before} source={source} />)}
+                        {item.message.remotePictures?.length
+                          ? <RemotePictures items={item.message.remotePictures.filter(p => p.attachmentId?.startsWith('pic:'))} /> : null}
                         {turnMediaGallery}
                         <DesignBoardLinksContext.Provider value={designBoardLinks}>
                         <MessageCard
@@ -2586,6 +2597,8 @@ export function ChatPane({
                           }
                         />
                         </DesignBoardLinksContext.Provider>
+                        {item.message.type === 'user_prompt' && !item.message.steer && item.message.reportPictures?.length
+                          ? <RemotePictures items={item.message.reportPictures} /> : null}
                         {taskChips && !chipsUnderPrompt ? (
                           <div className="-ml-2 my-2 flex flex-wrap gap-x-1 gap-y-0.5" data-main-bot-task-chips>{taskChips}</div>
                         ) : null}
@@ -2605,6 +2618,7 @@ export function ChatPane({
                             </TaskCardsAfterAnswerProvider>
                           </div>
                         ) : null}
+                        </ReportPictures.Provider>
                       </div>
                       {answerFollowsDesign ? null : designCards}
                       {showTurnChangesCard && turnCard ? <TurnChangesCard summary={turnCard} /> : null}
@@ -2617,6 +2631,7 @@ export function ChatPane({
               </TurnDiffContext.Provider>
 
               {(streamingWorkstreamModel || shouldRenderStandalonePartial) && (
+                <ReportPictures.Provider value={pictureScope.get(session.messages.length - 1) ?? null}>
                 <div className="my-2 min-w-0 overflow-x-auto streaming-content">
                   {streamingWorkstreamModel ? (
                     <WorkstreamDisclosure
@@ -2642,6 +2657,7 @@ export function ChatPane({
                     </ErrorBoundary>
                   ) : null}
                 </div>
+                </ReportPictures.Provider>
               )}
               {/* A widget being written before anything else in the turn. */}
               {session.status === 'running' && !hasActiveTimelineWork && !streamingWorkstreamModel ? <LiveWidgetDrafts /> : null}

@@ -1,3 +1,4 @@
+import type { TaskPicture } from '../../../shared/remote/pictures';
 // What the main bot is waiting to hear about: one row per task it started or
 // wrote to. A row is armed until that task's turn ends; then it holds the
 // report until the bot's conversation can take it. A task armed again before
@@ -23,6 +24,7 @@ export interface MainBotDb {
 }
 
 export interface MainBotReport {
+  pictures?: TaskPicture[];
   status: string;
   text: string;
   at: number;
@@ -245,6 +247,7 @@ interface Row {
   report_text: string | null;
   reported_at: number | bigint | null;
   report_ran: string | null;
+  report_pictures: string | null;
   armed_ran: string | null;
   earlier: string | null;
 }
@@ -260,7 +263,7 @@ function reportsFrom(text: string | null): MainBotReport[] {
       )
       .map((item) => {
         const ran = ranFrom(item.ran);
-        return { status: item.status, text: item.text, at: item.at, ...(ran ? { ran } : {}) };
+        return { status: item.status, text: item.text, at: item.at, ...(Array.isArray(item.pictures) ? { pictures: item.pictures } : {}), ...(ran ? { ran } : {}) };
       });
   } catch {
     // An unreadable list holds nothing.
@@ -269,6 +272,11 @@ function reportsFrom(text: string | null): MainBotReport[] {
 }
 
 function fromRow(row: Row): MainBotWatch {
+  let pictures: TaskPicture[] | undefined;
+  try {
+    const parsed = row.report_pictures && JSON.parse(row.report_pictures);
+    if (Array.isArray(parsed)) pictures = parsed;
+  } catch { /* Older reports have no pictures. */ }
   let held: string[] = [];
   try {
     const parsed = row.held ? (JSON.parse(row.held) as unknown) : [];
@@ -283,7 +291,7 @@ function fromRow(row: Row): MainBotWatch {
     armedAt: Number(row.armed_at),
     ...(ranOf(row.armed_ran).ran ? { armedRan: ranOf(row.armed_ran).ran } : {}),
     held,
-    report: row.report_status === null ? null : { status: row.report_status, text: row.report_text ?? '', at: Number(row.reported_at ?? 0), ...ranOf(row.report_ran) },
+    report: row.report_status === null ? null : { status: row.report_status, text: row.report_text ?? '', at: Number(row.reported_at ?? 0), ...ranOf(row.report_ran), ...(pictures ? { pictures } : {}) },
     earlier: reportsFrom(row.earlier),
   };
 }
@@ -307,6 +315,7 @@ export class MainBotStore {
     `);
     const columns = db.prepare('PRAGMA table_info(main_bot_watches)').all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === 'earlier')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN earlier TEXT');
+    if (!columns.some(column => column.name === 'report_pictures')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN report_pictures TEXT');
     if (!columns.some((column) => column.name === 'report_ran')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN report_ran TEXT');
     if (!columns.some((column) => column.name === 'armed_ran')) db.exec('ALTER TABLE main_bot_watches ADD COLUMN armed_ran TEXT');
     db.exec(`
@@ -390,7 +399,7 @@ export class MainBotStore {
          ON CONFLICT(task_id) DO UPDATE SET
            title = excluded.title, device = excluded.device, armed_at = excluded.armed_at, earlier = excluded.earlier,
            armed_ran = COALESCE(excluded.armed_ran, main_bot_watches.armed_ran),
-           report_status = NULL, report_text = NULL, reported_at = NULL, report_ran = NULL`,
+           report_status = NULL, report_text = NULL, reported_at = NULL, report_ran = NULL, report_pictures = NULL`,
       )
       .run(input.taskId, input.title, input.device, input.at, earlier.length ? JSON.stringify(earlier) : null, input.ran ? JSON.stringify(input.ran) : null);
   }
@@ -399,10 +408,10 @@ export class MainBotStore {
     this.db.prepare('UPDATE main_bot_watches SET held = ? WHERE task_id = ?').run(held.length ? JSON.stringify(held) : null, taskId);
   }
 
-  setReport(taskId: string, report: { status: string; text: string; at: number; ran?: MainBotRan }): void {
+  setReport(taskId: string, report: MainBotReport): void {
     this.db
-      .prepare('UPDATE main_bot_watches SET report_status = ?, report_text = ?, reported_at = ?, report_ran = ? WHERE task_id = ?')
-      .run(report.status, report.text, report.at, report.ran ? JSON.stringify(report.ran) : null, taskId);
+      .prepare('UPDATE main_bot_watches SET report_status = ?, report_text = ?, reported_at = ?, report_ran = ?, report_pictures = ? WHERE task_id = ?')
+      .run(report.status, report.text, report.at, report.ran ? JSON.stringify(report.ran) : null, report.pictures?.length ? JSON.stringify(report.pictures) : null, taskId);
   }
 
   /**
@@ -449,8 +458,8 @@ export class MainBotStore {
     }
     const earlier = watch.earlier.slice(0, -1);
     this.db
-      .prepare('UPDATE main_bot_watches SET held = NULL, earlier = ?, report_status = ?, report_text = ?, reported_at = ?, report_ran = ? WHERE task_id = ?')
-      .run(earlier.length ? JSON.stringify(earlier) : null, last.status, last.text, last.at, last.ran ? JSON.stringify(last.ran) : null, taskId);
+      .prepare('UPDATE main_bot_watches SET held = NULL, earlier = ?, report_status = ?, report_text = ?, reported_at = ?, report_ran = ?, report_pictures = ? WHERE task_id = ?')
+      .run(earlier.length ? JSON.stringify(earlier) : null, last.status, last.text, last.at, last.ran ? JSON.stringify(last.ran) : null, last.pictures?.length ? JSON.stringify(last.pictures) : null, taskId);
   }
 
   remove(taskId: string): void {

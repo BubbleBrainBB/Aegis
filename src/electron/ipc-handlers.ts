@@ -1,3 +1,5 @@
+import { pictureOutbox, offerPictureOutbox } from './remote/picture-files';
+import { remoteLookupEvidence, scopeReportPage } from './libs/main-bot/report-images';
 import { withDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../shared/directory-references';
 import { parseRemoteProjectPath } from '../shared/remote/remote-path';
 import { validateDirectoryReferences } from './libs/file-attachments';
@@ -5492,6 +5494,7 @@ function applyMainBotProvider(
  */
 function setupMainBotEntry(mainWindow: BrowserWindow): void {
   setupMainBot({
+    picturesChanged: payload => broadcast(mainWindow, { type: 'stream.task_pictures', payload }),
     userDataDir: app.getPath('userData'),
     bots: mainBotBots(),
     // Answered once the session exists; the agent's startup follows. One that fails then reaches the bot as that task's turn ending in an error.
@@ -5590,12 +5593,13 @@ function filterMainBotHistoryPage(
 ): StreamMessage[] {
   if (session.session_role !== 'main' || messages.length === 0) return messages;
   let startsInHandoff = false;
+  let preceding: StreamMessage | undefined;
   const first = messages[0];
   const cursorOffset = cursor !== null ? Number(cursor) : 0;
   if (
     Number.isFinite(cursorOffset) &&
     cursorOffset > 0 &&
-    first.type !== 'user_prompt' &&
+    !opensTurn(first) &&
     !(first.type === 'system' && first.subtype === 'context_refreshed')
   ) {
     // Only when pagination cuts mid-turn: inspect the preceding turn opener so
@@ -5604,18 +5608,22 @@ function filterMainBotHistoryPage(
       renderableCache?.value ??
       sessions.getSessionHistory(session.id).filter((message) => message.type !== 'stream_event');
     if (renderableCache) renderableCache.value = renderable;
+    let sawRemoteLookup = false;
     for (let index = Math.min(cursorOffset, renderable.length) - 1; index >= 0; index -= 1) {
       const candidate = renderable[index];
-      if (candidate.type === 'user_prompt') {
+      if (opensTurn(candidate)) {
+        preceding = sawRemoteLookup && candidate.reportPictures == null ? { ...candidate, reportPictures: [] } : candidate;
         startsInHandoff = isMainBotHandoffPromptMessage(candidate);
         break;
       }
+      sawRemoteLookup ||= remoteLookupEvidence(candidate);
       if (candidate.type === 'system' && candidate.subtype === 'context_refreshed') {
         break;
       }
     }
   }
-  return stripMainBotHandoffTurns(messages, startsInHandoff);
+  const priorRemote = cursorOffset > 0 && sessions.mainBotHasRemoteContext(session.id, first.createdAt ?? Date.now());
+  return scopeReportPage(sessions.getDatabase(), stripMainBotHandoffTurns(messages, startsInHandoff), preceding, priorRemote);
 }
 
 export async function loadVisibleSessionHistoryPage(
@@ -5993,6 +6001,7 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
       const payload: SessionStartPayload = {
         cwd: project.path, projectCwd: project.path, provider, prompt, title: extras?.title || prompt.slice(0, 60), skipTitleGeneration: true,
         ...(extras?.brief ? { effectivePrompt: extras.brief } : {}),
+        remotePictureOutbox: true,
         envMode: 'local', createIsolatedWorkspace: extras?.worktree || undefined, scope: 'project', teamMode: 'solo', teamId: null,
         ...remoteTaskPayload(provider, extras),
         ...(provider === 'codex' ? await codexReferences(prompt, project.path) : {}),
@@ -11445,7 +11454,14 @@ async function startSession(
   startRunner(
     mainWindow,
     session,
-    runnerPrompt,
+    payload.remotePictureOutbox && !isHumanDrivenOnlyProvider(chosenProvider) && !sourcePrompt.startsWith('/') &&
+      offerPictureOutbox(chosenProvider,
+        chosenProvider === 'codex' ? normalizeCodexPermissionMode(codexPermissionMode) : selectedClaudeAccessMode,
+        chosenProvider === 'codex' ? normalizeCodexExecutionMode(codexExecutionMode) : selectedClaudeExecutionMode)
+      ? runnerPrompt + '\n\n<aegis_task_images>For new images this task produces for the user, you may save a copy directly in '
+        + JSON.stringify(pictureOutbox(join(app.getPath('userData'), 'task-pictures'), session.id))
+        + ' (create the directory if needed, unique filenames, PNG/JPEG/GIF/WebP up to 10 MB each). Link each copy as [caption](<absolute path>) for preview on paired devices. Only share images intended for this task. Respect read-only instructions.</aegis_task_images>'
+      : runnerPrompt,
     undefined,
     outgoingAttachments,
     chosenProvider,
@@ -12135,6 +12151,12 @@ async function handleSessionContinueImpl(
   let persistedUserPrompt: Extract<StreamMessage, { type: 'user_prompt' }> | undefined;
   if (echoPrompt) {
     const createdAt = Date.now();
+    // Ordinary replies can quote a report from context without any lookup.
+    // Only a trusted delivery or a bound tool result can add picture references.
+    const pictureOrigin = workflowPrompt
+      ? { workflowPrompt, ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}) }
+      : session.session_role === 'main' && !claudeSteer && sessions.mainBotHasRemoteContext(sessionId, createdAt)
+        ? { reportPictures: [] } : {};
     broadcast(mainWindow, {
       type: 'stream.user_prompt',
       payload: {
@@ -12143,7 +12165,7 @@ async function handleSessionContinueImpl(
         attachments: outgoingAttachments,
         directoryReferences: payload.directoryReferences,
         createdAt,
-        ...(workflowPrompt ? { workflowPrompt } : {}),
+        ...pictureOrigin,
         ...(design ? { design } : {}),
         ...(designSelection ? { designSelection } : {}),
         ...(reviewComments ? { reviewComments } : {}),
@@ -12159,7 +12181,7 @@ async function handleSessionContinueImpl(
       attachments: outgoingAttachments,
       directoryReferences: payload.directoryReferences,
       createdAt,
-      ...(workflowPrompt ? { workflowPrompt } : {}),
+      ...pictureOrigin,
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
       ...(reviewComments ? { reviewComments } : {}),

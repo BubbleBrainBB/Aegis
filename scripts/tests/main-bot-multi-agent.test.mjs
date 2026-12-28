@@ -969,6 +969,37 @@ try {
       olderPage.messages.some((m) => JSON.stringify(m).includes('Alpha milestone acknowledged.')),
       'backfilled page surfaces the preceding visible turn',
     );
+
+    // A steer on the first row of a page belongs to the preceding remote turn.
+    const refs = [{sessionId:'rh-abcdef123456-22222222-2222-4222-8222-222222222222',
+      device:'Test Mac', name:'failure.png', path:'/tmp/failure.png', messageId:'shot'}];
+    store.addMessage(mainId,{type:'user_prompt',prompt:'Task report: Test',workflowPrompt:'follow-up',reportPictures:refs,createdAt:baseTs+11});
+    store.addMessage(mainId,{type:'user_prompt',prompt:'more',steer:true,createdAt:baseTs+12});
+    store.addMessage(mainId,{type:'user_prompt',prompt:'original',steer:true,createdAt:baseTs+13});
+    store.addMessage(mainId,{type:'assistant',uuid:'steer-answer',createdAt:baseTs+14,
+      message:{role:'assistant',content:[{type:'text',text:'`/tmp/failure.png`'}]}});
+    const cut = await ipc.loadVisibleSessionHistoryPage(mainRow,historySource,unifiedMain,null,2);
+    assert.equal(cut.messages[0].steer,true);
+    assert.deepEqual(cut.messages[0].reportPictures,refs);
+    console.log('PASS N5: paginated SQLite history starting on second steer retains report scope');
+
+    // Even older unmarked ordinary replies must not go local just because
+    // pagination or a fresh agent thread omitted the original report.
+    store.addMessage(mainId,{type:'system',subtype:'context_refreshed',createdAt:baseTs+15});
+    store.addMessage(mainId,{type:'user_prompt',prompt:'Show it again',createdAt:baseTs+16});
+    store.addMessage(mainId,{type:'assistant',uuid:'context-answer',createdAt:baseTs+17,
+      message:{role:'assistant',content:[{type:'text',text:'![image](/tmp/failure.png)'}]}});
+    for (const size of [1,2,3]) {
+      const page = await ipc.loadVisibleSessionHistoryPage(mainRow,historySource,unifiedMain,null,size);
+      assert.deepEqual(page.messages.at(size===1 ? -1 : -2).reportPictures,[], 'no authority from hidden report');
+    }
+    store.addMessage(mainId,{type:'user_prompt',prompt:'Task report: Local',workflowPrompt:'follow-up',reportPictures:null,createdAt:baseTs+18});
+    store.addMessage(mainId,{type:'assistant',uuid:'local-answer',createdAt:baseTs+19,
+      message:{role:'assistant',content:[{type:'text',text:'![local](/tmp/failure.png)'}]}});
+    const localPage = await ipc.loadVisibleSessionHistoryPage(mainRow,historySource,unifiedMain,null,1);
+    assert.equal(localPage.messages[0].reportPictures ?? null,null);
+    console.log('PASS F1: paginated follow-up after context refresh stays guarded, explicit local report stays local');
+
   } finally {
     Module._load = originalModuleLoad;
     try {
