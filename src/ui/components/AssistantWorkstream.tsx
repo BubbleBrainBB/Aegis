@@ -77,9 +77,9 @@ import { ProviderIcon } from './AgentModelPicker';
 import { WorkflowBoard } from './workflow/WorkflowBoard';
 import { isStartSessionToolName } from '../../shared/follow-up';
 import { SubSessionCard } from './follow-up/SubSessionCard';
-import { isMainBotTaskActionToolName } from '../../shared/main-bot';
+import { isMainBotTaskActionToolName, mainBotToolKind, parseMainBotTaskResult } from '../../shared/main-bot';
 import { supersededMainBotFailedIds } from '../utils/follow-up-entries';
-import { MainBotTaskLine } from './main-bot/MainBotTaskLine';
+import { MainBotTaskLine, useBotReceiptFilter } from './main-bot/MainBotTaskLine';
 import { isShowWidgetToolName, widgetFromToolInput } from '../../shared/widget';
 import { InlineWidget } from './widget/InlineWidget';
 import { ImageStudioSessionContext } from '../lib/image-studio';
@@ -152,9 +152,9 @@ export function AssistantWorkstream({
     return lastMedia >= 0 ? lastMedia : lastCompact >= 0 ? lastCompact : groups.length - 1;
   }, [generatedMedia, groups]);
 
-  const supersededMainBotIds = useMemo(() => supersededMainBotIdsInEntries(model.entries), [model.entries]);
+  const hiddenIds = useHiddenMainBotIds(model.entries);
 
-  if (model.entries.length === 0 && !model.todoProgress && drafts.length === 0) {
+  if (!model.todoProgress && drafts.length === 0 && model.entries.every((entry) => entry.type === 'task' && hiddenIds.has(entry.block.id))) {
     return null;
   }
 
@@ -185,7 +185,7 @@ export function AssistantWorkstream({
           <CompactGroup
             key={groupKey}
             entries={group.entries}
-            supersededIds={supersededMainBotIds}
+            hiddenIds={hiddenIds}
             isLatestRunning={idx === groups.length - 1 && model.state === 'running' && !model.retrying}
             statusOutside={statusOutside}
           />
@@ -327,22 +327,22 @@ function TextSegment({
 
 function CompactGroup({
   entries,
-  supersededIds,
+  hiddenIds,
   isLatestRunning,
   statusOutside,
 }: {
   entries: WorkstreamEntry[];
-  supersededIds: ReadonlySet<string>;
+  hiddenIds: ReadonlySet<string>;
   isLatestRunning: boolean;
   statusOutside: boolean;
 }) {
   const { changeRecordsByToolUseId, onOpenDiff } = useTurnDiffContext();
   const visibleEntries = useMemo(
     () =>
-      supersededIds.size > 0
-        ? entries.filter((entry) => !(entry.type === 'task' && supersededIds.has(entry.block.id)))
+      hiddenIds.size > 0
+        ? entries.filter((entry) => !(entry.type === 'task' && hiddenIds.has(entry.block.id)))
         : entries,
-    [entries, supersededIds]
+    [entries, hiddenIds]
   );
   const stages = useMemo(
     () => summarizeWorkstreamEntries(visibleEntries, { changeRecordsByToolUseId }),
@@ -865,8 +865,8 @@ export const PinnedNoteIdsProvider = PinnedNoteIds.Provider;
 const TaskCardsAfterAnswer = createContext(false);
 export const TaskCardsAfterAnswerProvider = TaskCardsAfterAnswer.Provider;
 
-function supersededMainBotIdsInEntries(entries: readonly WorkstreamEntry[]): Set<string> {
-  const calls = entries
+function mainBotCallsInEntries(entries: readonly WorkstreamEntry[]) {
+  return entries
     .filter((entry): entry is TaskEntry => entry.type === 'task' && isMainBotTaskActionToolName(entry.toolName))
     .map((entry) => ({
       toolUseId: entry.block.id,
@@ -876,18 +876,37 @@ function supersededMainBotIdsInEntries(entries: readonly WorkstreamEntry[]): Set
       resultText: entry.result ? getToolResultOutputContent(entry.result) : null,
       failed: entry.status === 'error' || entry.result?.is_error === true,
     }));
-  return supersededMainBotFailedIds(calls);
+}
+
+// Resolve retries against the full trace before removing receipts. Filter before
+// stage layout so a send on its own leaves no group, margin or thinking footer.
+function useHiddenMainBotIds(entries: readonly WorkstreamEntry[]) {
+  const calls = useMemo(() => mainBotCallsInEntries(entries), [entries]);
+  const sent = useMemo(
+    () => calls
+      .filter((call) => !call.failed && call.resultText !== null && mainBotToolKind(call.toolName) === 'message')
+      .map(({ toolUseId, input, resultText }) => ({ toolUseId, input, result: parseMainBotTaskResult(resultText) })),
+    [calls]
+  );
+  const hideReceipt = useBotReceiptFilter(sent.length > 0, sent.some(({ result }) => !result.sessionId));
+  return useMemo(() => {
+    const hidden = supersededMainBotFailedIds(calls);
+    for (const { toolUseId, input, result } of sent) {
+      if (hideReceipt(result.sessionId, result.bot, input)) hidden.add(toolUseId);
+    }
+    return hidden;
+  }, [calls, sent, hideReceipt]);
 }
 
 export function TurnWorkflowBoards({ entries }: { entries: WorkstreamEntry[] }) {
   const cardsAfterAnswer = useContext(TaskCardsAfterAnswer);
-  const superseded = useMemo(() => supersededMainBotIdsInEntries(entries), [entries]);
+  const hiddenIds = useHiddenMainBotIds(entries);
   const pinned = useMemo(
     () =>
       pinnedTurnEntries(entries).filter(
-        (entry) => !(cardsAfterAnswer && isTaskCardEntry(entry)) && !(entry.type === 'task' && superseded.has(entry.block.id))
+        (entry) => !(cardsAfterAnswer && isTaskCardEntry(entry)) && !(entry.type === 'task' && hiddenIds.has(entry.block.id))
       ),
-    [entries, cardsAfterAnswer, superseded],
+    [entries, cardsAfterAnswer, hiddenIds],
   );
   if (pinned.length === 0) return null;
   return (
