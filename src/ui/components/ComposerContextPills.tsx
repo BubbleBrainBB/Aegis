@@ -18,6 +18,7 @@ export const CONTEXT_PILL_CLASS = 'aegis-composer-context-pill';
 export function ComposerContextPills({
   cwd,
   projectName,
+  isNewTask = false,
   hasSelectedCwd,
   disabled,
   onSelectRecent,
@@ -28,6 +29,7 @@ export function ComposerContextPills({
 }: {
   cwd: string | null;
   projectName: string;
+  isNewTask?: boolean;
   hasSelectedCwd: boolean;
   disabled?: boolean;
   onSelectRecent: (dir: string) => void;
@@ -39,6 +41,7 @@ export function ComposerContextPills({
   startMode?: 'local' | 'worktree';
   onStartModeChange?: (mode: 'local' | 'worktree') => void;
 }) {
+  const projectMenuSide = isNewTask ? 'bottom' : 'top';
   // Git runs on the Mac that has the project; here only its Local or worktree choice applies.
   const remote = useRemoteTarget(cwd);
   const { current: branch, isRepo: localRepo, localBranches, loading: branchesLoading, refresh: refreshBranches } =
@@ -120,7 +123,7 @@ export function ComposerContextPills({
 
   return (
     <div className="aegis-composer-context-row">
-      <ComposerProjectPicker cwd={cwd || ''} projectName={projectName} disabled={disabled} onSelect={onSelectRecent} onSelectNoProject={onSelectNoProject} />
+      <ComposerProjectPicker cwd={cwd || ''} projectName={projectName} side={projectMenuSide} disabled={disabled} onSelect={onSelectRecent} onSelectNoProject={onSelectNoProject} />
       {hasSelectedCwd ? (
         <>
           {isRepo && branch ? (
@@ -139,7 +142,7 @@ export function ComposerContextPills({
               <DropdownMenu.Portal>
                 <DropdownMenu.Content
                   align="start"
-                  side="top"
+                  side={projectMenuSide}
                   sideOffset={6}
                   className="z-50 flex max-h-[min(360px,var(--available-height))] w-[280px] flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-2 shadow-[0_18px_44px_rgba(15,23,42,0.14)]"
                 >
@@ -156,10 +159,16 @@ export function ComposerContextPills({
                       className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
                     />
                   </div>
-                  <div className="px-2 pb-1 pt-2 text-[11px] font-medium text-[var(--text-muted)]">
-                    Branches
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto">
+                  {!isNewTask && (
+                    <div className="px-2 pb-1 pt-2 text-[11px] font-medium text-[var(--text-muted)]">
+                      Branches
+                    </div>
+                  )}
+                  <div
+                    role={isNewTask ? 'group' : undefined}
+                    aria-label={isNewTask ? 'Branches' : undefined}
+                    className={`min-h-0 flex-1 overflow-y-auto${isNewTask ? ' mt-1' : ''}`}
+                  >
                     {branchesLoading && localBranches.length === 0 ? (
                       <div className="px-2 py-1.5 text-[12px] text-[var(--text-muted)]">Loading branches…</div>
                     ) : filteredLocalBranches.length === 0 ? (
@@ -174,7 +183,7 @@ export function ComposerContextPills({
                           title={entry.name}
                           className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[var(--text-primary)] outline-none data-[highlighted]:bg-[var(--bg-tertiary)]"
                         >
-                          <GitBranch className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          {!isNewTask && <GitBranch className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />}
                           <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                           {entry.name === branch ? (
                             <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />

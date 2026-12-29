@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export const NEW_TASK_PLACEHOLDER = 'Describe a task, / for skills, @ for context';
+export const NEW_TASK_PLACEHOLDER = 'Describe a task, / for skills';
 
 /**
  * Landing chrome used both on first app entry (NewSessionView) and on a

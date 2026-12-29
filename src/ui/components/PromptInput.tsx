@@ -48,6 +48,7 @@ import { getReviewComments, openReviewComment, useReviewCommentStore, useReviewC
 import { withReviewComments, type ReviewComment } from '../../shared/review-comments';
 import { useDesignStore } from '../store/useDesignStore';
 import { useAttachmentImport } from '../hooks/useAttachmentImport';
+import { ComposerSuggestionMenu } from './ComposerSuggestionMenu';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
 import { TaskMentionMenu } from './TaskMentionMenu';
@@ -1760,6 +1761,12 @@ export function PromptInput({
     }
 
     if (capabilityMenu.hasSlashQuery) {
+      if (e.key === 'Escape' && capabilityMenu.composerTriggerKind === 'slash-command') {
+        e.preventDefault();
+        e.stopPropagation();
+        capabilityMenu.dismiss();
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         capabilityMenu.moveSelection(1);
@@ -1882,7 +1889,7 @@ export function PromptInput({
         })} />}
         <div className="group relative">
           {projectFileMentions.hasMentionQuery ? (
-            <div className="absolute inset-x-0 bottom-full z-40">
+            <ComposerSuggestionMenu>
               <ProjectFileMentionMenu
                 suggestions={projectFileMentions.suggestions}
                 selectedIndex={projectFileMentions.selectedIndex}
@@ -1891,7 +1898,7 @@ export function PromptInput({
                   void handleSelectProjectFile(suggestion);
                 }}
               />
-            </div>
+            </ComposerSuggestionMenu>
           ) : taskMentions.open ? (
             <div className="absolute inset-x-0 bottom-full z-40">
               <TaskMentionMenu
@@ -1901,7 +1908,7 @@ export function PromptInput({
               />
             </div>
           ) : capabilityMenu.hasSlashQuery ? (
-            <div className="absolute inset-x-0 bottom-full z-40">
+            <ComposerSuggestionMenu adaptive={capabilityMenu.composerTriggerKind === 'slash-command'}>
               <ClaudeSkillMenu
                 suggestions={capabilityMenu.suggestions}
                 selectedIndex={capabilityMenu.selectedIndex}
@@ -1914,7 +1921,7 @@ export function PromptInput({
                 }}
                 onHighlight={capabilityMenu.setSelectedIndex}
               />
-            </div>
+            </ComposerSuggestionMenu>
           ) : null}
           {footer && isLandingSurface ? footer : null}
           {approvalPending && approvalPanel ? (

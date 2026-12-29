@@ -23,6 +23,7 @@ import { sendEvent } from '../hooks/useIPC';
 import type { Attachment } from '../types';
 import { Plus } from './icons';
 import { AttachmentChips } from './AttachmentChips';
+import { ComposerSuggestionMenu } from './ComposerSuggestionMenu';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
 import { TaskMentionMenu } from './TaskMentionMenu';
@@ -588,6 +589,12 @@ export function NewSessionView() {
     }
 
     if (capabilityMenu.hasSlashQuery) {
+      if (e.key === 'Escape' && capabilityMenu.composerTriggerKind === 'slash-command') {
+        e.preventDefault();
+        e.stopPropagation();
+        capabilityMenu.dismiss();
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         capabilityMenu.moveSelection(1);
@@ -622,7 +629,7 @@ export function NewSessionView() {
       <NewThreadLanding>
             <div className="group relative">
               {projectFileMentions.hasMentionQuery ? (
-                <div className="absolute inset-x-0 bottom-full z-40 mb-1">
+                <ComposerSuggestionMenu>
                   <ProjectFileMentionMenu
                     suggestions={projectFileMentions.suggestions}
                     selectedIndex={projectFileMentions.selectedIndex}
@@ -631,7 +638,7 @@ export function NewSessionView() {
                       void handleSelectProjectFile(suggestion);
                     }}
                   />
-                </div>
+                </ComposerSuggestionMenu>
               ) : taskMentions.open ? (
                 <div className="absolute inset-x-0 bottom-full z-40 mb-1">
                   <TaskMentionMenu
@@ -641,7 +648,7 @@ export function NewSessionView() {
                   />
                 </div>
               ) : capabilityMenu.hasSlashQuery ? (
-                <div className="absolute inset-x-0 bottom-full z-40 mb-1">
+                <ComposerSuggestionMenu fallbackClassName="mb-1" adaptive={capabilityMenu.composerTriggerKind === 'slash-command'}>
                   <ClaudeSkillMenu
                     suggestions={capabilityMenu.suggestions}
                     selectedIndex={capabilityMenu.selectedIndex}
@@ -654,10 +661,11 @@ export function NewSessionView() {
                     }}
                     onHighlight={capabilityMenu.setSelectedIndex}
                   />
-                </div>
+                </ComposerSuggestionMenu>
               ) : null}
 
               <ComposerContextPills
+                isNewTask
                 cwd={cwd || null}
                 projectName={projectName}
                 hasSelectedCwd={hasSelectedCwd}
