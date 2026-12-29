@@ -82,19 +82,41 @@ export function shortWaitTarget(target: string): string {
   return run ? `${run[1]} · Actions run` : target;
 }
 
-/** Why a wait cannot be looked at, or could not be set, in a few words; the full text stays in the tooltip. */
-export function shortWaitReason(text: string | null | undefined): string {
-  const said = (text ?? '').trim();
+/** Preserve the endpoint and diagnostic text, but hide credentials in URLs, headers and CLI errors. */
+function waitDetail(text: string | null | undefined): string {
+  return (text ?? '').trim()
+    .replace(/(https?:\/\/)[^/\s"']+@/gi, '$1[redacted]@')
+    .replace(/(https?:\/\/[^\s"'?#]+)[?#][^\s"']*/gi, '$1?[redacted]')
+    .replace(/\b(authorization)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|token)\s+)?[^\s"',;]+/gi, '$1: [redacted]')
+    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, '$1 [redacted]')
+    .replace(/\b((?:gh_|github_|access_)?token|password|api[_-]?key)["']?\s*[:=]\s*["']?[^\s"',;]+/gi, '$1=[redacted]')
+    .replace(/\b(?:gh[pousr]_|github_pat_)[a-z0-9_]+/gi, '[redacted]');
+}
+
+/** Only an existing GitHub wait retries. A failed wait_for can contain the very same gh error. */
+export function shortWaitReason(text: string | null | undefined, wait?: MainBotWaitView): string {
+  const said = waitDetail(text).replace(/\s+/g, ' ');
   if (/not installed/i.test(said)) return 'GitHub CLI is not installed';
   if (/not signed in/i.test(said)) return 'GitHub CLI is signed out';
   if (/shows no such thing|does not show/i.test(said)) return 'not found on GitHub';
-  if (/limiting requests|rate limit/i.test(said)) return 'GitHub is limiting requests';
+  if (/limiting requests|rate limit|\bHTTP 429\b/i.test(said)) return 'GitHub is limiting requests';
   if (/already wait/i.test(said)) return 'already waiting for it';
   if (/as many as Aegis keeps/i.test(said)) return 'too many waits';
   if (/made again \d+ times/i.test(said)) return 'needs your say first';
   if (/acted on your own many times/i.test(said)) return 'needs your say first';
-  const first = said.split(/[.:]/)[0];
-  return first.length > 60 ? `${first.slice(0, 59)}…` : first;
+  if (/\b(?:post|get) "https:\/\/api\.github\.com\/[^"]*": (?:unexpected )?EOF\b/i.test(said)) {
+    const retrying = wait?.status === 'waiting' && wait.kind !== 'time' && (wait.by ?? wait.expiresAt ?? Infinity) > Date.now();
+    return retrying ? 'GitHub connection interrupted. Retrying automatically.' : 'GitHub connection interrupted.';
+  }
+  if (/\bHTTP 401\b/i.test(said)) return 'GitHub authentication failed (HTTP 401).';
+  if (/\bHTTP 403\b/i.test(said)) return 'GitHub denied access (HTTP 403).';
+  if (/\bHTTP 404\b/i.test(said)) return 'Not found on GitHub (HTTP 404).';
+  if (/\bHTTP 5\d\d\b/i.test(said)) return 'GitHub returned a server error.';
+  if (/\b(?:ETIMEDOUT|i\/o timeout|context deadline exceeded)\b/i.test(said)) return 'GitHub request timed out.';
+  if (/\b(?:post|get) "https:\/\/api\.github\.com\//i.test(said)) return 'Could not read the GitHub response.';
+  // A colon or a period can be part of a URL, version, or the explanation itself.
+  if (said.length <= 80 && /[a-z]/i.test(said) && /^[\x20-\x7e]+$/.test(said)) return said;
+  return wait ? 'Could not check GitHub.' : 'Could not set the wait.';
 }
 
 function KindIcon({ kind, className }: { kind: MainBotWaitView['kind']; className?: string }) {
@@ -145,7 +167,7 @@ export function MainBotWaitLine({ toolName, input, resultText, failed, pending }
           icon={pending ? <LoaderCircle className="animate-spin" /> : <X />}
           title={<>{pending ? 'Calling off the wait for' : failed ? 'Could not call off the wait for' : 'Called off the wait for'} {name}</>}
           tone={failed ? 'error' : 'default'}
-          hint={failed && resultText ? resultText : undefined}
+          hint={failed && resultText ? waitDetail(resultText) : undefined}
         />
       </div>
     );
@@ -160,7 +182,7 @@ export function MainBotWaitLine({ toolName, input, resultText, failed, pending }
   if (failed) {
     return (
       <div className="my-1" data-main-bot-wait-line="failed">
-        <TraceLine as="div" icon={<AlertTriangle />} title={<>Could not wait for {name}</>} meta={shortWaitReason(resultText)} tone="error" hint={resultText ?? undefined} />
+        <TraceLine as="div" className="wait-problem" icon={<AlertTriangle />} title={<>Could not wait for {name}</>} meta={shortWaitReason(resultText)} tone="error" hint={waitDetail(resultText)} />
       </div>
     );
   }
@@ -178,11 +200,11 @@ export function MainBotWaitLine({ toolName, input, resultText, failed, pending }
     : !waiting
       ? wait.status === 'cancelled' ? 'cancelled' : wait.status === 'expired' ? 'expired' : wait.ended?.summary
       : wait.problem
-        ? <span className="text-[var(--warning)]" title={wait.problem}>{shortWaitReason(wait.problem)}</span>
+        ? <span className="text-[var(--warning)]" title={waitDetail(wait.problem)}>{shortWaitReason(wait.problem, wait)}</span>
         : wait.kind === 'time' ? (wait.by !== null ? waitMoment(wait.by) : undefined) : wait.stands ?? undefined;
   return (
     <div className="my-1" data-main-bot-wait-line={wait?.status ?? (loaded ? 'gone' : 'waiting')}>
-      <TraceLine as="div" icon={<KindIcon kind={kind} />} title={<>{waiting ? 'Waiting for' : 'Waited for'} {name}</>} meta={meta} hint={wait?.target || undefined} />
+      <TraceLine as="div" className={waiting && wait?.problem ? 'wait-problem' : ''} icon={<KindIcon kind={kind} />} title={<>{waiting ? 'Waiting for' : 'Waited for'} {name}</>} meta={meta} hint={wait?.target || undefined} />
     </div>
   );
 }
@@ -328,7 +350,7 @@ function WaitRow({ wait }: { wait: MainBotWaitView }) {
     wait.label,
     wait.target ? `${wait.target}: until ${wait.waitsFor}` : '',
     wait.by === null && wait.expiresAt !== null ? `No deadline. Stops watching ${waitMoment(wait.expiresAt)}.` : '',
-    wait.problem ?? '',
+    waitDetail(wait.problem),
   ].filter(Boolean).join('\n');
   return (
     <div className="group/wait flex items-start" data-main-bot-wait={wait.id}>
@@ -341,9 +363,9 @@ function WaitRow({ wait }: { wait: MainBotWaitView }) {
           </span>
           {wait.kind === 'time' ? null : (
             <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--text-muted)]">
-              <span className="min-w-0 truncate">
+              <span className={wait.problem ? 'min-w-0 whitespace-normal text-balance [overflow-wrap:anywhere]' : 'min-w-0 truncate'}>
                 {[shortWaitTarget(wait.target), wait.problem ? '' : wait.stands ?? ''].filter(Boolean).join(' · ')}
-                {wait.problem ? <span className="text-[var(--warning)]"> · {shortWaitReason(wait.problem)}</span> : null}
+                {wait.problem ? <span className="text-[var(--warning)]"> · {shortWaitReason(wait.problem, wait)}</span> : null}
               </span>
             </span>
           )}

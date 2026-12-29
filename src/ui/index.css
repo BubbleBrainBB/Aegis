@@ -4747,6 +4747,19 @@ button.trace-line:hover .trace-line-title { color: var(--text-primary); }
 .trace-line[data-tone="waiting"] .trace-line-icon,
 .trace-line[data-tone="waiting"] .trace-line-meta { color: var(--warning); }
 .trace-line[data-tone="error"] .trace-line-icon { color: var(--error); }
+/* Let a wait error wrap under the label in a narrow chat, keeping the icon in its own gutter. */
+.trace-line.wait-problem {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline-start: 20px;
+}
+.wait-problem .trace-line-icon { margin-inline-start: -20px; }
+.wait-problem .trace-line-meta {
+  max-width: 100%;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
 .trace-meta-error { color: var(--error); }
 .trace-nest {
   margin-inline-start: 6.5px;
