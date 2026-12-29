@@ -79,7 +79,7 @@ app.whenReady().then(async()=>{
   await js('new Promise((r,x)=>{const start=Date.now();const t=()=>document.querySelector("[data-session-id]")?r():Date.now()-start>30000?x(Error("No task rows")):setTimeout(t,50);t()})');await delay(400);
 
   assert.equal(await js('document.querySelector("[aria-label=\\\\"Display options\\\\"]")!==null'),true,'default options leave the trigger untinted');
-  assert.equal(await js('qa.view.getState().groupBy'),'none','a flat list is the default');
+  assert.equal(await js('qa.view.getState().groupBy'),'state','state groups are the default');
   assert.equal(await js('qa.view.getState().sortBy'),'state','most urgent first is the default');
 
   // Group by Project: pinned on top, archived hidden behind the entry at the bottom.
@@ -123,7 +123,16 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await members('running'),['s3','s4']);
   assert.deepEqual(await members('review'),['s5','s6','s7'],'unseen result, open PR and live worktree wait on review');
   assert.deepEqual(await members('completed'),['s10','s12','s8','s9'].sort(),'Completed starts open; a merged PR lands in it');
-  assert.equal(await js('!!document.querySelector("[data-task-list] [data-task-project]")'),false,'list rows leave the project to the hover card');
+  assert.equal(await js('document.querySelector("[data-task-list] [data-session-id=s5] [data-task-project]").textContent'),'coworker','list rows show the enabled Project field');
+  // Size the list inside a fixed window to exercise container queries.
+  for(const width of [600,480,400,360,320]){
+    const metrics=await js('(()=>{const list=document.querySelector("[data-task-list]");list.style.width="'+width+'px";const rows=[...list.querySelectorAll("[data-session-id]")];return {width:list.clientWidth,overflow:list.scrollWidth-list.clientWidth,aligned:new Set(rows.map(r=>r.querySelector(".marquee-title-outer").getBoundingClientRect().x)).size,reason:list.querySelector("[data-session-id=s1] [data-task-attention]").clientWidth}})()');
+    assert.equal(metrics.width,width);
+    assert.equal(metrics.overflow,0,'no horizontal scroll at '+width);
+    assert.equal(metrics.aligned,1,'titles align at '+width);
+    assert.ok(metrics.reason>=80,'the waiting reason keeps space at '+width);
+  }
+  await js('document.querySelector("[data-task-list]").style.removeProperty("width")');
   await screenshot('3-state');
 
   // Settings unmounts the list; coming back keeps what was folded.

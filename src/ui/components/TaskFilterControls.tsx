@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Popover } from '@base-ui-components/react/popover';
 import { Check, ChevronDown, Filter, Folder, Plus, Search, X } from './icons';
+import { useBotStore } from '../store/useBotStore';
+import { TaskOwnerMark } from './TaskBotAvatar';
 import { useAppStore } from '../store/useAppStore';
 import { useSidebarViewStore } from '../store/useSidebarViewStore';
 import {
@@ -47,23 +49,25 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
 }
 
 export function clearTaskFilters() {
-  useSidebarViewStore.getState().setTaskFilter('all');
+  useSidebarViewStore.setState({ taskFilter: 'all', botFilter: [] });
   filterTasksByProject(null);
 }
 
 /**
- * Unified Filter popover content: top search bar matching BOTH states and
+ * Unified Filter popover content: top search bar matching states, bots and
  * projects, quick-pick State pills with live counts, and the full Project list
  * (preserving `+ Add project`, recent-5 fold, keyboard navigation, and hover
  * management actions).
  */
 const MORE_PROJECTS = Symbol('more-projects');
 type UnifiedChoice =
+  | { kind: 'bot'; id: string | null }
   | { kind: 'state'; id: SidebarSessionState }
   | { kind: 'project'; path: string | null }
   | { kind: 'more' };
 
 function choiceKey(choice: UnifiedChoice): string {
+  if (choice.kind === 'bot') return choice.id === null ? 'no-bot' : `bot:${choice.id}`;
   if (choice.kind === 'state') return `state:${choice.id}`;
   if (choice.kind === 'more') return '__more__';
   return `project:${choice.path ?? ''}`;
@@ -80,6 +84,9 @@ function UnifiedFilterPopoverContent({
   allStateCount: number;
   onClose: () => void;
 }) {
+  const bots = useBotStore((state) => state.bots);
+  const botFilter = useSidebarViewStore((state) => state.botFilter);
+  const toggleBotFilter = useSidebarViewStore((state) => state.toggleBotFilter);
   const taskFilter = useSidebarViewStore((state) => state.taskFilter);
   const setTaskFilter = useSidebarViewStore((state) => state.setTaskFilter);
   const project = useSidebarViewStore((state) => state.project);
@@ -101,6 +108,8 @@ function UnifiedFilterPopoverContent({
   const matchedStates = needle
     ? SIDEBAR_STATE_ORDER.filter((id) => SIDEBAR_STATE_LABELS[id].toLowerCase().includes(needle))
     : SIDEBAR_STATE_ORDER;
+  const matchedBots = useMemo(() => [...bots.slice().sort((a, b) => a.name.localeCompare(b.name)), null]
+    .filter((bot) => (bot?.name ?? 'No Bot').toLowerCase().includes(needle)), [bots, needle]);
   const matchedProjects = needle
     ? projects.filter((path) => getProjectLabel(path).toLowerCase().includes(needle))
     : projects;
@@ -119,20 +128,25 @@ function UnifiedFilterPopoverContent({
     if (needle) {
       for (const id of matchedStates) list.push({ kind: 'state', id });
     }
+    for (const bot of matchedBots) list.push({ kind: 'bot', id: bot?.id ?? null });
     for (const entry of projectEntries) {
       if (entry === MORE_PROJECTS) list.push({ kind: 'more' });
       else list.push({ kind: 'project', path: entry });
     }
     return list;
-  }, [needle, matchedStates, projectEntries]);
+  }, [needle, matchedStates, matchedBots, projectEntries]);
 
   const highlight = Math.max(
-    heldKey === undefined ? 0 : keyboardChoices.findIndex((entry) => choiceKey(entry) === heldKey),
+    heldKey === undefined ? (needle || bots.length ? 0 : matchedBots.length) : keyboardChoices.findIndex((entry) => choiceKey(entry) === heldKey),
     0
   );
   const highlightedKey = keyboardChoices[highlight] ? choiceKey(keyboardChoices[highlight]) : undefined;
 
   const pickChoice = (choice: UnifiedChoice) => {
+    if (choice.kind === 'bot') {
+      toggleBotFilter(choice.id);
+      return;
+    }
     if (choice.kind === 'more') {
       const firstHidden = projects.find((path) => !recentProjects.includes(path));
       setHeldKey(firstHidden ? `project:${firstHidden}` : undefined);
@@ -166,6 +180,7 @@ function UnifiedFilterPopoverContent({
             setHeldKey(undefined);
           }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && keyboardChoices.length) {
               event.preventDefault();
               const step = event.key === 'ArrowDown' ? 1 : -1;
@@ -178,8 +193,8 @@ function UnifiedFilterPopoverContent({
               pickChoice(keyboardChoices[highlight]);
             }
           }}
-          placeholder="Filter state or project…"
-          aria-label="Filter state or project"
+          placeholder="Filter state, bot or project…"
+          aria-label="Filter state, bot or project"
           className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
         />
         {!needle ? (
@@ -247,6 +262,7 @@ function UnifiedFilterPopoverContent({
         ref={listRef}
         className="sidebar-scrollbar flex max-h-[320px] flex-col gap-px overflow-y-auto p-1.5"
         role="listbox"
+        aria-multiselectable="true"
         aria-label="Filter options"
       >
         {needle && matchedStates.length > 0 ? (
@@ -278,6 +294,37 @@ function UnifiedFilterPopoverContent({
             })}
           </div>
         ) : null}
+
+        {matchedBots.length > 0 && (
+          <div role="group" aria-label="Filter by bot" className="mb-1 flex shrink-0 flex-col gap-px">
+            <div className="px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)]">Bot</div>
+            {matchedBots.map((bot) => {
+              const id = bot?.id ?? null;
+              const choice = { kind: 'bot' as const, id };
+              const key = choiceKey(choice);
+              const selected = botFilter.includes(id);
+              const highlighted = highlightedKey === key;
+              return (
+                <div
+                  key={key}
+                  role="option"
+                  aria-selected={selected}
+                  data-filter-bot-option={id ?? ''}
+                  data-highlighted={highlighted ? '' : undefined}
+                  onMouseEnter={() => setHeldKey(key)}
+                  onClick={() => pickChoice(choice)}
+                  className={`flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] text-[var(--text-primary)] ${highlighted ? 'bg-[var(--sidebar-item-hover)]' : ''}`}
+                >
+                  <TaskOwnerMark bot={bot} />
+                  <span className="min-w-0 flex-1 truncate" title={bot?.name}>{bot?.name ?? 'No Bot'}</span>
+                  <span className={`flex size-3.5 shrink-0 items-center justify-center rounded border ${selected ? 'border-transparent bg-[var(--text-primary)] text-[var(--bg-primary)]' : 'border-[var(--border)]'}`}>
+                    {selected && <Check className="size-3" />}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {projectEntries.length > 0 ? (
           <>
@@ -315,8 +362,8 @@ function UnifiedFilterPopoverContent({
           </>
         ) : null}
 
-        {needle && matchedStates.length === 0 && matchedProjects.length === 0 ? (
-          <div className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">No matching states or projects</div>
+        {needle && matchedStates.length === 0 && matchedBots.length === 0 && matchedProjects.length === 0 ? (
+          <div className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">No matching states, bots or projects</div>
         ) : null}
       </div>
     </>
@@ -359,7 +406,7 @@ export function TaskFilterTrigger({
           <Popover.Popup
             aria-label="Filter tasks"
             initialFocus={inputRef}
-            className="popover-surface flex w-[316px] flex-col text-left"
+            className="popover-surface flex max-h-[var(--available-height)] w-[316px] max-w-[calc(100vw-16px)] flex-col text-left"
             data-task-filter-menu
             data-task-project-menu
           >
@@ -587,6 +634,9 @@ export function TaskActiveFilterBar({
   allStateCount: number;
   onClearAll: () => void;
 }) {
+  const bots = useBotStore((state) => state.bots);
+  const botFilter = useSidebarViewStore((state) => state.botFilter);
+  const toggleBotFilter = useSidebarViewStore((state) => state.toggleBotFilter);
   const storeTaskFilter = useSidebarViewStore((state) => state.taskFilter);
   const setTaskFilter = useSidebarViewStore((state) => state.setTaskFilter);
   const storeProject = useSidebarViewStore((state) => state.project);
@@ -599,14 +649,14 @@ export function TaskActiveFilterBar({
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
   const hasState = taskFilter !== 'all';
-  if (!hasState && effectiveProjectTabs.length === 0) return null;
+  if (!hasState && !botFilter.length && effectiveProjectTabs.length === 0 && !inlineAddOpen) return null;
 
   return (
     <div
       className="flex min-h-9 flex-shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 pt-2 pb-1"
       data-task-filter-bar
     >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="sidebar-scrollbar flex max-h-28 min-w-0 flex-1 flex-wrap items-center gap-1.5 overflow-y-auto">
         {hasState ? (
           <InPlaceStateChip
             state={taskFilter}
@@ -617,6 +667,25 @@ export function TaskActiveFilterBar({
           />
         ) : null}
 
+        {botFilter.map((id) => {
+          const bot = bots.find((item) => item.id === id);
+          const name = id === null ? 'No Bot' : bot?.name ?? 'Unavailable bot';
+          return (
+            <button
+              type="button"
+              key={choiceKey({ kind: 'bot', id })}
+              data-filter-bot-chip={id ?? ''}
+              aria-label={`Remove bot filter: ${name}`}
+              title={name}
+              onClick={() => toggleBotFilter(id)}
+              className="inline-flex h-[26px] max-w-full items-center gap-1.5 rounded-full border border-[var(--border)] px-2 text-[12px] text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)]"
+            >
+              <TaskOwnerMark bot={bot} />
+              <span className="truncate">{name}</span>
+              <X className="size-3 shrink-0 text-[var(--text-muted)]" />
+            </button>
+          );
+        })}
         {effectiveProjectTabs.map((tabPath) => (
           <InPlaceProjectChip
             key={tabPath}
@@ -641,7 +710,7 @@ export function TaskActiveFilterBar({
               <Popover.Popup
                 aria-label="Add filter"
                 initialFocus={inlineInputRef}
-                className="popover-surface flex w-[316px] flex-col text-left"
+                className="popover-surface flex max-h-[var(--available-height)] w-[316px] max-w-[calc(100vw-16px)] flex-col text-left"
                 data-task-filter-menu
                 data-task-project-menu
               >

@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { BOT_GREETING_PROMPT, botGreetingFromMainBot, BotService, type BotAutomation, type BotChatLine, type BotConversationStart, type BotHost, type BotSession } from '../../src/electron/libs/bots/service';
+import { startPersonBotTask } from '../../src/electron/libs/bots/start-person-task';
+import type { SessionStartPayload } from '../../src/shared/types';
 import { BotStore, type BotDb, type LegacyBotRoutine } from '../../src/electron/libs/bots/store';
 import { botDefaults, withBotDefaults } from '../../src/electron/libs/bots/defaults';
 import { describeAutomationSchedule } from '../../src/shared/automations';
@@ -126,6 +128,56 @@ function make(t: ReturnType<typeof setup>, sessionId = 's1', name = 'Release') {
 }
 
 const tests: Array<[string, () => void | Promise<void>]> = [
+  ['a confirmed My Tasks brief belongs to the chosen bot before startup', async () => {
+    const t = setup();
+    const bot = make(t);
+    const calls: SessionStartPayload[] = [];
+    const host: Parameters<typeof startPersonBotTask>[2] = {
+      options: (id) => id === 's1' ? { provider: 'codex', model: 'my-model', cwd: '/old', projectCwd: '/old' } : null,
+      localProject: (path) => path === '/repo',
+      start: async (payload, onCreated) => {
+        calls.push(payload);
+        const id = `new-${calls.length}`;
+        t.sessions.set(id, { id, title: payload.title, cwd: payload.cwd ?? null, provider: payload.provider!, busy: false });
+        onCreated(id);
+        assert.equal(t.service.ofTask(id)?.id, bot.id);
+        return id;
+      },
+      discardUnstarted: (id) => { t.sessions.delete(id); },
+    };
+    const draft = { botId: bot.id, project: '/repo', prompt: 'Check the release.', provider: 'claude' };
+    for (const patch of [{ botId: 'gone' }, { project: '  ' }, { prompt: '  ' }]) {
+      assert.equal((await startPersonBotTask(t.service, { ...draft, ...patch }, host)).ok, false);
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await startPersonBotTask(t.service, draft, host), { ok: true, sessionId: 'new-1' });
+    assert.equal(calls[0].provider, 'codex');
+    assert.equal(calls[0].model, 'my-model');
+    assert.equal(calls[0].cwd, '/repo');
+    assert.equal(calls[0].projectCwd, '/repo');
+    assert.equal(calls[0].chat, false);
+    assert.equal(calls[0].prompt, draft.prompt);
+    assert.match(calls[0].effectivePrompt!, /Check the release\.[\s\S]*<aegis_bot>[\s\S]*Ask before tagging/);
+    assert.equal(t.service.tasks()[0].givenBy, 'person');
+    for (const project of [null, '/remote']) {
+      const result = await startPersonBotTask(t.service, { ...draft, project }, host);
+      assert.equal(result.ok, true);
+      const payload = calls.at(-1)!;
+      assert.equal(payload.chat, true);
+      assert.equal(payload.cwd, undefined);
+      assert.equal(payload.projectCwd, undefined);
+      assert.equal(payload.prompt, draft.prompt);
+      assert.match(payload.effectivePrompt!, /ask the person which one to use/);
+    }
+    await assert.rejects(startPersonBotTask(t.service, draft, {
+      ...host,
+      start: (payload, onCreated) => {
+        t.service.remove(bot.id);
+        return host.start(payload, onCreated);
+      },
+    }), /no longer exists/);
+    assert.equal(t.sessions.has('new-4'), false);
+  }],
   ['more faces leave the name-based defaults unchanged', () => {
     assert.deepEqual(defaultBotAvatar(''), { shape: 'circle', color: 'orange' });
     assert.deepEqual(defaultBotAvatar(' Mira '), { shape: 'egg', color: 'purple' });

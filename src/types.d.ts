@@ -170,6 +170,7 @@ declare global {
       list: () => Promise<import('./shared/bots').BotInfo[]>;
       /** Every task a bot does: which bot, and who gave it. */
       tasks: () => Promise<import('./shared/bots').BotTaskInfo[]>;
+      startTask: (draft: import('./shared/bots').PersonBotTaskDraft) => Promise<import('./shared/bots').BotResult<{ sessionId: string }>>;
       make: (sessionId: string, draft: import('./shared/bots').BotDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo }>>;
       /** Make a bot from nothing, on the agent the draft names. `started`: its agent answered the first turn's start. */
       create: (draft: import('./shared/bots').BotCreateDraft) => Promise<import('./shared/bots').BotResult<{ bot: import('./shared/bots').BotInfo; started: boolean }>>;
