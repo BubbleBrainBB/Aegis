@@ -14,6 +14,7 @@ import {
   type AppTab,
   type TabView,
 } from '../../src/ui/store/useTabsStore';
+import { useDesignStore } from '../../src/ui/store/useDesignStore';
 import { useAppStore } from '../../src/ui/store/useAppStore';
 
 function visitable(alive: Set<string | null>) {
@@ -169,6 +170,38 @@ assert.equal(activeTab().history.length, stopsBeforePages + 2, 'the same page tw
 assert.deepEqual(activeTab().view, { kind: 'pages', pageId: 'pg_00000000000b' });
 assert.equal(sameTabView({ kind: 'pages', pageId: null }, { kind: 'pages', pageId: 'pg_00000000000a' }), false);
 assert.equal(isTabViewVisitable({ kind: 'pages', pageId: 'pg_00000000000a' }, sessions), true);
+
+// Design has a list, a draft before the first board, and saved canvases.
+{
+  const home: TabView = { kind: 'design', section: null };
+  const draft = useAppStore.getState().createDetachedDraftSession(null, 'New design');
+  const blank: TabView = { kind: 'design', section: { sessionId: draft } };
+  const saved: TabView = { kind: 'design', section: { sessionId: sessionY, documentId: 'des_1' } };
+  const design = useDesignStore.getState();
+  assert.ok(sameTabView({ kind: 'design' }, home), 'old history lands at home');
+  assert.ok(!sameTabView(home, blank));
+  assert.ok(!sameTabView(blank, saved));
+  setActiveTabView(home);
+  const listIndex = activeTab().historyIndex;
+  design.setSection(blank.section!);
+  setActiveTabView(blank);
+  goBack();
+  assert.equal(useAppStore.getState().activeWorkspace, 'design');
+  assert.equal(useDesignStore.getState().section, null);
+  goForward();
+  assert.deepEqual(useDesignStore.getState().section, blank.section);
+  design.setSection(null);
+  setActiveTabView(home);
+  assert.equal(activeTab().historyIndex, listIndex, 'All designs reuses the list stop');
+  assert.ok(useAppStore.getState().sessions[draft]?.isDraft);
+  assert.ok(!isTabViewVisitable(blank, {}), 'skip expired drafts');
+  setActiveTabView(saved);
+  goBack();
+  goForward();
+  assert.deepEqual(useDesignStore.getState().section, saved.section);
+  goBack();
+  assert.equal(useDesignStore.getState().section, null);
+}
 
 // Closing a tab takes its history with it.
 closeTab(secondTabId);

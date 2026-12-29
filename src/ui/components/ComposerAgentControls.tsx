@@ -1030,6 +1030,8 @@ export function ComposerAgentModelPicker({
   modelValueByProvider,
   allAgentModelOptions,
   onlyAgent,
+  allowedAgents,
+  portalContainer,
   disabled,
   onAgentChange,
   onModelChange,
@@ -1071,10 +1073,14 @@ export function ComposerAgentModelPicker({
   agentProvider: AgentProvider;
   modelLabel: string;
   modelValue: string | null;
-  modelValueByProvider: Record<AgentProvider, string | null>;
+  modelValueByProvider: Partial<Record<AgentProvider, string | null>>;
   allAgentModelOptions: Record<string, ComposerModelOption[]>;
   /** The conversation is this agent's for good (a bot): only its models are offered. */
   onlyAgent?: AgentProvider;
+  /** Restricted composers may offer only their supported execution paths. */
+  allowedAgents?: readonly AgentProvider[];
+  /** A native dialog must own its menu in the top layer. */
+  portalContainer?: HTMLElement | null;
   disabled?: boolean;
   onAgentChange: (provider: AgentProvider) => void;
   onModelChange: (option: ComposerModelOption, provider?: AgentProvider) => void;
@@ -1129,7 +1135,8 @@ export function ComposerAgentModelPicker({
   }, [entries]);
   const currentReadiness = readinessByProvider.get(agentProvider);
   const shownAgents = composerMenuAgents(useHiddenAgents(), agentProvider);
-  const agents = onlyAgent ? PROVIDERS.filter(({ id }) => id === onlyAgent) : shownAgents;
+  const available = onlyAgent ? PROVIDERS.filter(({ id }) => id === onlyAgent) : shownAgents;
+  const agents = allowedAgents ? available.filter(({ id }) => allowedAgents.includes(id)) : available;
 
   const handleAgentAndModelChange = (provider: AgentProvider, option?: ComposerModelOption) => {
     if (provider !== agentProvider) {
@@ -1233,7 +1240,7 @@ export function ComposerAgentModelPicker({
         </button>
       </DropdownMenu.Trigger>
 
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={portalContainer}>
         <DropdownMenu.Content
           align="start"
           side={menuSide}
@@ -1272,7 +1279,7 @@ export function ComposerAgentModelPicker({
                     >
                       <ClaudeAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         claudeReasoningEffort={claudeReasoningEffort ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
                         onClaudeReasoningEffortChange={(effort) => onClaudeReasoningEffortChange?.(effort)}
@@ -1310,7 +1317,7 @@ export function ComposerAgentModelPicker({
                     >
                       <CodexAgentSubContent
                         codexModels={codexModels}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         codexReasoningEffort={codexReasoningEffort ?? null}
                         codexFastMode={codexFastMode ?? false}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
@@ -1350,7 +1357,7 @@ export function ComposerAgentModelPicker({
                     >
                       <GrokAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         grokModels={grokModels}
                         grokReasoningEffort={grokReasoningEffort ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
@@ -1388,7 +1395,7 @@ export function ComposerAgentModelPicker({
                     >
                       <DeepseekAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         reasoningEffort={deepseekReasoningEffort ?? 'max'}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
                         onReasoningEffortChange={(effort) => {
@@ -1428,7 +1435,7 @@ export function ComposerAgentModelPicker({
                     >
                       <DevinAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         thoughtLevels={devinThoughtLevels ?? null}
                         thoughtLevel={devinThoughtLevel ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
@@ -1474,7 +1481,7 @@ export function ComposerAgentModelPicker({
                     >
                       <MimoAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         efforts={mimoReasoningEfforts ?? []}
                         effort={mimoReasoningEffort ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
@@ -1518,7 +1525,7 @@ export function ComposerAgentModelPicker({
                     >
                       <MinimaxAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         thoughtLevels={(antigravity ? antigravityThoughtLevels : minimaxThinkingEfforts) ?? null}
                         thoughtLevel={(antigravity ? antigravityThoughtLevel : minimaxThinkingEffort) ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
@@ -1564,7 +1571,7 @@ export function ComposerAgentModelPicker({
                         modelOptions={modelOptions}
                         kimiThinkingOptions={kimiThinkingOptions ?? []}
                         kimiThinkingChecked={kimiThinkingChecked ?? null}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
                         onKimiThinkingChange={(value) => {
                           onAgentChange(provider);
@@ -1604,7 +1611,7 @@ export function ComposerAgentModelPicker({
                     >
                       <BubbleAgentSubContent
                         modelOptions={modelOptions}
-                        selectedModel={modelValueByProvider[provider]}
+                        selectedModel={modelValueByProvider[provider] ?? null}
                         bubbleModels={bubbleModels}
                         thinkingLevel={bubbleThinkingLevel ?? null}
                         modelsLoading={bubbleModelsLoading}
@@ -1647,7 +1654,7 @@ export function ComposerAgentModelPicker({
                     <div className="max-h-[280px] overflow-y-auto">
                       <ModelSubContent
                         modelOptions={modelOptions}
-                        selectedValue={modelValueByProvider[provider]}
+                        selectedValue={modelValueByProvider[provider] ?? null}
                         onSelectModel={(option) => handleAgentAndModelChange(provider, option)}
                       />
                     </div>

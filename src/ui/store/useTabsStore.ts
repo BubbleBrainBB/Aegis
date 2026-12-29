@@ -8,6 +8,7 @@ import {
 } from '../utils/session-history';
 import { useAppStore } from './useAppStore';
 import { usePageStore } from './usePageStore';
+import { useDesignStore, type DesignSectionTarget } from './useDesignStore';
 
 /**
  * Navigation history for the main window. The window no longer shows a tab
@@ -30,7 +31,7 @@ export type TabView =
   | { kind: 'chat'; sessionId: string | null }
   | { kind: 'tasks' }
   | { kind: 'pages'; pageId: string | null }
-  | { kind: 'design' }
+  | { kind: 'design'; section?: DesignSectionTarget | null }
   | { kind: 'automations' }
   | { kind: 'prs' }
   | { kind: 'skills' };
@@ -47,6 +48,8 @@ export function sameTabView(a: TabView, b: TabView): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'chat' && b.kind === 'chat') return a.sessionId === b.sessionId;
   if (a.kind === 'pages' && b.kind === 'pages') return a.pageId === b.pageId;
+  if (a.kind === 'design' && b.kind === 'design')
+    return a.section?.sessionId === b.section?.sessionId && a.section?.documentId === b.section?.documentId;
   return true;
 }
 
@@ -56,6 +59,13 @@ export function sameTabView(a: TabView, b: TabView): boolean {
  */
 export function isTabViewVisitable(view: TabView, sessions: Record<string, unknown>): boolean {
   if (view.kind === 'chat') return view.sessionId === null || Boolean(sessions[view.sessionId]);
+  if (view.kind === 'design' && view.section) {
+    // A detached draft is only available while its session still exists.
+    const { sessionId, documentId } = view.section;
+    if (!sessions[sessionId]) return false;
+    const library = useDesignStore.getState().library;
+    if (documentId && library) return library.some((d) => d.id === documentId);
+  }
   return true;
 }
 
@@ -71,6 +81,11 @@ function applyTabView(view: TabView): void {
       app.setShowNewSession(true);
     }
     return;
+  }
+  if (view.kind === 'design') {
+    // Legacy history only recorded the workspace. It lands on the list.
+    useDesignStore.getState().setSection(view.section ?? null);
+    if (app.activeWorkspace === 'design') return;
   }
   // A page that is gone since shows the Pages view with none open.
   if (view.kind === 'pages') usePageStore.getState().open(view.pageId);
@@ -187,6 +202,16 @@ export const useTabsStore = create<TabsStore>()(
             return;
           }
           if (sameTabView(active.view, view)) return;
+          // "All designs" and clicking the active rail icon are a return to
+          // the list. Reuse it so Forward can still recover the unsent draft.
+          const previous = active.history[active.historyIndex - 1];
+          if (
+            active.view.kind === 'design' && view.kind === 'design' && !view.section &&
+            previous?.kind === 'design' && !previous.section
+          ) {
+            navigateHistory(-1);
+            return;
+          }
           const history = pushSessionHistory(
             active.history,
             active.historyIndex,

@@ -85,6 +85,8 @@ export function registerDesignIpc() {
     },
     list: (sessionId) => Promise.resolve(getDesignRepository().list(sessionId)),
     listAll: () => Promise.resolve(getDesignRepository().listAll()),
+    savePublishing: async (x) => getDesignRepository().savePublishing(x),
+    readPublishing: async (x) => getDesignRepository().readPublishing(x.documentId, x.revision),
     join: (x) => Promise.resolve(getDesignRepository().join(x.sessionId, x.documentId)),
     remove: (x) => {
       clearDocumentChecks(x.documentId);

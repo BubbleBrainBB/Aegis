@@ -1,3 +1,4 @@
+import type { PublishingCanvas, PublishingSource, PublishingWrite } from "./publishing";
 import type { BoardHandEdits } from "./design-hand-edits";
 import type { DesignMark } from "./design-marks";
 
@@ -96,6 +97,8 @@ export interface DesignRevisionInfo {
   sessionId?: string | null;
 }
 export interface DesignDocument {
+  /** A Pages template canvas. Its board is the cover, its source and tokens drive editing. */
+  publishing?: PublishingCanvas & { sourceId: string };
   id: string;
   sessionId: string;
   title: string;
@@ -139,6 +142,7 @@ export type DesignSummary = Pick<
   DesignDocument,
   "id" | "sessionId" | "title" | "revision" | "updatedAt"
 > & {
+  publishing?: boolean;
   boardCount: number;
   kind?: DesignKind;
   folder?: string;
@@ -302,6 +306,8 @@ export interface DesignAPI {
   list(sessionId: string): Promise<DesignSummary[]>;
   /** Designs across every conversation, newest first. */
   listAll(): Promise<DesignSummary[]>;
+  savePublishing(input: PublishingWrite): Promise<void>;
+  readPublishing(input: { documentId: string; revision: number }): Promise<PublishingCanvas & { source: PublishingSource }>;
   create(input: {
     sessionId: string;
     title: string;

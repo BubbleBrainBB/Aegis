@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Folder, X } from '../icons';
 import { create } from 'zustand';
 import * as Dialog from '@/ui/components/ui/dialog';
@@ -71,18 +71,39 @@ export function ConfirmDialogHost() {
   const active = request ?? rendered;
   if (!active) return null;
 
+  return <ConfirmDialog open={open} options={active} onResolve={settle} />;
+}
+
+/** Controlled form for confirmations owned by an editor in the native dialog top layer. */
+export function ConfirmDialog({
+  open,
+  options: active,
+  onResolve: settle,
+  container,
+  focusCancel = false,
+}: {
+  open: boolean;
+  options: ConfirmDialogOptions;
+  onResolve: (confirmed: boolean) => void;
+  container?: RefObject<HTMLElement | null>;
+  focusCancel?: boolean;
+}) {
+  const cancel = useRef<HTMLButtonElement>(null);
   const danger = active.tone !== 'default';
 
   return (
     <Dialog.Root
       open={open}
-      onOpenChange={(next) => {
+      onOpenChange={(next, details) => {
+        // Escape would also send a native cancel to the enclosing editor and reopen this popup.
+        if (container && details.reason === 'escape-key') details.event.preventDefault();
         if (!next) settle(false);
       }}
     >
-      <Dialog.Portal>
+      <Dialog.Portal container={container}>
         <Dialog.Overlay className="fixed inset-0 z-[200] bg-black/25 backdrop-blur-[2px] transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
         <Dialog.Content
+          initialFocus={focusCancel ? cancel : undefined}
           className="fixed left-1/2 top-1/2 z-[201] w-[420px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-[18px] border border-[var(--popover-border)] bg-[var(--popover-bg)] p-6 shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0"
         >
           <Dialog.Close
@@ -114,6 +135,7 @@ export function ConfirmDialogHost() {
           <div className="mt-6 flex items-center justify-end gap-2">
             <button
               type="button"
+              ref={cancel}
               onClick={() => settle(false)}
               className="rounded-[10px] px-4 py-2 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
             >
@@ -121,7 +143,7 @@ export function ConfirmDialogHost() {
             </button>
             <button
               type="button"
-              autoFocus
+              autoFocus={!focusCancel}
               onClick={() => settle(true)}
               className={
                 danger

@@ -27,7 +27,8 @@ import { askAgentAboutPage, copyPageLink, removePageWithConfirm } from '../../ut
 import { describePageEdited } from '../../utils/page-tree';
 import { loadPreferredProvider } from '../../utils/provider';
 import { PROVIDERS } from '../../utils/provider-catalog';
-import { Download, History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
+import { PublishingExport } from '../publishing/Publishing';
+import { History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
 import { ProjectMarkdownEditor, type MarkdownEditorNoteLink } from '../ProjectMarkdownEditor';
 import { ProjectMarkdownPreview } from '../ProjectMarkdownPreview';
 import {
@@ -692,9 +693,11 @@ export function PageEditor({
         </button>
       </div>
       <div className={TOOL_GROUP}>
-        <button type="button" aria-label="Download" title="Download" data-page-download className={TOOL_BUTTON} onClick={() => void exportMarkdown()}>
-          <Download className="h-[15px] w-[15px]" strokeWidth={1.6} />
-        </button>
+        <PublishingExport
+          buttonClass={TOOL_BUTTON}
+          article={{ pageId, title: pageTitleOf(title), content: text, files, date: page.updatedAt }}
+          onMarkdown={() => void exportMarkdown()}
+        />
         <button
           type="button"
           aria-label="Comments"

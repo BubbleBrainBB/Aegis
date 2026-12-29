@@ -1,3 +1,5 @@
+import { publishingImage, validateCards, writeCards } from '../libs/pages/publishing';
+import { registerTemplateAgent } from '../libs/pages/template-agent';
 import { BrowserWindow, dialog } from 'electron';
 import { promises as fs } from 'node:fs';
 import { ipcMainHandle } from '../util';
@@ -47,6 +49,16 @@ export function setupPagesIPC(): void {
   // The person sent this conversation a comment on the page: its agent changes the page and replies there without asking.
   ipcMainHandle('page-comment-grant', (_event, sessionId: string, pageId: string): void => {
     if (text(sessionId) && text(pageId)) grantCommentWrites(sessionId, pageId);
+  });
+  ipcMainHandle('page-publishing-image', (_event, url: string) => publishingImage(url));
+  registerTemplateAgent();
+  ipcMainHandle('page-export-cards', async (event, title: string, cards: Uint8Array[]) => {
+    validateCards(cards);
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = { title: 'Export RedNote images', properties: ['openDirectory', 'createDirectory'] };
+    const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    return writeCards(picked.filePaths[0], title, cards);
   });
   // Saves a page as a Markdown file where the person says.
   ipcMainHandle('page-export', async (event, pageId: string): Promise<{ ok: boolean; path?: string; error?: string }> => {

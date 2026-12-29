@@ -404,6 +404,7 @@ export function App() {
   // as an entry in its back/forward history — so tab switching and
   // Back/Forward can replay it later. Settings is a modal surface, not a tab.
   const activePageId = usePageStore((state) => state.activePageId);
+  const designSection = useDesignStore((state) => state.section);
   useEffect(() => {
     if (showSettings) return;
     let view: TabView;
@@ -411,9 +412,10 @@ export function App() {
       view = { kind: 'chat', sessionId: showNewSession ? null : activeSessionId };
     } else if (activeWorkspace === 'pages') {
       view = { kind: 'pages', pageId: activePageId };
+    } else if (activeWorkspace === 'design') {
+      view = { kind: 'design', section: designSection };
     } else if (
       activeWorkspace === 'tasks' ||
-      activeWorkspace === 'design' ||
       activeWorkspace === 'automations' ||
       activeWorkspace === 'prs' ||
       activeWorkspace === 'skills'
@@ -423,7 +425,7 @@ export function App() {
       return;
     }
     useTabsStore.getState().setActiveTabView(view);
-  }, [activeWorkspace, activeSessionId, activePageId, showNewSession, showSettings]);
+  }, [activeWorkspace, activeSessionId, activePageId, designSection, showNewSession, showSettings]);
 
   useEffect(() => {
     if (!electronAvailable) {

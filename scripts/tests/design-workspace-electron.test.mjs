@@ -323,8 +323,35 @@ app.whenReady().then(async()=>{
   await click('[data-design-dock] [aria-label="Expand"]');
   await until('!!document.querySelector("[data-design-dock=composer]")','expanded again');
 
-  // New design: an empty canvas whose chat is a draft until its first message.
+  // New design must have a way home before it has a document or a chat.
   await goHome();
+  const newDesign = async () => {
+    await click('[data-design-home] .design-library-new');
+    await until('!!document.querySelector("[data-design-start]")','new design without a document');
+    return js('qa.design.getState().section.sessionId');
+  };
+  for (const expanded of [false, true]) {
+    if (expanded) { await toggleSidebar(); await until(sidebarWidth+'>200','expanded for New design'); }
+    const unsent = await newDesign();
+    await goHome();
+    assert.equal(await js('qa.design.getState().section'),null);
+    assert.equal(await js('qa.app.getState().sessions['+JSON.stringify(unsent)+'].isDraft'),true,'going home keeps the draft');
+    assert.equal((await js(sidebarWidth))>200,expanded,'return keeps the sidebar state');
+    await click('[data-titlebar-controls] [aria-label="Forward"]');
+    await until('qa.design.getState().section?.sessionId==='+JSON.stringify(unsent),'Forward reopens the same draft');
+    await click('[data-titlebar-controls] [aria-label="Back"]');
+    await until('!!document.querySelector("[data-design-home]")','Back stays in Design');
+    await newDesign();
+    await click('nav[aria-label="Sections"] button[aria-label="Design"]');
+    await until('!!document.querySelector("[data-design-home]")','active rail item returns to the library');
+    await click(card(atlas.id));
+    await until('!!document.querySelector("[data-design-section] .design-board")','existing canvas');
+    await goHome();
+    await js('qa.design.getState().refreshLibrary()');
+    assert.equal(await js('qa.design.getState().section'),null,'refresh does not reopen the editor');
+    if (expanded) { await toggleSidebar(); await until(sidebarWidth+'===0','fold again'); }
+  }
+  // A first message promotes the draft and opens the newly created design.
   await click('[data-design-home] .design-library-new');
   await until('!!document.querySelector("[data-design-start]")','start canvas');
   const draft=await js('qa.design.getState().section.sessionId');
@@ -462,7 +489,7 @@ try {
   await writeFile(path.join(tmp, 'index.html'), '<!doctype html><html><body style="margin:0"><div id="root"></div><script type="module" src="./harness.tsx"></script></body></html>');
   await writeFile(path.join(tmp, 'harness.tsx'), harness);
   await writeFile(path.join(tmp, 'main.cjs'), main);
-  server = await createServer({ root, configFile: path.join(root, 'vite.config.ts'), cacheDir: path.join(tmp, 'vite-cache'), server: { host: '127.0.0.1', port: 0, strictPort: false } });
+  server = await createServer({ root, configFile: path.join(root, 'vite.config.ts'), cacheDir: path.join(tmp, 'vite-cache'), server: { hmr: false, host: '127.0.0.1', port: 0, strictPort: false } });
   await server.listen();
   const url = new URL(path.relative(root, tmp) + '/index.html', server.resolvedUrls.local[0]).href;
   const env = { ...process.env, QA_ROOT: root, QA_URL: url, QA_CAPTURE: capture, DEV_SERVER_URL: server.resolvedUrls.local[0] };

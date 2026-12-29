@@ -206,6 +206,10 @@ declare global {
       /** The person sent the conversation a comment on the page: changing it and replying there need no approval in that conversation. */
       grantCommentWrites: (sessionId: string, pageId: string) => Promise<void>;
       /** Asks where, then saves the page there as a Markdown file. `ok` false without an error when the person backed out. */
+      publishingImage: (url: string) => Promise<string>;
+      adjustTemplate: (request: import('./shared/publishing').TemplateRequest) => Promise<import('./shared/publishing').TemplateTurn>;
+      cancelTemplate: (id: string) => Promise<void>;
+      exportCards: (title: string, cards: Uint8Array[]) => Promise<string | null>;
       exportMarkdown: (pageId: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
       /** The states a page was in before someone else changed it, latest first. */
       history: (pageId: string) => Promise<import('./shared/pages').PageHistoryEntry[]>;

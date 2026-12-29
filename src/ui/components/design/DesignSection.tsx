@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { MainSheet } from "../MainSheet";
 import { DesignPanel } from "./DesignPanel";
@@ -6,9 +6,12 @@ import { DesignAgentDock } from "./DesignAgentDock";
 import { deleteDesign, openDesignInSection, startNewDesign, useDesignLibrary, useDesignStore } from "../../store/useDesignStore";
 import { DesignCards } from "./DesignCards";
 import { useAppStore } from "../../store/useAppStore";
-import { Plus, SquarePen } from "../icons";
+import { ChevronRight, Plus, SquarePen } from "../icons";
 import type { CodexModelConfig } from "../../types";
 
+import type { DesignSummary } from "../../../shared/design-types";
+
+const PublishingDesign = lazy(() => import("../publishing/PublishingDesign"));
 const leaf = (path: string | null | undefined) => (path ? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path : "");
 
 /**
@@ -32,8 +35,17 @@ export function DesignSection({ codexModelConfig }: { codexModelConfig: CodexMod
         target?.documentId ? (
           <div ref={setToolbarHost} className="flex h-full min-w-0 flex-1 items-center" data-design-titlebar />
         ) : target ? (
-          <div className="flex min-w-0 items-baseline gap-2 text-[13.5px]">
-            <span className="font-semibold text-[var(--text-primary)]">New design</span>
+          <div className="flex min-w-0 items-center gap-1 text-[13.5px]" data-design-titlebar>
+            <button
+              type="button"
+              aria-label="All designs"
+              className="no-drag inline-flex h-7 shrink-0 items-center rounded-md px-2 text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--text-primary)]"
+              onClick={() => useDesignStore.getState().setSection(null)}
+            >
+              All designs
+            </button>
+            <ChevronRight size={13} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="shrink-0 px-1 font-semibold text-[var(--text-primary)]">New design</span>
             {project ? <span className="truncate text-[var(--text-muted)]">{leaf(project)}</span> : null}
           </div>
         ) : (
@@ -79,6 +91,7 @@ export function DesignSection({ codexModelConfig }: { codexModelConfig: CodexMod
 /** Every design as a card, grouped by its project; opening one shows its canvas. */
 function DesignHome() {
   const designs = useDesignLibrary();
+  const [canvas, setCanvas] = useState<DesignSummary | null>(null);
   const projects = useAppStore(
     useShallow((s) =>
       Object.fromEntries(
@@ -88,7 +101,10 @@ function DesignHome() {
   );
   const groups = useMemo(() => {
     const byProject = new Map<string, typeof designs>();
-    for (const d of designs) byProject.set(projects[d.id] || "", [...(byProject.get(projects[d.id] || "") ?? []), d]);
+    for (const d of designs) {
+      const group = d.publishing ? "Pages" : projects[d.id] || "";
+      byProject.set(group, [...(byProject.get(group) ?? []), d]);
+    }
     return [...byProject.entries()];
   }, [designs, projects]);
   return (
@@ -100,11 +116,33 @@ function DesignHome() {
         </button>
       </div>
       {groups.map(([project, rows]) => (
-        <div key={project || "none"} className="design-home-group" data-design-project={project || ""}>
+        <div
+          key={project || "none"}
+          className="design-home-group"
+          data-design-project={project || ""}
+          onKeyDown={(e) => {
+            if (canvas && e.key === "Escape") setCanvas(null);
+          }}
+        >
           <h2>{leaf(project) || "No project"}</h2>
-          <DesignCards designs={rows} onOpen={(d) => openDesignInSection(d)} onDelete={(d) => void deleteDesign(d)} />
+          <DesignCards
+            designs={rows}
+            onOpen={(d) => {
+              setCanvas(d.publishing ? d : null);
+              if (!d.publishing) openDesignInSection(d);
+            }}
+            onDelete={(d) => {
+              setCanvas(null);
+              void deleteDesign(d);
+            }}
+          />
         </div>
       ))}
+      {canvas && (
+        <Suspense fallback={null}>
+          <PublishingDesign key={`${canvas.id}:${canvas.revision}`} design={canvas} close={() => setCanvas(null)} />
+        </Suspense>
+      )}
     </section>
   );
 }

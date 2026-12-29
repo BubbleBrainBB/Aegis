@@ -1,3 +1,4 @@
+import { builtins, parseTemplateStyle, type PublishingSource, type PublishingWrite } from "../../shared/publishing";
 import { afterBoardX, DESIGN_COORDINATE_LIMIT, placeAddedBoard } from "../../shared/design-placement";
 import { normalizeBoardName, nextBoardName, copyBoardName } from "../../shared/design-names";
 import Database from "better-sqlite3";
@@ -369,6 +370,7 @@ export class DesignRepository {
     this.db.pragma("journal_mode = WAL");
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS design_documents(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, title TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS design_publishing_sources(document_id TEXT NOT NULL, hash TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(document_id,hash));
       CREATE TABLE IF NOT EXISTS design_content(hash TEXT PRIMARY KEY, html TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS design_revisions(document_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(document_id,revision));
       CREATE TABLE IF NOT EXISTS design_receipts(session_id TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL, document_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(session_id,operation_id));
@@ -564,6 +566,74 @@ export class DesignRepository {
       .filter((row) => row.member || this.opened.get(sessionId)?.has(row.id) || (!!project && this.projectFor(row) === project))
       .map((row) => ({ ...this.summary(row), member: !!row.member }));
   }
+  /**
+   * Pages have no owning chat/project. Use a stable private owner for the
+   * article/platform/template tuple, never the currently selected chat.
+   * The small cover goes through normal board storage. Keep the source out
+   * of list/cover reads, sharing it across all style revisions of the canvas.
+   */
+  savePublishing(input: PublishingWrite): void {
+    const { pageId, platform, ratio, index, template, source, cover, expected } = input;
+    id.parse(pageId);
+    z.enum(["wechat", "rednote"]).parse(platform);
+    z.enum(["3:4", "1:1"]).parse(ratio);
+    revision.parse(index);
+    id.parse(template.id);
+    const base = builtins[platform].find((item) => item.id === template.base);
+    if (!base || (template.id !== base.id && !template.id.startsWith("copy-")))
+      throw new Error("Invalid publishing template.");
+    const saved = { id: template.id, name: name.parse(template.name), base: base.base, style: parseTemplateStyle(template.style) };
+    z.string().max(10000).parse(source.title);
+    z.string().max(1_000_000).parse(source.content);
+    let bytes = 0;
+    if (!Array.isArray(source.images)) throw new Error("Invalid images.");
+    const images = source.images.map(([src, url]) => {
+      if (typeof src !== "string" || typeof url !== "string" || (bytes += src.length + url.length) > 164 * 1024 * 1024 ||
+          !/^data:image\/(gif|png|jpe?g|webp|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(url))
+        throw new Error("Invalid publishing image.");
+      return [src, url];
+    });
+    if (cover && (typeof cover !== "string" || cover.length > 500000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(cover)))
+      throw new Error("Invalid publishing cover.");
+    const json = JSON.stringify({ title: source.title, content: source.content, images });
+    const publishing = { pageId, platform, template: saved, ratio, index, sourceId: hash(json) };
+    const sessionId = "publishing:" + hash(JSON.stringify([pageId, platform, saved.id]));
+    const row = this.db.prepare("SELECT id FROM design_documents WHERE session_id=?").get(sessionId) as { id: string } | undefined;
+    const prior = row && this.read(sessionId, row.id);
+    if ((row && !prior?.publishing) || (expected && (expected.documentId !== prior?.id || expected.revision !== prior?.revision)))
+      throw new Error("This canvas changed or was deleted. Reopen it from Design.");
+    if (prior && JSON.stringify(prior.publishing) === JSON.stringify(publishing)) return;
+    const title = (saved.name + " · " + source.title).slice(0, 160);
+    this.mutate(sessionId, randomUUID(), publishing, { author: { kind: "user" }, summary: "Saved " + saved.name }, () => {
+      const documentId = prior?.id ?? "des_" + randomUUID();
+      this.db.prepare("INSERT OR IGNORE INTO design_publishing_sources(document_id,hash,source) VALUES(?,?,?)")
+        .run(documentId, publishing.sourceId, json);
+      const width = platform === "wechat" ? 375 : 300;
+      const height = platform === "wechat" ? 500 : ratio === "3:4" ? 400 : 300;
+      const html = cover ? '<body style="margin:0"><img src="' + cover + '" width="' + width + '"></body>' : "<body></body>";
+      return {
+        id: documentId, sessionId, title, brief: "", publishing, revision: prior?.revision ?? 0,
+        createdAt: prior?.createdAt ?? Date.now(), updatedAt: Date.now(), comments: [],
+        boards: [{
+          id: prior?.boards[0]?.id ?? "brd_" + randomUUID(), name: saved.name, x: 0, y: 0,
+          width, height, html, contentRevision: (prior?.revision ?? 0) + 1, placementRevision: 1,
+        }],
+      };
+    });
+  }
+
+  readPublishing(documentId: string, version: number) {
+    const head = this.head(documentId);
+    if (!head || head.revision !== version) throw new Error("Canvas changed. Reopen it from Design.");
+    const { publishing } = this.load(head);
+    if (!publishing) throw new Error("Not a publishing canvas.");
+    const { sourceId, ...canvas } = publishing;
+    const row = this.db.prepare("SELECT source FROM design_publishing_sources WHERE document_id=? AND hash=?")
+      .get(documentId, sourceId) as { source: string } | undefined;
+    if (!row) throw new Error("Canvas source unavailable.");
+    return { ...canvas, source: JSON.parse(row.source) as PublishingSource };
+  }
+
   /** Every design, newest first: the Design section's library. */
   listAll(limit = 200): DesignSummary[] {
     return (
@@ -637,6 +707,7 @@ export class DesignRepository {
       revision: d.revision,
       updatedAt: d.updatedAt,
       boardCount: d.boards.length,
+      ...(d.publishing ? { publishing: true } : {}),
       ...(d.kind === "project"
         ? { kind: "project" as const, folder: d.folder, pages: projectPages(d.files ?? []) }
         : {}),
@@ -669,6 +740,7 @@ export class DesignRepository {
   }
   /** The design's project; older designs learn it from the chat that made them. */
   private projectFor(head: Head): string | null {
+    if (head.session_id.startsWith("publishing:")) return null;
     if (head.project) return head.project;
     const project = cleanProject(this.projectOf(head.session_id));
     if (project) {
@@ -842,9 +914,9 @@ export class DesignRepository {
         .prepare(
           "INSERT INTO design_documents(id,session_id,title,revision,updated_at,project) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, revision=excluded.revision, updated_at=excluded.updated_at",
         )
-        .run(next.id, sessionId, next.title, next.revision, next.updatedAt, cleanProject(this.projectOf(sessionId)));
+        .run(next.id, sessionId, next.title, next.revision, next.updatedAt, next.publishing ? null : cleanProject(this.projectOf(sessionId)));
       // Making a design, or an agent changing one, makes the chat one of its chats.
-      if (!head || meta.author.kind === "agent")
+      if (!next.publishing && (!head || meta.author.kind === "agent"))
         this.db
           .prepare("INSERT INTO design_chats VALUES(?,?,?,?) ON CONFLICT(document_id, session_id) DO UPDATE SET active_at=excluded.active_at")
           .run(next.id, sessionId, next.updatedAt, this.activeAt());
@@ -1808,6 +1880,7 @@ export class DesignRepository {
       this.db.prepare("DELETE FROM design_revisions WHERE document_id=?").run(documentId);
       this.db.prepare("DELETE FROM design_receipts WHERE document_id=?").run(documentId);
       this.db.prepare("DELETE FROM design_chats WHERE document_id=?").run(documentId);
+      this.db.prepare("DELETE FROM design_publishing_sources WHERE document_id=?").run(documentId);
       this.db.prepare("DELETE FROM design_assets WHERE document_id=?").run(documentId);
       this.db.prepare("DELETE FROM design_documents WHERE id=?").run(documentId);
       this.db
