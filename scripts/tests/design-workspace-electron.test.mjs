@@ -1,7 +1,7 @@
 // The Design section in the full app: the rail switches to it and the task
 // sidebar folds away, a home lists designs by project, the canvas fills the main area with its toolbar in
 // the title bar, and the design's conversation floats as a dock that shows the
-// chat, minimizes to a pill and snaps to the corner it is dragged to. A new
+// chat when a message is sent, minimizes to a round button and snaps to the corner it is dragged to. A new
 // design follows its draft chat when the chat starts and opens the canvas the
 // agent creates; "Open as a chat" shows the design beside its chat instead.
 import electron from 'electron';
@@ -194,6 +194,36 @@ app.whenReady().then(async()=>{
   await click('[data-design-style-button]');
   await until('!!document.querySelector("[data-design-styles] [data-style-id=quiet-slate]")','style picker');
   await shot('design-styles');
+  // Every style shows a screen of its own, for the web or for a phone. Looking around picks nothing: only "Use" does.
+  const detail=(key)=>js('document.querySelector("[data-design-styles] [data-style-detail]")?.dataset.'+key);
+  const frames='[...document.querySelectorAll("[data-design-styles] [data-style-id] iframe")]';
+  await until('!!document.querySelector("[data-design-styles] [data-style-detail=warm-paper] iframe")','the first style is previewed');
+  assert.equal(await detail('styleDetailPlatform'),'web');
+  // The preview is the example alone: whole, centered in its room, with nothing written beside it.
+  const stageFit='(()=>{const d=document.querySelector("[data-design-styles] [data-style-detail]");const s=d.querySelector("[data-style-stage]").getBoundingClientRect();const p=d.querySelector("[data-style-stage] > span").getBoundingClientRect();return JSON.stringify({text:d.innerText.trim(),inside:p.left>=s.left&&p.right<=s.right&&p.top>=s.top&&p.bottom<=s.bottom,offX:Math.abs((p.left+p.right)-(s.left+s.right))/2,offY:Math.abs((p.top+p.bottom)-(s.top+s.bottom))/2,slack:Math.min(s.width-p.width,s.height-p.height),ratio:p.width/p.height})})()';
+  const webFit=JSON.parse(await js(stageFit));
+  assert.equal(webFit.text,'','no description beside the preview');
+  assert(webFit.inside&&webFit.offX<=1&&webFit.offY<=1&&webFit.slack<=3,'the web example fills its room, centered and uncut '+JSON.stringify(webFit));
+  assert(Math.abs(webFit.ratio-1200/760)<0.01,'in its own proportions');
+  assert.deepEqual(await js(frames+'.map(f=>f.style.width+" "+f.style.height)'),Array(3).fill('1200px 760px'),'featured styles draw their web screens');
+  await click('[data-design-styles] [data-style-platform=mobile]');
+  await until('document.querySelector("[data-design-styles] [data-style-detail]").dataset.styleDetailPlatform==="mobile"','phone examples');
+  assert.deepEqual(await js(frames+'.map(f=>f.style.width+" "+f.style.height)'),Array(3).fill('390px 844px'),'and their phone screens');
+  await js('[...document.querySelectorAll("[data-design-styles] [role=tab]")].find(b=>b.textContent==="Styles").click()');
+  await until(frames+'.length===10','ten styles, each with its example');
+  assert.equal(await js('new Set('+frames+'.map(f=>f.srcdoc)).size'),10,'no two styles share a screen');
+  await click('[data-design-styles] [data-style-id=swiss-grid]');
+  await until('document.querySelector("[data-design-styles] [data-style-detail]").dataset.styleDetail==="swiss-grid"','another style previewed');
+  await delay(300);
+  const phoneFit=JSON.parse(await js(stageFit));
+  assert.equal(phoneFit.text,'','no description beside the phone either');
+  assert(phoneFit.inside&&phoneFit.offX<=1&&phoneFit.offY<=1&&phoneFit.slack<=3&&Math.abs(phoneFit.ratio-390/844)<0.01,'the phone example fills its room, centered and uncut '+JSON.stringify(phoneFit));
+  await shot('design-styles-mobile');
+  await click('[data-design-styles] [data-style-platform=web]');
+  await until('document.querySelector("[data-design-styles] [data-style-detail]").dataset.styleDetailPlatform==="web"','back to web');
+  assert.equal(await js('[...document.querySelectorAll("[data-design-styles] button")].some(b=>b.textContent.trim()==="Use Swiss Grid")'),true);
+  assert.equal(getDesignComposerPrefs('s1').styleId,undefined,'previewing a style does not pick it');
+  assert.equal(await js('document.querySelector("[data-design-style-button]").textContent.includes("Swiss Grid")'),false);
   await click('[data-design-styles] [data-style-id=quiet-slate]');
   await js('[...document.querySelectorAll("[data-design-styles] button")].find(b=>b.textContent.trim()==="Use Quiet Slate").click()');
   await until('!document.querySelector("[data-design-styles]")&&document.querySelector("[data-design-style-button]").textContent.includes("Quiet Slate")','style picked');
@@ -286,7 +316,7 @@ app.whenReady().then(async()=>{
   await js('document.querySelector("[data-design-section] .design-viewport").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
   await js('document.querySelector("[data-design-section] .design-viewport").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
 
-  // Show chat → the conversation; minimize → a pill; expand back.
+  // The dock is built like the one over a page: Minimize first, the agent's logo and the chat, then the environment and Design's own buttons; no grip, no agent name.
   // The dock and Home share a task id, but the dock header counts only its own tasks.
   const setTasks=async(sessionId,ids)=>js('qa.app.getState().handleServerEvent('+JSON.stringify({
     type:'stream.message',payload:{sessionId,message:{type:'system',subtype:'background_tasks',session_id:sessionId,
@@ -298,21 +328,60 @@ app.whenReady().then(async()=>{
   await until('document.querySelector('+JSON.stringify(environment)+')?.title==="Environment · 1 running"','only the design task is counted');
   assert.equal(await js('document.querySelector("[data-design-dock-agent]").getAttribute("aria-label")'),'Claude Code');
   assert.equal(await js('!!document.querySelector("[data-design-dock] [aria-label=Move]")'),false,'the header is the handle');
-  assert.deepEqual(JSON.parse(await js('JSON.stringify([...document.querySelectorAll("[data-design-dock-handle] > button[aria-label]")].map(b=>b.getAttribute("aria-label")))')),['Open environment panel','Show chat','Open as a chat','Minimize']);
+  assert.deepEqual(JSON.parse(await js('JSON.stringify([...document.querySelectorAll("[data-design-dock-handle] > button[aria-label]")].map(b=>b.getAttribute("aria-label")))')),['Minimize','Open environment panel','Show chat','Open as a chat']);
   await setTasks('s1',[]);
   await until('document.querySelector('+JSON.stringify(environment)+')?.title==="Environment"','the Home tasks do not leak into the dock');
   await setTasks('s2',[]);
   assert.equal(await js('document.querySelector("[data-design-dock-status]").textContent.trim()'),'','idle: no status');
-  await click('[data-design-dock] [aria-label="Show chat"]');
-  await until('!!document.querySelector("[data-design-dock=chat] [data-design-dock-chat]")','chat shown');
+  // A follow-up typed in the composer alone opens the conversation when it is sent: by Enter…
+  const dockMode='(document.querySelector("[data-design-dock]")?.dataset.designDock??null)';
+  const dockPref=async()=>JSON.parse(await js('localStorage.getItem("aegis.design.dock")||"{}"'));
+  const input=(method,params)=>win.webContents.debugger.sendCommand(method,params);
+  const typeInDock=async text=>{await js('document.querySelector("[data-design-dock-composer] [contenteditable],[data-design-dock-composer] textarea").focus()');await input('Input.insertText',{text});await delay(200)};
+  await typeInDock('Make the headline shorter');
+  assert.equal(await js(dockMode),'composer','typing opens nothing');
+  await input('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r'});
+  await input('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+  await until('!!document.querySelector("[data-design-dock=chat] [data-design-dock-chat]")','a message sent by Enter opens the chat');
+  assert.equal((await dockPref()).mode,'chat','the dock remembers its state');
+  assert.equal(await js('!!document.querySelector("[data-design-dock-chat] [data-design-style-button]")'),true,'the design controls stay in the composer of the chat');
   await shot('design-dock-chat');
+  // A style's name never makes the composer taller: the row stays one row and the name is cut, in full on hover.
+  const composerRow='(()=>{const d=document.querySelector("[data-design-dock-chat]");const bar=d.querySelector("[data-design-style-button]").closest(".aegis-composer-toolbar");const s=(bar.closest(".aegis-composer-surface")||bar.parentElement).getBoundingClientRect();const n=d.querySelector("[data-design-style-name]");const send=[...bar.querySelectorAll(".aegis-composer-trailing-controls > *")].at(-1).getBoundingClientRect();const tops=[...d.querySelectorAll(".aegis-composer-leading-controls > *, .aegis-composer-trailing-controls > *")].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0);return JSON.stringify({height:Math.round(s.height),send:[Math.round(s.right-send.right),Math.round(s.bottom-send.bottom)],rows:new Set(tops.map(r=>Math.round((r.top+r.height/2)/12))).size,cut:n.scrollWidth>n.clientWidth+1,inside:tops.every(r=>r.left>=s.left&&r.right<=s.right),title:d.querySelector("[data-design-style-button]").title})})()';
+  const choiceBefore=await js('JSON.stringify(qa.design.getState().composer.s1)');
+  await js('qa.design.getState().setComposerChoice("s1",{variants:1})');await delay(200);
+  const rowBare=JSON.parse(await js(composerRow));
+  await js('qa.design.getState().setComposerChoice("s1",{variants:2,styleId:"warm-paper",styleName:"Warm Paper",templateId:"t1",templateName:"Marketing landing page"})');await delay(200);
+  const rowNamed=JSON.parse(await js(composerRow));
+  assert.equal(rowNamed.rows,1,'one row with a long style name '+JSON.stringify(rowNamed));
+  assert.equal(rowNamed.height,rowBare.height,'the composer keeps its height');
+  assert.deepEqual(rowNamed.send,rowBare.send,'Send stays where it was');
+  assert(rowNamed.cut&&rowNamed.inside,'the name is cut, nothing leaves the composer');
+  assert.equal(rowNamed.title,'Style: Warm Paper · Template: Marketing landing page');
+  await js('qa.design.getState().setComposerChoice("s1",'+choiceBefore+')');await delay(200);
+  // …hidden by hand it stays hidden while the reply streams…
+  await click('[data-design-dock] [aria-label="Hide chat"]');
+  await until(dockMode+'==="composer"','chat hidden');
+  await js('qa.app.getState().handleServerEvent({type:"session.status",payload:{sessionId:"s1",status:"running"}})');
+  await js('qa.app.getState().handleServerEvent({type:"stream.message",payload:{sessionId:"s1",message:{type:"assistant",uuid:"a-1",message:{id:"m-1",role:"assistant",content:[{type:"text",text:"Shortening the headline."}]}}}})');
+  await delay(300);
+  assert.equal(await js(dockMode),'composer','a streaming reply does not open the chat again');
+  await js('qa.app.getState().handleServerEvent({type:"session.status",payload:{sessionId:"s1",status:"idle"}})');
+  await delay(200);
+  assert.equal(await js(dockMode),'composer','nor does the end of the turn');
+  // …and the Send button opens it as Enter does.
+  await typeInDock('Add a teaser under the hero');
+  await click('[data-design-dock-composer] button[aria-label="Send"]');
+  await until('!!document.querySelector("[data-design-dock=chat] [data-design-dock-chat]")','a message sent with the Send button opens the chat');
+  // Minimize → a round button, as over a page; it keeps the corner.
   await click('[data-design-dock] [aria-label="Minimize"]');
-  await until('!!document.querySelector("[data-design-dock=pill]")','minimized to a pill');
-  assert.equal(JSON.parse(await js('localStorage.getItem("aegis.design.dock")')).mode,'pill','the dock remembers its state');
-  await shot('design-dock-pill');
+  await until('!!document.querySelector("button[data-design-dock=button]")','minimized to a button');
+  assert.deepEqual(await dockPref(),{mode:'button',corner:'br'},'the dock remembers its state');
+  assert.deepEqual(JSON.parse(await js('(()=>{const r=document.querySelector("[data-design-dock=button]").getBoundingClientRect();return JSON.stringify([r.width,r.height])})()')),[40,40]);
+  await shot('design-dock-button');
 
-  // Drag the pill by its logo to the top left: it snaps there.
-  const grip=JSON.parse(await js('(()=>{const r=document.querySelector("[data-design-dock] [data-design-dock-agent]").getBoundingClientRect();return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)})})()'));
+  // Drag the button to the top left: it snaps there, and a drag does not open it.
+  const grip=JSON.parse(await js('(()=>{const r=document.querySelector("[data-design-dock=button]").getBoundingClientRect();return JSON.stringify({x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)})})()'));
   const stage=JSON.parse(await js('(()=>{const r=document.querySelector(".design-canvas-overlay").getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y)})})()'));
   win.focus();win.webContents.sendInputEvent({type:'mouseMove',x:grip.x,y:grip.y});
   win.webContents.sendInputEvent({type:'mouseDown',x:grip.x,y:grip.y,button:'left',clickCount:1});
@@ -320,8 +389,96 @@ app.whenReady().then(async()=>{
   win.webContents.sendInputEvent({type:'mouseUp',x:stage.x+120,y:stage.y+90,button:'left',clickCount:1});
   await until('document.querySelector("[data-design-dock]").dataset.designDockCorner==="tl"','snapped to the top left');
   assert.equal(await js('document.querySelectorAll(".design-dock-snap").length'),0);
-  await click('[data-design-dock] [aria-label="Expand"]');
-  await until('!!document.querySelector("[data-design-dock=composer]")','expanded again');
+  await delay(200);
+  assert.equal(await js(dockMode),'button','a drag is not a click');
+  // The button opens the conversation; "Hide chat" leaves the composer alone again.
+  await click('[data-design-dock=button]');
+  await until('!!document.querySelector("[data-design-dock=chat]")','the button opens the chat');
+  await click('[data-design-dock] [aria-label="Hide chat"]');
+  await until(dockMode+'==="composer"','only the composer again');
+
+  // The style a message goes with. The stand-in below answers a send the way the session handlers do: the turn runs with
+  // the style the message brings (beginDesignTurn), and the message comes back carrying that record.
+  const {beginDesignTurn}=require(path.join(root,'dist-electron/electron/design/styles.js'));
+  const {sanitizeDesignStyleRef}=require(path.join(root,'dist-electron/shared/design-style-ref.js'));
+  const serve=ev=>js('qa.app.getState().handleServerEvent('+JSON.stringify(ev)+')');
+  const sends=[];
+  const answer=(e,json)=>{let ev;try{ev=JSON.parse(json)}catch{return}if(ev.type!=='session.continue')return;const p=ev.payload;const designStyle=beginDesignTurn(p.sessionId,sanitizeDesignStyleRef(p.designStyle));sends.push({prompt:p.prompt,sent:p.designStyle??null,recorded:designStyle??null});
+    void serve({type:'session.status',payload:{sessionId:p.sessionId,status:'running'}}).then(()=>serve({type:'stream.user_prompt',payload:{sessionId:p.sessionId,prompt:p.prompt,createdAt:Date.now(),...(designStyle?{designStyle}:{})}}))};
+  ipcMain.on('client-event',answer);
+  let replies=0;
+  const finishTurn=async()=>{await serve({type:'stream.message',payload:{sessionId:'s1',message:{type:'assistant',uuid:'style-a-'+(++replies),message:{id:'style-m-'+replies,role:'assistant',content:[{type:'text',text:'Done.'}]}}}});await serve({type:'session.status',payload:{sessionId:'s1',status:'completed'}});await delay(250)};
+  const chat='document.querySelector("[data-design-dock-chat]")';
+  const typeInChat=async text=>{await js(chat+'.querySelector("[contenteditable],textarea").focus()');await input('Input.insertText',{text});await delay(150);await input('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r'});await input('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13})};
+  const say=async text=>{const n=sends.length;await typeInChat(text);await until(chat+'.innerText.includes('+JSON.stringify(text)+')','the message shows: '+text);assert.equal(sends.length,n+1,'sent: '+text);await delay(150)};
+  // The user's bubbles from here on (the conversation may hold earlier ones), each with its style tag if it shows one.
+  const styleTags=async()=>{const all=JSON.parse(await js('JSON.stringify([...'+chat+'.querySelectorAll(".justify-end.my-3")].map(b=>({tag:b.querySelector("[data-design-style-tag]")?.textContent.trim()??null,text:b.innerText.replace(/\\n+/g," | ")})))'));return all.slice(Math.max(0,all.findIndex(b=>b.text.includes('Warm the hero'))))};
+  const tagsShown=async()=>(await styleTags()).map(b=>b.tag).filter(Boolean);
+  const pickStyle=async id=>{await click('[data-design-dock] [data-design-style-button]');await until('!!document.querySelector("[data-design-styles] [data-style-id]")','picker');await js('[...document.querySelectorAll("[data-design-styles] [role=tab]")].find(b=>b.textContent.trim()==="Styles").click()');await until('!!document.querySelector("[data-design-styles] [data-style-id='+id+']")','style listed');await click('[data-design-styles] [data-style-id='+id+']');await js('[...document.querySelectorAll("[data-style-footer] button")].find(b=>/^Use /.test(b.textContent.trim())).click()');await until('!document.querySelector("[data-design-styles]")','picker closed');await delay(200)};
+  const clearStyle=async()=>{await click('[data-design-dock] [data-design-style-button]');await until('!!document.querySelector("[data-design-styles] [data-style-id]")','picker');await js('[...document.querySelectorAll("[data-style-footer] button")].find(b=>b.textContent.trim()==="No style").click()');await until('!document.querySelector("[data-design-styles]")','picker closed');await delay(200)};
+  const styleName=()=>js('document.querySelector("[data-design-dock] [data-design-style-name]").textContent');
+  await click('[data-design-dock] [aria-label="Show chat"]');
+  await until('!!'+chat,'the chat, to send from');
+  // First message with a style: its bubble names it. The next one, sent without touching the style, does not repeat it.
+  await pickStyle('warm-paper');
+  await say('Warm the hero');
+  assert.deepEqual(sends.at(-1).recorded,{id:'warm-paper',name:'Warm Paper'});
+  assert.deepEqual(await tagsShown(),['Warm Paper']);
+  assert.match((await styleTags()).at(-1).text,/^Warm Paper \| Warm the hero \| /,'the tag sits above the message, whose text is as typed');
+  await finishTurn();
+  await say('Add a testimonials section');
+  assert.deepEqual(await tagsShown(),['Warm Paper'],'the same style is not repeated');
+  // Sent while the agent works: it waits in the queue. The style is switched meanwhile; when its turn comes it still goes as Warm Paper.
+  await typeInChat('Make the headline shorter');
+  await delay(500);
+  assert.equal(sends.length,2,'queued behind the running turn, not sent');
+  assert.equal((await styleTags()).length,2,'and not in the conversation yet');
+  await pickStyle('lavender-haze');
+  assert.equal(getDesignComposerPrefs('s1').styleId,'lavender-haze');
+  await finishTurn();
+  for(let i=0;i<60&&sends.length<3;i++)await delay(50);
+  assert.deepEqual(sends.at(-1),{prompt:'Make the headline shorter',sent:{id:'warm-paper',name:'Warm Paper'},recorded:{id:'warm-paper',name:'Warm Paper'}},'the queued message goes with the style it was sent with');
+  for(let i=0;i<60&&(await styleTags()).length<3;i++)await delay(50);
+  assert.match((await styleTags()).at(-1).text,/^Make the headline shorter \| /,'the queued message is in the conversation');
+  assert.deepEqual(await tagsShown(),['Warm Paper'],'still Warm Paper: no new tag');
+  assert.equal(await styleName(),'Lavender Haze','the composer keeps the newer pick');
+  // The first message after the switch names the new style; earlier bubbles stay as they were.
+  await finishTurn();
+  await say('Try a calmer palette');
+  assert.deepEqual(await tagsShown(),['Warm Paper','Lavender Haze']);
+  await shot('design-style-tags');
+  // Cleared: "No style" on the first message after it, once.
+  await finishTurn();
+  await clearStyle();
+  assert.equal(await styleName(),'Styles');
+  for(let i=0;i<40&&!getDesignComposerPrefs('s1').noStyle;i++)await delay(50);
+  assert.equal(getDesignComposerPrefs('s1').noStyle,true,'clearing is saved as the choice');
+  assert.equal(getDesignComposerPrefs('s1').styleId,undefined);
+  await say('Tighten the spacing');
+  assert.deepEqual(sends.at(-1).recorded,{id:null});
+  await finishTurn();
+  await say('And the footer');
+  assert.deepEqual(await tagsShown(),['Warm Paper','Lavender Haze','No style']);
+  assert.deepEqual((await styleTags()).map(b=>b.tag),['Warm Paper',null,null,'Lavender Haze','No style',null],'one tag where the style first applies and at each change');
+  await shot('design-style-cleared');
+  await finishTurn();
+  // The window starts again with nothing in memory (a reload, a restart): the composer reads the saved choice. Cleared stays cleared…
+  const forget=async()=>{await js('qa.design.setState({composer:{}})');await js('qa.design.getState().setSection(null)');await delay(200);await js('qa.design.getState().setSection({sessionId:"s1",documentId:'+JSON.stringify(atlas.id)+'})');await until('!!document.querySelector("[data-design-dock] [data-design-style-name]")','the dock again');await until('!!qa.design.getState().composer.s1','the saved choice is read')};
+  await forget();
+  assert.equal(await styleName(),'Styles','no style comes back on its own');
+  assert.equal(await js('qa.design.getState().composer.s1.noStyle'),true);
+  // …and a picked style is there again, as is what the agent will be told.
+  await pickStyle('warm-paper');
+  await forget();
+  assert.equal(await styleName(),'Warm Paper');
+  assert.deepEqual(JSON.parse(await js('JSON.stringify(qa.design.getState().composer.s1)')),{styleId:'warm-paper',styleName:'Warm Paper',variants:2});
+  assert.deepEqual(getDesignComposerPrefs('s1'),{styleId:'warm-paper',variants:2});
+  // Another conversation on this design never picked: it shows the design's own style, and keeps to itself.
+  assert.deepEqual(JSON.parse(await js('window.electron.design.composerChoice({sessionId:"s2",documentId:'+JSON.stringify(atlas.id)+'}).then(JSON.stringify)')),{variants:1},'this design loads no system: nothing to inherit, and nothing of the other chat');
+  ipcMain.removeListener('client-event',answer);
+  await serve({type:'session.status',payload:{sessionId:'s1',status:'idle'}});
+  await js('qa.design.getState().setComposerChoice("s1",'+choiceBefore+')');await delay(200);
+  if(await js(dockMode)==='chat'){await click('[data-design-dock] [aria-label="Hide chat"]');await until(dockMode+'==="composer"','only the composer again')}
 
   // New design: an empty canvas whose chat is a draft until its first message.
   await goHome();
@@ -337,6 +494,8 @@ app.whenReady().then(async()=>{
   // The chat starts: the section follows the real session…
   await js('(()=>{const s=qa.app.getState();const d=s.sessions['+JSON.stringify(draft)+'];qa.app.setState({sessions:{...s.sessions,s9:{...d,id:"s9",isDraft:false,title:"Pricing page",status:"running"}},draftPromotion:{from:'+JSON.stringify(draft)+',to:"s9"}})})()');
   await until('qa.design.getState().section.sessionId==="s9"','section follows the started chat');
+  await until('!!document.querySelector("[data-design-dock=chat] [data-design-dock-chat]")','the first message opens the chat');
+  assert.equal(JSON.parse(await js('localStorage.getItem("aegis.design.dock")')).mode,'chat');
   // …and opens the canvas its agent creates.
   const created=await call('s9','design_create',{title:'Pricing page',operationId:'c9'});
   await call('s9','design_update',{documentId:created.id,operationId:'u9',operations:[{type:'add',name:'Pricing',width:1440,height:900,html:page('Simple, calm pricing','#eef1f6')}]});

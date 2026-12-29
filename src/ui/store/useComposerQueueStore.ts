@@ -6,6 +6,7 @@ import type { AgentProvider, Attachment } from '../types';
 import type { CodexReferencePayload } from '../utils/codex-composer';
 import type { DesignSelectionRef } from '../../shared/types';
 import { sameDesignSelection } from '../../shared/design-selection';
+import { sameDesignStyle, type DesignStyleRef } from '../../shared/design-style-ref';
 
 type ContinueSelection = Pick<SessionContinuePayload, 'model' | 'codexReasoningEffort' | 'codexFastMode'>;
 
@@ -36,6 +37,8 @@ export interface QueuedComposerMessage {
   design?: import('../../shared/types').DesignPromptRef;
   /** The canvas selection shown in the composer when it was queued. */
   designSelection?: DesignSelectionRef;
+  /** The style the design composer showed when it was queued: it goes out with that one. */
+  designStyle?: DesignStyleRef;
   /** Comments on diff lines it carries (already written into effectivePrompt). */
   reviewComments?: import('../../shared/review-comments').ReviewComment[];
   /** A sent prompt handed back (Stop withdrew it): when it was first sent. */
@@ -159,9 +162,9 @@ export const useComposerQueueStore = create<ComposerQueueStore>()((set, get) => 
   takeNextBatch: (sessionId) => {
     const all = get().queues[sessionId] ?? EMPTY_QUEUE;
     const queue = all.filter(item => !item.needsEdit);
-    // A batch is one turn with one canvas selection: it also ends where the selection changes.
+    // A batch is one turn with one canvas selection and one style: it also ends where either changes.
     const boundary = queue.findIndex((item, index) =>
-      item.exclusive || (index > 0 && !sameDesignSelection(item.designSelection, queue[0].designSelection)));
+      item.exclusive || (index > 0 && (!sameDesignSelection(item.designSelection, queue[0].designSelection) || !sameDesignStyle(item.designStyle, queue[0].designStyle))));
     const count = boundary === 0 ? 1 : boundary < 0 ? queue.length : boundary;
     const items = queue.slice(0, count);
     if (count) {

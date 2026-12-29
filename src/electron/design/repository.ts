@@ -373,7 +373,8 @@ export class DesignRepository {
       CREATE TABLE IF NOT EXISTS design_revisions(document_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(document_id,revision));
       CREATE TABLE IF NOT EXISTS design_receipts(session_id TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL, document_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(session_id,operation_id));
       CREATE INDEX IF NOT EXISTS design_by_session ON design_documents(session_id);
-      CREATE TABLE IF NOT EXISTS design_assets(document_id TEXT NOT NULL, id TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL, name TEXT NOT NULL, width INTEGER, height INTEGER, created_at INTEGER NOT NULL, PRIMARY KEY(document_id, id));`);
+      CREATE TABLE IF NOT EXISTS design_assets(document_id TEXT NOT NULL, id TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL, name TEXT NOT NULL, width INTEGER, height INTEGER, created_at INTEGER NOT NULL, PRIMARY KEY(document_id, id));
+      CREATE TABLE IF NOT EXISTS design_composer(session_id TEXT PRIMARY KEY, prefs TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
     this.migrate();
     this.migratePrompts();
     this.migrateCanvas();
@@ -1737,6 +1738,7 @@ export class DesignRepository {
     this.db.transaction(() => {
       this.db.prepare("DELETE FROM design_chats WHERE session_id=?").run(sessionId);
       this.db.prepare("DELETE FROM design_receipts WHERE session_id=?").run(sessionId);
+      this.db.prepare("DELETE FROM design_composer WHERE session_id=?").run(sessionId);
     })();
     this.opened.delete(sessionId);
     for (const documentId of ids) this.emit(sessionId, documentId, "chats");
@@ -1840,7 +1842,20 @@ export class DesignRepository {
       }
       this.db.prepare("UPDATE design_comments SET session_id=? WHERE session_id=?").run(to, from);
       this.db.prepare("UPDATE design_receipts SET session_id=? WHERE session_id=?").run(to, from);
+      this.db.prepare("UPDATE OR REPLACE design_composer SET session_id=? WHERE session_id=?").run(to, from);
       return moved;
     })();
+  }
+  /** What a conversation's design composer was left on (JSON), kept across restarts; null when nothing was saved. */
+  composerPrefs(sessionId: string): string | null {
+    const row = this.db.prepare("SELECT prefs FROM design_composer WHERE session_id=?").get(sessionId) as { prefs: string } | undefined;
+    return row?.prefs ?? null;
+  }
+  setComposerPrefs(sessionId: string, prefs: string | null) {
+    if (prefs === null) this.db.prepare("DELETE FROM design_composer WHERE session_id=?").run(sessionId);
+    else
+      this.db
+        .prepare("INSERT INTO design_composer(session_id, prefs, updated_at) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET prefs=excluded.prefs, updated_at=excluded.updated_at")
+        .run(sessionId, prefs, Date.now());
   }
 }

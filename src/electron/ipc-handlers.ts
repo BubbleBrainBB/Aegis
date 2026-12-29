@@ -61,6 +61,8 @@ import { sanitizeDesignSelectionRef } from '../shared/design-selection';
 import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf } from '../shared/design-tools';
 import { sanitizeReviewComments, type ReviewComment } from '../shared/review-comments';
 import { designContextText, designEmbeddedResource } from './design/focus';
+import { beginDesignTurn } from './design/styles';
+import { sanitizeDesignStyleRef } from '../shared/design-style-ref';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
 import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, deliverMainBotPending, ensureMainBotSession, handOffMainBot, isMainBotHandingOff, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotHandoffMessage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
@@ -11011,6 +11013,8 @@ async function startSession(
   const referenceContext = appendSessionReferences('', prompt, undefined, provider || 'claude');
   // The canvas selection the composer showed; it describes this message only.
   const designSelection = payload.draftSessionId ? sanitizeDesignSelectionRef(payload.designSelection) : undefined;
+  // The style the design composer showed: this turn runs with it, and the message records it.
+  const designStyle = payload.draftSessionId ? beginDesignTurn(payload.draftSessionId, sanitizeDesignStyleRef(payload.designStyle)) : undefined;
   const chosenProvider = provider || 'claude';
   const normalizedProjectCwd = projectCwd?.trim() || sessionCwd || null;
   const normalizedEnvMode = envMode === 'worktree' ? 'worktree' : 'local';
@@ -11290,6 +11294,7 @@ async function startSession(
       createdAt,
       ...(workflowPrompt ? { workflowPrompt } : {}),
       ...(designSelection ? { designSelection } : {}),
+      ...(designStyle ? { designStyle } : {}),
     },
   });
 
@@ -11302,6 +11307,7 @@ async function startSession(
     createdAt,
     ...(workflowPrompt ? { workflowPrompt } : {}),
     ...(designSelection ? { designSelection } : {}),
+    ...(designStyle ? { designStyle } : {}),
   });
 
   // 检查运行时状态（在会话状态已设为 running 之后，以便前端立即显示 spinning 效果）
@@ -11682,6 +11688,8 @@ async function handleSessionContinueImpl(
   const referenceContext = appendSessionReferences('', prompt, sessionId, provider || session.provider || 'claude');
   // The canvas selection the composer showed; it describes this message only.
   const designSelection = sanitizeDesignSelectionRef(payload.designSelection);
+  // The style the design composer showed when this was sent (a queued message brings its own): this turn runs with it, and the message records it.
+  const designStyle = beginDesignTurn(sessionId, sanitizeDesignStyleRef(payload.designStyle));
   // A design comment's row links back to its thread on the canvas.
   const design = sanitizeDesignPromptRef(payload.design);
   // Comments on diff lines: the renderer wrote them into effectivePrompt; these draw the message's pills.
@@ -12168,6 +12176,7 @@ async function handleSessionContinueImpl(
         ...pictureOrigin,
         ...(design ? { design } : {}),
         ...(designSelection ? { designSelection } : {}),
+        ...(designStyle ? { designStyle } : {}),
         ...(reviewComments ? { reviewComments } : {}),
         ...(claudeSteer ? { steer: true } : {}),
         ...(nextClaudePromptId ? { promptId: nextClaudePromptId, deferred: true } : {}),
@@ -12184,6 +12193,7 @@ async function handleSessionContinueImpl(
       ...pictureOrigin,
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
+      ...(designStyle ? { designStyle } : {}),
       ...(reviewComments ? { reviewComments } : {}),
       ...(claudeSteer ? { steer: true } : {}),
       ...(nextClaudePromptId ? { promptId: nextClaudePromptId } : {}),
@@ -12202,6 +12212,7 @@ async function handleSessionContinueImpl(
           sentAt: createdAt,
           ...(draftDesign ? { design: draftDesign } : {}),
           ...(designSelection ? { designSelection } : {}),
+          ...(designStyle ? { designStyle } : {}),
           ...(reviewComments ? { reviewComments } : {}),
         },
       });

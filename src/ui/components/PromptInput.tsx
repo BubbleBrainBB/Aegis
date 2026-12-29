@@ -1,6 +1,6 @@
 import { MAIN_BOT_ROLE } from '../../shared/main-bot';
 import { mergeDirectoryReferences, REMOTE_DIRECTORY_ERROR, type DirectoryReference } from '../../shared/directory-references';
-import type { DesignPromptRef, DesignSelectionRef } from '../../shared/types';
+import type { DesignPromptRef, DesignSelectionRef, DesignStyleRef } from '../../shared/types';
 import { acquireStart, markStartSent, releaseUnsentStart, startLeaseFor, useStartLease } from '../utils/start-lease';
 import { clearDraftComposer, draftComposerSent, readDraftComposer, sameDraftComposer, saveDraftComposer, watchSentDraftComposer, type DraftComposerContent } from '../utils/draft-composer';
 import { useImageStudioAttachments } from '../hooks/useImageStudioAttachments';
@@ -46,7 +46,7 @@ import { DesignSelectionChip } from './design/DesignSelectionChip';
 import { ReviewCommentsChip } from './ReviewComments';
 import { getReviewComments, openReviewComment, useReviewCommentStore, useReviewComments } from '../store/useReviewCommentStore';
 import { withReviewComments, type ReviewComment } from '../../shared/review-comments';
-import { useDesignStore } from '../store/useDesignStore';
+import { composerStyleRef, useDesignStore } from '../store/useDesignStore';
 import { useAttachmentImport } from '../hooks/useAttachmentImport';
 import { ClaudeSkillMenu } from './ClaudeSkillMenu';
 import { ProjectFileMentionMenu } from './ProjectFileMentionMenu';
@@ -148,6 +148,7 @@ export function PromptInput({
   footer,
   leadingControls,
   idlePlaceholder = 'message to agent',
+  onSent,
 }: {
   sessionId?: string | null;
   approvalPending?: boolean;
@@ -167,6 +168,8 @@ export function PromptInput({
   /** Suggested prompts shown above a landing composer. */
   /** The empty composer's prompt when nothing else is going on. */
   idlePlaceholder?: string;
+  /** A message typed here went out to a started conversation (sent now, or queued behind the running turn). */
+  onSent?: () => void;
 } = {}) {
   // P2: shallow-picked subscription (the composer must not re-render for
   // unrelated store changes); the session itself is a narrow selector below.
@@ -1083,6 +1086,8 @@ export function PromptInput({
       const outgoingAttachments = attachments;
       // The canvas chip goes with this message: what the user saw is what the agent gets.
       const outgoingDesignSelection = useDesignStore.getState().selections[activeSession.id];
+      // So does the style the design composer shows: a queued message keeps it, whatever is picked by the time it goes.
+      const outgoingDesignStyle = composerStyleRef(activeSession.id);
       const imageEdit = attachments.some(item => item.id.startsWith('image-studio:')) && supportsImageStudio(runtimeProvider);
       const codexReferences = runtimeProvider === 'codex'
         ? capabilityMenu.selectedSkill ? buildCodexReferencePayload(capabilityMenu.selectedSkill)
@@ -1157,6 +1162,7 @@ export function PromptInput({
             attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
             directoryReferences: directoryReferences.length ? directoryReferences : undefined,
             ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
+            ...(outgoingDesignStyle ? { designStyle: outgoingDesignStyle } : {}),
             provider: (remoteTarget && remoteSelection.provider) || runtimeProvider,
             ...(remoteTarget ? { remoteSettings: remoteSelection.settings } : {}),
             model: selectedModel || undefined,
@@ -1289,10 +1295,12 @@ export function PromptInput({
           references: codexReferences,
           exclusive: imageEdit,
           ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
+          ...(outgoingDesignStyle ? { designStyle: outgoingDesignStyle } : {}),
           ...(outgoingReviewComments.length ? { reviewComments: outgoingReviewComments } : {}),
         });
         useReviewCommentStore.getState().clear(activeSession.id);
         settleSent(activeSession.id, sent);
+        onSent?.();
         return;
       }
 
@@ -1303,10 +1311,12 @@ export function PromptInput({
         directoryReferences,
         references: codexReferences,
         ...(outgoingDesignSelection ? { designSelection: outgoingDesignSelection } : {}),
+        ...(outgoingDesignStyle ? { designStyle: outgoingDesignStyle } : {}),
         ...(outgoingReviewComments.length ? { reviewComments: outgoingReviewComments } : {}),
       });
       useReviewCommentStore.getState().clear(activeSession.id);
       settleSent(activeSession.id, sent);
+      onSent?.();
     } finally {
       if (draftStartId) releaseUnsentStart(draftStartId);
     }
@@ -1324,6 +1334,7 @@ export function PromptInput({
       references: CodexReferencePayload;
       design?: DesignPromptRef;
       designSelection?: DesignSelectionRef;
+      designStyle?: DesignStyleRef;
       reviewComments?: ReviewComment[];
     }
   ) => {
@@ -1335,6 +1346,7 @@ export function PromptInput({
         effectivePrompt: outgoing.effectivePrompt,
         ...(outgoing.design ? { design: outgoing.design } : {}),
         ...(outgoing.designSelection ? { designSelection: outgoing.designSelection } : {}),
+        ...(outgoing.designStyle ? { designStyle: outgoing.designStyle } : {}),
         ...(outgoing.reviewComments?.length ? { reviewComments: outgoing.reviewComments } : {}),
         attachments: outgoing.attachments.length > 0 ? outgoing.attachments : undefined,
         directoryReferences: outgoing.directoryReferences?.length ? outgoing.directoryReferences : undefined,
@@ -1451,12 +1463,14 @@ export function PromptInput({
       openModelSetup();
       return;
     }
+    const sentWith = composerStyleRef(activeSession.id);
     const outgoing = {
       displayPrompt: text,
       effectivePrompt: extras?.effectivePrompt || text,
       attachments: extras?.attachments ?? [],
       references: {},
       ...(extras?.design ? { design: extras.design } : {}),
+      ...(sentWith ? { designStyle: sentWith } : {}),
     };
     const sessionId = activeSession.id;
     if (isRunning) {
@@ -1558,8 +1572,9 @@ export function PromptInput({
         codexSkills: items.flatMap((item) => item.references.codexSkills ?? []),
         codexMentions: items.flatMap((item) => item.references.codexMentions ?? []),
       },
-      // A batch shares one canvas selection (the queue splits where it changes).
+      // A batch shares one canvas selection and one style (the queue splits where either changes).
       ...(items[0].designSelection ? { designSelection: items[0].designSelection } : {}),
+      ...(items[0].designStyle ? { designStyle: items[0].designStyle } : {}),
       reviewComments: items.flatMap((item) => item.reviewComments ?? []),
     });
     // Config for the flushed turn is read from the CURRENT composer selection,

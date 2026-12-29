@@ -4,6 +4,7 @@ import { useAppStore } from "./useAppStore";
 import { useDesignDraftStore } from "./useDesignDraftStore";
 import type { DesignSummary } from "../../shared/design-types";
 import type { DesignSelectionRef } from "../../shared/types";
+import type { DesignStyleRef } from "../../shared/design-style-ref";
 import { sameDesignSelection } from "../../shared/design-selection";
 import { toast } from "sonner";
 
@@ -32,6 +33,10 @@ export type DesignCanvasSelection = DesignSelectionRef;
 export interface DesignComposerChoice {
   styleId?: string;
   styleName?: string;
+  /** The style was not picked here: it is the design's own (or the project's) and follows it. */
+  inherited?: boolean;
+  /** The user cleared the style: none applies, and none comes back on its own. */
+  noStyle?: boolean;
   /** 1 = no variations. */
   variants: number;
   /** A project template new boards start from. */
@@ -40,11 +45,31 @@ export interface DesignComposerChoice {
 }
 export const DEFAULT_COMPOSER_CHOICE: DesignComposerChoice = { variants: 1 };
 
+// Counts a conversation's local changes, so a saved choice read meanwhile never undoes a newer pick.
+const composerEdits = new Map<string, number>();
+
+/**
+ * The style a message sent now goes with: what the design composer shows.
+ * Undefined for a conversation whose design composer was never shown (the
+ * main process then goes by the saved choice).
+ */
+export function composerStyleRef(sessionId: string): DesignStyleRef | undefined {
+  const choice = useDesignStore.getState().composer[sessionId];
+  if (!choice) return undefined;
+  return choice.styleId ? { id: choice.styleId, ...(choice.styleName ? { name: choice.styleName } : {}) } : { id: null };
+}
+
 export const useDesignStore = create<{
   titles: Record<string, string>;
   composer: Record<string, DesignComposerChoice | undefined>;
-  /** Set a session's composer choice; the next message carries it to the agent. */
+  /** Set a session's composer choice; it is saved with the conversation, and the next message carries it to the agent. */
   setComposerChoice: (sessionId: string, choice: DesignComposerChoice) => void;
+  /**
+   * Reads a conversation's saved choice, so its composer shows after a reload
+   * or a restart what the agent gets. With nothing picked, the style is the
+   * design's own.
+   */
+  loadComposerChoice: (sessionId: string, documentId?: string) => Promise<void>;
   /** Every design, newest first (the Design section's library); null until loaded. */
   library: DesignSummary[] | null;
   refreshLibrary: () => Promise<void>;
@@ -67,10 +92,21 @@ export const useDesignStore = create<{
   titles: {},
   composer: {},
   setComposerChoice: (sessionId, choice) => {
+    composerEdits.set(sessionId, (composerEdits.get(sessionId) ?? 0) + 1);
     set((s) => ({ composer: { ...s.composer, [sessionId]: choice } }));
+    // An inherited style is not a pick: nothing is saved for it. null says the user cleared the style.
+    const styleId = choice.inherited ? undefined : choice.styleId ?? (choice.noStyle ? null : undefined);
     void window.electron.design
-      ?.composer({ sessionId, styleId: choice.styleId, variants: choice.variants, templateId: choice.templateId })
+      ?.composer({ sessionId, styleId, variants: choice.variants, templateId: choice.templateId })
       .catch(() => {});
+  },
+  loadComposerChoice: async (sessionId, documentId) => {
+    const read = window.electron.design?.composerChoice;
+    if (!read) return;
+    const edits = composerEdits.get(sessionId) ?? 0;
+    const saved = await read({ sessionId, ...(documentId ? { documentId } : {}) }).catch(() => null);
+    if (!saved || (composerEdits.get(sessionId) ?? 0) !== edits) return;
+    set((s) => ({ composer: { ...s.composer, [sessionId]: { ...saved, variants: saved.variants > 1 ? saved.variants : 1 } } }));
   },
   library: null,
   refreshLibrary: async () => {

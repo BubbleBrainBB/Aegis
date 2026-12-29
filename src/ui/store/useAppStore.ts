@@ -3863,10 +3863,10 @@ function handleSessionDeleted(
 
 // 处理用户 prompt
 function handleUserPrompt(
-  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; reportPictures?: import('../../shared/remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
+  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; reportPictures?: import('../../shared/remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; designStyle?: import('../../shared/types').DesignStyleRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
   set: SetState
 ) {
-  const { sessionId, prompt, attachments, createdAt, workflowPrompt, design, designSelection, reviewComments, steer, promptId, deferred } = payload;
+  const { sessionId, prompt, attachments, createdAt, workflowPrompt, design, designSelection, designStyle, reviewComments, steer, promptId, deferred } = payload;
 
   set((state) => {
     const session = state.sessions[sessionId];
@@ -3882,6 +3882,7 @@ function handleUserPrompt(
       ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}),
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
+      ...(designStyle ? { designStyle } : {}),
       ...(reviewComments?.length ? { reviewComments } : {}),
       ...(steer ? { steer: true } : {}),
       ...(promptId ? { promptId } : {}),
@@ -3975,6 +3976,7 @@ function handlePromptsWithdrawn(
     references: {},
     ...(item.design ? { design: item.design } : {}),
     ...(item.designSelection ? { designSelection: item.designSelection } : {}),
+    ...(item.designStyle ? { designStyle: item.designStyle } : {}),
     ...(item.reviewComments?.length ? { reviewComments: item.reviewComments } : {}),
   })));
 }

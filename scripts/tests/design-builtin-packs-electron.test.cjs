@@ -1,7 +1,7 @@
 // Built-in styles' packs: bundled fonts registered on every board, the full
 // token set, the built-in components (interactive ones respond in Play), and
-// reference templates that render in every style and come from
-// design_resources.
+// reference templates that render in every style, each style's own web and
+// phone example screens, and what design_resources hands out.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -109,6 +109,44 @@ app.whenReady().then(async () => {
       }
     }
 
+    // Every style's own example screens (the picker shows them, design_resources hands them out):
+    // drawn in the style's fonts, as tall and wide as their board, with nothing running past it.
+    const { builtinStyleExamples } = require(`${dist}/electron/design/system-pack.js`);
+    const { STYLE_EXAMPLES } = require(`${dist}/electron/design/style-examples/index.js`);
+    const examples = builtinStyleExamples();
+    assert.equal(builtinStyleExamples(), examples, 'built once');
+    assert.deepEqual(Object.keys(examples.styles), styles.map((s) => s.id));
+    assert.match(examples.base, /\.ds-button\{/, 'the shared component classes');
+    assert.ok(JSON.stringify(examples).length < 1_000_000, `one call to the picker stays under 1 MB (${JSON.stringify(examples).length})`);
+    for (const style of styles) {
+      const pack = designSystemPack(style.id, null);
+      const entry = examples.styles[style.id];
+      assert.deepEqual(entry.fonts, pack.fonts, style.id);
+      for (const family of entry.fonts) assert.match(examples.fonts[family], /^@font-face\{font-family:"[^"]+";src:url\("data:font\/woff2;base64,/, family);
+      assert.ok(pack.css.includes(entry.tokens), `${style.id}: the example loads the tokens its boards load`);
+      for (const platform of ['web', 'mobile']) {
+        const example = entry[platform];
+        const where = `${style.id} ${platform}`;
+        assert.deepEqual([example.name, example.width, example.height], [STYLE_EXAMPLES[style.id][platform].name, ...(platform === 'web' ? [1200, 760] : [390, 844])], where);
+        assert.ok(!/<aegis-icon/.test(example.html), `${where}: icons are inline SVG`);
+        w.setContentSize(example.width, example.height);
+        await load(example.html, pack, 'static');
+        await js('document.fonts.ready.then(() => 1)');
+        const seen = JSON.parse(await js(`(() => {
+          const root = [...document.body.children].find((e) => !['STYLE', 'SCRIPT'].includes(e.tagName));
+          const r = root.getBoundingClientRect();
+          return JSON.stringify({ inner: [innerWidth, innerHeight], root: [Math.round(r.width), Math.round(r.height)], scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], icons: document.querySelectorAll('svg[data-aegis-icon]').length, font: getComputedStyle(root).fontFamily.split(',')[0].replace(/"/g, ''), loaded: [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')), text: root.innerText.trim().length });
+        })()`));
+        assert.deepEqual(seen.inner, [example.width, example.height], `${where}: the window is the board's size`);
+        assert.deepEqual(seen.root, [example.width, example.height], `${where}: the screen fills its board`);
+        assert.ok(seen.scroll[0] <= example.width && seen.scroll[1] <= example.height, `${where}: nothing runs past the board (${seen.scroll})`);
+        assert.equal(seen.icons, (example.html.match(/<svg data-aegis-icon/g) ?? []).length, `${where}: icons`);
+        assert.ok(pack.fonts.includes(seen.font) && seen.loaded.includes(seen.font), `${where}: set in the style's bundled face (${seen.font}; loaded ${seen.loaded})`);
+        assert.ok(seen.text > 100, `${where}: real content`);
+      }
+    }
+    w.setContentSize(1440, 1000);
+
     // design_resources lists and hands out templates for a design on a built-in style.
     const repo = getDesignRepository();
     const d = repo.create('s1', 'Slate', '', 'c1', undefined, undefined, { system: 'quiet-slate' });
@@ -122,6 +160,13 @@ app.whenReady().then(async () => {
     assert.match(designResources('s1', d.id, 'template', 'nope'), /No template named "nope"[\s\S]*- landing:/);
     assert.match(designResources('s1', d.id, 'component', 'Toggle'), /# Toggle[\s\S]*## Logic/);
     assert.match(dash, /Use it for: Admin and analytics[\s\S]*Capacity: /);
+    // The style's own screens lead the index, and each says which platform it is for.
+    assert.match(index, /Quiet Slate's own screens[^\n]*\n- example-web: [^\n]*\(1200 × 760\) Use: web and desktop boards\.\n- example-mobile: [^\n]*\(390 × 844\) Use: phone boards\.\nPages every built-in style shares[^\n]*\n- /);
+    const webExample = designResources('s1', d.id, 'template', 'example-web');
+    assert.match(webExample, /^# Quiet Slate example: [^\n]+\n[^\n]+\nBoard size: 1200 × 760\.\nUse it for: web and desktop boards in Quiet Slate\. For a phone board read example-mobile instead/);
+    assert.ok(webExample.includes(STYLE_EXAMPLES['quiet-slate'].web.html.trim()), 'the example as written, icons as <aegis-icon>');
+    assert.match(designResources('s1', d.id, 'template', 'Example-Mobile'), /^# Quiet Slate example: [^\n]+\n[^\n]+\nBoard size: 390 × 844\.\nUse it for: phone boards in Quiet Slate\. For a web or desktop board read example-web instead/);
+    assert.match(dash, /Every built-in style shares this page: where Quiet Slate's guide arranges navigation, density or controls differently, follow the guide\./);
     for (const id of ['components', 'examples', 'deck']) assert.match(index, new RegExp(`- ${id}: `));
     const { BUILTIN_TEMPLATES: all } = require(`${dist}/electron/design/builtin-templates.js`);
     assert.equal((all.find((t) => t.id === 'deck').html.match(/<section data-aegis-slide/g) ?? []).length, 8, 'eight slide layouts');
@@ -132,6 +177,10 @@ app.whenReady().then(async () => {
     const guide = designStyleGuideFor('s1').text;
     assert.match(guide, /## Voice\n[^\n]+\n\n## Imagery\n[^\n]+/);
     assert.match(guide, /--space-1 … --space-8/);
+    assert.match(guide, /^# Terracotta\n[\s\S]*\n## Layout\n[\s\S]*\n## Components and states\n[\s\S]*\n### Web \([\s\S]*\n### Mobile \([\s\S]*\n## Across pages\n[\s\S]*\n- example-web: [\s\S]*\n- example-mobile: /);
+    // What goes to the agent with the request is what it was: the style's name.
+    const { designContextText } = require(`${dist}/electron/design/focus.js`);
+    assert.match(designContextText('s1'), /Style guide: "Terracotta"\. Read it with design_guide before drawing\./);
 
     // Device frames and chrome from design_starter never count against the system.
     const { designStarter } = require(`${dist}/electron/design/starters.js`);
@@ -155,6 +204,18 @@ app.whenReady().then(async () => {
     let dark = 0;
     for (let y = Math.round(sh * 0.08); y < Math.round(sh * 0.3); y += 2) for (let x = 0; x < Math.round(sw * 0.7); x += 2) { const i = (y * sw + x) * 4; if (px[i] + px[i + 1] + px[i + 2] < 300) dark++; }
     assert.ok(dark > 500, `the headline is painted on the first capture (${dark} dark pixels)`);
+
+    // Each example saved as a board in its style: design_preview gives the agent none of its layout or
+    // system hints for it (overlapping, cut-off or spilling text, raw controls). Contrast follows the palette.
+    for (const style of styles) {
+      let own = repo.create('s1', `${style.name} examples`, '', `c-ex-${style.id}`, undefined, undefined, { system: style.id });
+      own = repo.update('s1', { documentId: own.id, operationId: `ex-${style.id}`, operations: ['web', 'mobile'].map((platform) => { const e = examples.styles[style.id][platform]; return { type: 'add', name: `${e.name} (${platform})`, width: e.width, height: e.height, html: e.html }; }) });
+      assert.equal(own.boards.length, 2, style.id);
+      for (const board of own.boards) {
+        const seen = await previewDesign('s1', own.id, board.id, own.revision, undefined, 1600, 1, true);
+        assert.deepEqual(seen.warnings.filter((x) => !/^Low contrast/.test(x)), [], `${style.id}: ${board.name}`);
+      }
+    }
 
     // The font library: any board names a bundled family and it loads, with no style at all.
     const { libraryFamiliesIn, FONT_LIBRARY } = require(`${dist}/electron/design/font-library.js`);
@@ -187,7 +248,7 @@ app.whenReady().then(async () => {
     assert.equal(report.pack.components.Bad, undefined);
     assert.ok(report.warnings.some((x) => /Bad\.html: Unknown icon/.test(x)), report.warnings.join(' | '));
     w.destroy();
-    console.log(`PASS design built-in packs: ${styles.length} styles with bundled fonts and full tokens, ${names.length} components (interactive ones respond), ${BUILTIN_TEMPLATES.length} templates render in every style, design_resources templates, starter chrome outside adherence, fonts loaded before previews, the font library on any board, project component icons`);
+    console.log(`PASS design built-in packs: ${styles.length} styles with bundled fonts and full tokens, ${names.length} components (interactive ones respond), ${BUILTIN_TEMPLATES.length} templates render in every style, ${styles.length * 2} style examples fill their boards and pass the preview's layout checks, design_resources templates, starter chrome outside adherence, fonts loaded before previews, the font library on any board, project component icons`);
   } catch (error) {
     console.error(error);
     code = 1;

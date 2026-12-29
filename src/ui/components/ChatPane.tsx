@@ -2,6 +2,7 @@ import { EarlierReportPictures, ReportPictures, RemotePictures } from './RemoteP
 import { pictureScopes } from '../utils/picture-scopes';
 import { StreamRetryStatus } from './StreamRetryStatus';
 import { opensTurn } from '../../shared/turn-boundary';
+import { designStyleTags } from '../../shared/design-style-ref';
 import { findClaudeRewindAnchor } from '../../shared/claude-rewind-anchor';
 import { EnvironmentChatSurface } from './environment/EnvironmentPanelLayout';
 import { WorkstreamDisclosureRegistry } from './WorkstreamDisclosureState';
@@ -997,6 +998,7 @@ export function ChatPane({
   showHeader = true,
   onWorkspaceGitChanged,
   approvalsOnly = false,
+  composerControls,
 }: {
   paneId: string;
   sessionId: string | null;
@@ -1011,6 +1013,8 @@ export function ChatPane({
   onWorkspaceGitChanged?: () => Promise<void>;
   /** Workflow member logs: show pending permission cards but no composer (the workflow drives the session). */
   approvalsOnly?: boolean;
+  /** Extra controls in the conversation's composer, after the attach button (the design dock's style and variations). */
+  composerControls?: ReactNode;
 }) {
   // P2: shallow-picked subscription + a session-scoped selector. A pane must
   // re-render for ITS session's updates only — with the old whole-store
@@ -1172,6 +1176,14 @@ export function ChatPane({
     () => (session ? groupSubagentMessagesByParent(session.messages) : new Map<string, StreamMessage[]>()),
     [session?.messages]
   );
+
+  // Design messages name their style where it first applies and where it changes.
+  const designStyleLabels = useMemo(() => {
+    const labels = new Map<StreamMessage, string>();
+    if (!session) return labels;
+    for (const [index, label] of designStyleTags(session.messages)) labels.set(session.messages[index], label);
+    return labels;
+  }, [session?.messages]);
 
   // Claude's task calls across the main thread, so a turn that only updates
   // tasks created earlier still shows the whole list.
@@ -2218,6 +2230,7 @@ export function ChatPane({
                 sessionId={sessionId}
                 menuSide={isBotPane ? 'top' : 'bottom'}
                 composerSurface="landing"
+                leadingControls={composerControls}
                 idlePlaceholder={isBotPane ? undefined : NEW_TASK_PLACEHOLDER}
                 footer={isBotPane ? undefined : (
                   <ComposerContextPills
@@ -2527,6 +2540,7 @@ export function ChatPane({
                           hideAssistantCopyBar={hideAssistantCopyBar}
                           completedGoals={item.completedGoals}
                           userPromptFooter={chipsUnderPrompt ? taskChips : undefined}
+                          designStyleLabel={designStyleLabels.get(item.message)}
                           userPromptActions={
                             item.message.type === 'user_prompt' &&
                             session.readOnly !== true &&
@@ -2729,7 +2743,7 @@ export function ChatPane({
               )}
               {sessionId ? <ComputerUseGrantBadge sessionId={sessionId} grants={session?.computerUseGrants || []} /> : null}
               {!activePermissionRequest && !asyncQuestion && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
-              <PromptInput sessionId={sessionId} approvalPending={!!(activePermissionRequest || asyncQuestion)}
+              <PromptInput sessionId={sessionId} approvalPending={!!(activePermissionRequest || asyncQuestion)} leadingControls={composerControls}
                 approvalPanel={<>
                   {activePermissionRequest && <ComposerPendingPermissionPanel request={activePermissionRequest}
                     pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />}

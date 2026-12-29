@@ -2518,8 +2518,43 @@ details.design-section > .design-grid {
 .design-dock-handle[data-busy] [data-design-chat-switcher] {
   max-width: 190px;
 }
-.design-dock-composer {
-  padding: 2px 0 0;
+/* In the dock the composer is part of the dock's own surface, not a card in it. */
+.design-dock-composer .aegis-composer-surface {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* Choosing a style must not make the composer taller: its controls keep one
+   row, and the style's name is what gives way (cut with an ellipsis, in full
+   on hover). The row's left side takes what the right side leaves instead of
+   its full width, so a longer name no longer pushes model and Send to a row
+   of their own. Where even the shortened controls do not fit beside them, the
+   rows wrap as before and nothing is cut off or covered. */
+.aegis-composer-toolbar:has([data-design-style-button]) > .aegis-composer-leading-controls {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.aegis-composer-toolbar [data-design-style-button] {
+  flex: 1 1 64px;
+  min-width: 64px;
+  max-width: max-content;
+}
+/* Tucked away the dock is a round button, ringed while the agent works. */
+.design-dock-button {
+  cursor: pointer;
+}
+.design-dock-button.is-dragging {
+  cursor: grabbing;
+}
+.design-dock-button[data-running]::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: design-dock-spin 0.9s linear infinite;
 }
 .design-dock-snap {
   width: 132px;
@@ -2543,7 +2578,8 @@ details.design-section > .design-grid {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .design-dock-spinner {
+  .design-dock-spinner,
+  .design-dock-button[data-running]::after {
     animation: none;
   }
 }
