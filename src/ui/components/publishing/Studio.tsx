@@ -419,6 +419,7 @@ function Reader({
           key={k + theme.id}
           windowControlsInset={windowControlsInset}
           article={data}
+          imageRetry={{ retry, loading, error: loadError }}
           pageId={article?.pageId}
           platform={k}
           template={theme}

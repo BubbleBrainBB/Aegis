@@ -60,11 +60,9 @@ export function sameTabView(a: TabView, b: TabView): boolean {
 export function isTabViewVisitable(view: TabView, sessions: Record<string, unknown>): boolean {
   if (view.kind === 'chat') return view.sessionId === null || Boolean(sessions[view.sessionId]);
   if (view.kind === 'design' && view.section) {
-    // A detached draft is only available while its session still exists.
-    const { sessionId, documentId } = view.section;
-    if (!sessions[sessionId]) return false;
-    const library = useDesignStore.getState().library;
-    if (documentId && library) return library.some((d) => d.id === documentId);
+    // The library holds only the 200 most recent designs. Only a deletion
+    // event can remove a document from history, not a missing library row.
+    return Boolean(sessions[view.section.sessionId]);
   }
   return true;
 }
@@ -121,6 +119,7 @@ interface TabsStore {
   /** Step the active tab's history and replay the landing view. */
   goBack: () => void;
   goForward: () => void;
+  forgetDesign: (documentId: string) => void;
 }
 
 export const useTabsStore = create<TabsStore>()(
@@ -227,6 +226,26 @@ export const useTabsStore = create<TabsStore>()(
           });
         },
 
+        forgetDesign: (id) => {
+          const deleted = (view: TabView) => view.kind === 'design' && view.section?.documentId === id;
+          if (!get().tabs.some((tab) => tab.history.some(deleted))) return;
+          set(({ tabs }) => ({
+            tabs: tabs.map((tab) => {
+              const history: TabView[] = [];
+              let historyIndex = 0;
+              tab.history.forEach((entry, i) => {
+                // An open deleted canvas lands at home. Other visits disappear.
+                if (deleted(entry)) {
+                  if (i !== tab.historyIndex) return;
+                  entry = { kind: 'design', section: null };
+                }
+                if (!history.length || !sameTabView(history[history.length - 1], entry)) history.push(entry);
+                if (i === tab.historyIndex) historyIndex = history.length - 1;
+              });
+              return { ...tab, history, historyIndex, view: history[historyIndex] };
+            }),
+          }));
+        },
         goBack: () => navigateHistory(-1),
         goForward: () => navigateHistory(1),
       };

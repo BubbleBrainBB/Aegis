@@ -166,7 +166,12 @@ export function layoutCards(next, root, images) {
       case 'list': {
         const tag = item.ordered ? 'ol' : 'ul';
         const start = item.ordered && item.start > 1 ? ` start="${item.start}"` : '';
-        return `<${tag}${start}>${item.items.map((html) => `<li>${space(html)}</li>`).join('')}</${tag}>`;
+        // A continuation still counts as the same list entry, without a second marker.
+        const rows = item.items.map((html, i) => {
+          const continued = !i && item.continued ? ' style="list-style:none"' : '';
+          return `<li${continued}>${space(html)}</li>`;
+        });
+        return `<${tag}${start}>${rows.join('')}</${tag}>`;
       }
       case 'figure': return figureHTML(item.block, item.scale || 1, item.maxHeight || 0);
       case 'bq': return `<blockquote class="inline"><p>${space(item.html)}</p></blockquote>`;
@@ -185,20 +190,25 @@ export function layoutCards(next, root, images) {
   // ───────── Measuring ─────────
 
   const measure = () => root.getElementById('measure');
-  let probes = {};
+  const probes = new Map();
   let cache = new Map();
+
+  function continuation(heading) {
+    return heading ? `${heading} · ${isChinese(heading) ? '续' : 'cont.'}` : '';
+  }
 
   /** A card of each kind, laid out off screen, to read the room inside. */
   function probe(runhead) {
-    const key = runhead ? 'run' : 'plain';
-    if (probes[key]) return probes[key];
+    const key = family === 'post' ? '' : runhead || '';
+    if (probes.has(key)) return probes.get(key);
     const holder = document.createElement('div');
-    holder.innerHTML = contentCard('', { runhead: runhead ? '续' : '', index: 9, total: 99 });
+    holder.innerHTML = contentCard('', { runhead: continuation(key), index: 9, total: 99 });
     measure().appendChild(holder);
     const body = holder.querySelector('.body');
     const style = getComputedStyle(body);
-    probes[key] = { body, capacity: body.clientHeight, width: body.clientWidth, gap: parseFloat(style.rowGap) || 14 };
-    return probes[key];
+    const result = { body, capacity: body.clientHeight, width: body.clientWidth, gap: parseFloat(style.rowGap) || 14 };
+    probes.set(key, result);
+    return result;
   }
 
   function bodyWidth() { return probe(false).width; }
@@ -218,12 +228,12 @@ export function layoutCards(next, root, images) {
 
   // ───────── Sections and runs ─────────
 
-  // Aegis extension for an unbroken sentence taller than an entire card.
+  // Use the same item wrapper and available width as the exported card.
   // Keep Fumi's normal break choices intact, and preserve nested inline marks.
-  function fitSentence(html, heading) {
-    if (html.length < 32) return [html];
-    const capacity = probe(!!heading).capacity;
-    const height = (value) => heightOf({ k: 'p', sentences: [value] });
+  function splitToFit(html, heading, itemFor) {
+    const capacity = probe(heading).capacity;
+    const height = (value) => heightOf(itemFor(value));
+    if (capacity <= 0) throw Error('The section heading leaves no room for the text. Shorten the heading.');
     if (height(html) <= capacity) return [html];
     const parent = document.createElement('div');
     parent.innerHTML = html;
@@ -295,18 +305,30 @@ export function layoutCards(next, root, images) {
           startRun(true);
           continue;
         }
-        run.atoms.push({ t: 'bq', html: block.html, id: block.id });
+        for (const html of splitToFit(block.html, run.heading, value => ({ k: 'bq', html: value }))) {
+          run.atoms.push({ t: 'bq', html, id: block.id });
+        }
         continue;
       }
       switch (block.kind) {
         case 'heading': run.atoms.push({ t: 'sub', html: block.html, keep: true, id: block.id }); break;
         case 'paragraph':
           paragraph += 1;
-          block.sentences.flatMap(html => fitSentence(html, run.heading)).forEach((html, i) => run.atoms.push({ t: 's', p: paragraph, i, html, id: block.id }));
+          block.sentences
+            .flatMap(html => splitToFit(html, run.heading, value => ({ k: 'p', sentences: [value] })))
+            .forEach((html, i) => run.atoms.push({ t: 's', p: paragraph, i, html, id: block.id }));
           break;
         case 'list':
           paragraph += 1;
-          block.items.forEach((html, i) => run.atoms.push({ t: 'li', p: paragraph, i, html, ordered: !!block.ordered, id: block.id }));
+          block.items.forEach((html, i) => {
+            const ordered = !!block.ordered;
+            const parts = splitToFit(html, run.heading, value => ({
+              k: 'list', ordered, start: i + 1, items: [value],
+            }));
+            parts.forEach((part, piece) => run.atoms.push({
+              t: 'li', p: paragraph, i, continued: piece > 0, html: part, ordered, id: block.id,
+            }));
+          });
           break;
         case 'figure': run.atoms.push({ t: 'figure', block, id: block.id }); break;
         case 'code': run.atoms.push({ t: 'code', text: block.text || '', id: block.id }); break;
@@ -318,14 +340,16 @@ export function layoutCards(next, root, images) {
 
   function quoteFits(quote) {
     const holder = document.createElement('div');
-    holder.innerHTML = quoteCard(quote, 0, 0);
+    // Include the footer in the probe, just as on the exported card.
+    holder.innerHTML = quoteCard(quote, 9, 99);
     measure().appendChild(holder);
     const body = holder.querySelector('.body');
     const children = [...body.children];
     const gap = parseFloat(getComputedStyle(body).rowGap) || 0;
     const used = children.reduce((sum, child) => sum + child.getBoundingClientRect().height, 0) + gap * Math.max(0, children.length - 1);
+    const fits = used <= body.clientHeight;
     holder.remove();
-    return used <= body.clientHeight + 1;
+    return fits;
   }
 
   /** atoms[i..j) as the items a card shows: sentences of one paragraph
@@ -339,8 +363,15 @@ export function layoutCards(next, root, images) {
         if (last && last.k === 'p' && last.p === atom.p) { last.sentences.push(atom.html); last.to = atom.i; }
         else items.push({ k: 'p', p: atom.p, from: atom.i, to: atom.i, sentences: [atom.html] });
       } else if (atom.t === 'li') {
-        if (last && last.k === 'list' && last.p === atom.p) { last.items.push(atom.html); last.to = atom.i; }
-        else items.push({ k: 'list', p: atom.p, from: atom.i, to: atom.i, start: atom.i + 1, ordered: atom.ordered, items: [atom.html] });
+        // Cache by fragment range, number by source item.
+        if (last && last.k === 'list' && last.p === atom.p) {
+          if (atom.continued) last.items[last.items.length - 1] += atom.html;
+          else last.items.push(atom.html);
+          last.to = a;
+        } else {
+          items.push({ k: 'list', p: atom.p, from: a, to: a, start: atom.i + 1,
+            continued: atom.continued, ordered: atom.ordered, items: [atom.html] });
+        }
       } else if (atom.t === 'chapter') items.push({ k: 'chapter', html: atom.html });
       else if (atom.t === 'sub') items.push({ k: 'sub', html: atom.html });
       else if (atom.t === 'figure') items.push({ k: 'figure', block: atom.block, atom: a });
@@ -381,16 +412,19 @@ export function layoutCards(next, root, images) {
   function breakRun(run, runKey) {
     const atoms = run.atoms;
     const n = atoms.length;
-    const capacityFirst = probe(run.continues && !!run.heading).capacity;
-    const capacityNext = probe(!!run.heading).capacity;
+    const capacityFirst = probe(run.continues && run.heading).capacity;
+    const capacityNext = probe(run.heading).capacity;
     const best = new Array(n + 1).fill(Infinity);
     const from = new Array(n + 1).fill(-1);
     const layout = new Array(n + 1).fill(null);
     best[0] = 0;
 
     for (let j = 1; j <= n; j++) {
-      // A heading never ends a card unless nothing follows it.
-      if (atoms[j - 1].keep && j < n) continue;
+      // Keep a heading with the next item when they fit together.
+      if (atoms[j - 1].keep && j < n) {
+        const capacity = j === 1 ? capacityFirst : capacityNext;
+        if (measureRange(atoms, j - 1, j + 1, runKey).height <= capacity) continue;
+      }
       for (let i = j - 1; i >= 0; i--) {
         if (best[i] === Infinity) continue;
         const capacity = i === 0 ? capacityFirst : capacityNext;
@@ -402,7 +436,7 @@ export function layoutCards(next, root, images) {
         if (height > capacity) {
           if (height - shrinkable <= capacity && image > 0) {
             scale = 1 - (height - capacity) / image;
-          } else if (single) {
+          } else if (single && !items.some(item => item.k === 'list' || item.k === 'bq')) {
             oversize = true;
           } else {
             break; // Taking in more only makes it taller.
@@ -439,7 +473,7 @@ export function layoutCards(next, root, images) {
   }
 
   function cardFor(run, atoms, i, j, runKey) {
-    const capacity = probe(i === 0 ? run.continues && !!run.heading : !!run.heading).capacity;
+    const capacity = probe((i !== 0 || run.continues) && run.heading).capacity;
     const { items, height } = measureRange(atoms, i, j, runKey);
     return { items, height, capacity, scale: 1, oversize: height > capacity, atoms: atoms.slice(i, j), first: i === 0 };
   }
@@ -506,7 +540,7 @@ export function layoutCards(next, root, images) {
       if (run.quote) { plans.push({ quote: run.quote, ids: run.ids }); return; }
       for (const card of breakRun(run, `r${r}`)) {
         const runhead = run.heading && !(card.first && !run.continues)
-          ? `${run.heading} · ${isChinese(run.heading) ? '续' : 'cont.'}` : '';
+          ? continuation(run.heading) : '';
         const fill = card.height / card.capacity;
         const hasChapter = card.items.some((item) => item.k === 'chapter');
         plans.push({
@@ -526,6 +560,9 @@ export function layoutCards(next, root, images) {
       const index = p + 1;
       if (plan.quote) { html.push(quoteCard(plan.quote, index, total)); return; }
       const { card } = plan;
+      if (card.oversize && card.items.some(item => item.k === 'list' || item.k === 'bq')) {
+        throw Error('This content does not fit on a card. Reduce the font size or use a taller card.');
+      }
       const items = card.items.map((item) => {
         if (item.k === 'figure') {
           const rest = card.height - imageBox(item.block.src, 1).height;

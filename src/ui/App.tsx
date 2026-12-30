@@ -737,7 +737,7 @@ export function App() {
       })
     )
   );
-  useEffect(subscribeDesignChanges, []);
+  useEffect(() => subscribeDesignChanges(useTabsStore.getState().forgetDesign), []);
   const designTitles = useDesignStore((s) => s.titles);
   const pageList = usePageStore((state) => state.pages);
   const pageTitles = useMemo(() => Object.fromEntries(pageList.map((page) => [page.id, page.title])), [pageList]);

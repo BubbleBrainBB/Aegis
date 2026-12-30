@@ -250,6 +250,73 @@ async function main() {
   }
   try {
     await load();
+    // Verify the actual card bounds as well as DOM text. Hidden overflow can
+    // keep all the text in the DOM while silently clipping a PNG.
+    await page.evaluate(async () => {
+      const { prepare, makeCards, builtins } = window.api;
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = host.attachShadow({ mode: 'open' });
+      try {
+        const long = '段落👩‍💻'.repeat(124);
+        const article = await prepare({
+          title: 'Lists', files: null,
+          content: '## Section\n\n1. first\n2. **' + long + '**\n3. last\n\n> Short\n\n> ' + long,
+        }, new AbortController().signal);
+        for (const theme of builtins.rednote) {
+          for (const ratio of ['1:1', '3:4']) {
+            const cards = makeCards(article, theme, ratio);
+            const lines = [], quotes = [], markers = [];
+            for (const { node } of cards) {
+              root.replaceChildren(node);
+              const body = node.querySelector('.body');
+              if (body.scrollHeight > body.clientHeight + 1) throw Error('Clipped ' + theme.name + ' ' + ratio);
+              for (const quote of node.querySelectorAll('blockquote')) {
+                if (!!node.querySelector('.card.quote') !== (quote.textContent === 'Short'))
+                  throw Error('Incorrect quote card');
+                quotes.push(quote.textContent);
+              }
+              for (const li of node.querySelectorAll('li')) {
+                if (li.style.listStyle !== 'none') markers.push(li.parentNode.start + [...li.parentNode.children].indexOf(li));
+                lines.push(li.textContent);
+              }
+            }
+            if (markers.join() !== '1,2,3' || lines.join('') !== 'first' + long + 'last' || quotes.join('') !== 'Short' + long)
+              throw Error('Lost text or numbering in ' + theme.name + ' ' + ratio);
+          }
+        }
+      } finally {
+        host.remove();
+      }
+    });
+    for (const platform of sample ? [] : [/WeChat/, /RedNote/]) {
+      await page.evaluate(() => {
+        const read = window.electron.readMarkdownImageAsset;
+        window.electron.readMarkdownImageAsset = async (...args) => {
+          if (!window.repaired && args[2] === 'first.png') return { ok: false };
+          return read(...args);
+        };
+      });
+      await btn('Export').click();
+      await page.getByRole('menuitem', { name: platform }).click();
+      await btn('Edit in Design Space').click();
+      const size = q('.pub-workspace [aria-label="Font size"]');
+      await size.press('ArrowRight');
+      const draft = await size.inputValue();
+      const retry = q('.pub-workspace .pub-notice button');
+      await retry.click();
+      await retry.filter({ hasText: /^Retry$/ }).waitFor();
+      assert.equal(await btn('Save a copy').isDisabled(), true);
+      assert.equal(await page.evaluate(() => window.designWrites.length), 0);
+      await page.evaluate(() => (window.repaired = true));
+      await retry.click();
+      await retry.waitFor({ state: 'detached' });
+      assert.equal(await size.inputValue(), draft);
+      await btn('Save a copy').click();
+      await q('.pub-workspace').waitFor({ state: 'detached' });
+      assert.deepEqual(await page.evaluate(() => window.designWrites.map(w => w.source.images.length)), [2]);
+      await page.evaluate(() => localStorage.removeItem('aegis.publishing.v1'));
+      await load();
+    }
     const checks = await page.evaluate(async () => {
       const { prepare, wechat, makeCards, builtins } = window.api;
       const data = await prepare(

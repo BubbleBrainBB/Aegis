@@ -213,7 +213,7 @@ export function startNewDesign(cwd?: string | null) {
   return sessionId;
 }
 
-export function subscribeDesignChanges() {
+export function subscribeDesignChanges(forgetDesign: (id: string) => void) {
   // A draft the Design section shows became a real chat: follow it.
   const offPromotion = useAppStore.subscribe((state, previous) => {
     const promotion = state.draftPromotion;
@@ -226,6 +226,7 @@ export function subscribeDesignChanges() {
   const offChanges = window.electron.design?.onChanged((event) => {
     const design = useDesignStore.getState();
     if (event.deleted) {
+      forgetDesign(event.documentId);
       void design.refreshLibrary();
       if (design.section?.documentId === event.documentId) design.setSection(null);
       const store = useAppStore.getState();

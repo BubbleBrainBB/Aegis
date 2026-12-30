@@ -196,11 +196,24 @@ assert.equal(isTabViewVisitable({ kind: 'pages', pageId: 'pg_00000000000a' }, se
   assert.ok(useAppStore.getState().sessions[draft]?.isDraft);
   assert.ok(!isTabViewVisitable(blank, {}), 'skip expired drafts');
   setActiveTabView(saved);
+  const recent = Array.from({ length: 200 }, (_, i) => ({
+    id: 'recent_' + i, title: 'Recent', sessionId: sessionY, revision: 1,
+    updatedAt: i, boardCount: 1, project: null, chats: [],
+  }));
+  useDesignStore.setState({ library: recent });
   goBack();
   goForward();
-  assert.deepEqual(useDesignStore.getState().section, saved.section);
+  assert.deepEqual(useDesignStore.getState().section, saved.section, 'an older canvas outside the library is still visitable');
   goBack();
   assert.equal(useDesignStore.getState().section, null);
+  useTabsStore.getState().forgetDesign('des_1');
+  goForward();
+  assert.deepEqual(activeTab().view, home, 'deleted canvas is gone from persisted forward history');
+  setActiveTabView(saved);
+  useTabsStore.getState().forgetDesign('des_1');
+  assert.deepEqual(activeTab().view, home, 'deleting the current canvas returns to the library');
+  assert.equal(activeTab().historyIndex, listIndex);
+  useDesignStore.setState({ library: null });
 }
 
 // Closing a tab takes its history with it.

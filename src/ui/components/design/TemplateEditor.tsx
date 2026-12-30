@@ -36,6 +36,7 @@ interface Props {
   index: number;
   origin: string;
   windowControlsInset: boolean;
+  imageRetry?: { retry: () => void; loading: boolean; error: string };
   onBack: () => void;
   onSave: (template: Template) => void;
 }
@@ -52,6 +53,7 @@ export function TemplateEditor({
   index,
   origin,
   windowControlsInset,
+  imageRetry,
   onBack,
   onSave,
 }: Props) {
@@ -97,8 +99,12 @@ export function TemplateEditor({
       setError(String(e));
     }
   }
+  // Settings saves style only. A Pages canvas must have every image before
+  // either the template preference or the frozen source can be replaced.
+  const missingImages = !!pageId && article.missing.length > 0;
+  const cannotSave = working || code !== null || !!layout.error || missingImages;
   async function save() {
-    if (working) return;
+    if (cannotSave) return;
     setSaving(true);
     setError('');
     try {
@@ -164,7 +170,7 @@ export function TemplateEditor({
           </span>
           <span className="design-meta">{platformName[k]}</span>
           <span className="design-spacer" />
-          <button className="pub-save" disabled={working || code !== null || !!layout.error} onClick={save}>
+          <button className="pub-save" disabled={cannotSave} onClick={save}>
             {saving ? 'Saving…' : copy ? 'Save a copy' : 'Save changes'}
           </button>
         </header>
@@ -356,6 +362,18 @@ export function TemplateEditor({
           </aside>
         )}
       </main>
+      {missingImages && (
+        <div className="pub-notice" role="alert">
+          {imageRetry ? (
+            <>
+              {imageRetry.error || `${article.missing.length} image(s) unavailable.`}{" "}
+              <button disabled={imageRetry.loading} onClick={imageRetry.retry}>
+                {imageRetry.loading ? 'Retrying…' : 'Retry'}
+              </button>
+            </>
+          ) : 'This snapshot is missing images. Reopen the article in Pages to save a complete canvas.'}
+        </div>
+      )}
       {/* A body-level popup would be inert behind the native editor dialog. */}
       <div ref={confirmContainer} />
       <ConfirmDialog
