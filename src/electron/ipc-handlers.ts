@@ -303,7 +303,8 @@ import { humanDrivenOnlyRefusal, humanDrivenProviderLabel, isHumanDrivenOnlyProv
 import { READ_ONLY_COMMAND_REFUSAL, readOnlyToolRefusal } from '../shared/read-only-commands';
 import { bots, botTurnContext, noteBotContextUsage, noteBotSessionDeleted, noteBotTurnEnded, setupBots } from './libs/bots';
 import { botDefaults, withBotDefaults } from './libs/bots/defaults';
-import type { BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../shared/bots';
+import { startPersonBotTask } from './libs/bots/start-person-task';
+import type { PersonBotTaskDraft, BotCreateDraft, BotDraft, BotInfo, BotNoteInfo, BotResult, BotTaskInfo } from '../shared/bots';
 import { describeAutomationSchedule } from '../shared/automations';
 import type { MainBotBot, MainBotBots } from './libs/main-bot/service';
 import { AutomationScheduler, type AutomationBotRun } from './libs/automation-scheduler';
@@ -5800,6 +5801,13 @@ function setupBotsEntry(mainWindow: BrowserWindow): void {
   const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
   ipcMainHandle('bots-list', async (): Promise<BotInfo[]> => service.list());
   ipcMainHandle('bots-tasks', async (): Promise<BotTaskInfo[]> => bots()?.tasks() ?? []);
+  ipcMainHandle('bot-start-task', async (_event, draft: PersonBotTaskDraft) =>
+    startPersonBotTask(service, draft, {
+      options: (id) => sessions.getSession(id) ? withoutPlanMode(inheritedStartOptions(id, true)) : null,
+      localProject: (path) => sessions.listProjects().includes(path) && statSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
+      start: (payload, onCreated) => handleSessionStart(mainWindow, payload, onCreated),
+      discardUnstarted: (id) => sessions.deleteSession(id),
+    }));
   ipcMainHandle('bot-make', async (_event, sessionId: string, draft: BotDraft): Promise<BotResult<{ bot: BotInfo }>> =>
     text(sessionId) && draft && typeof draft === 'object' ? (bots()?.make(sessionId, draft) ?? gone) : { ok: false, error: 'Bad request.' });
   ipcMainHandle('bot-set-defaults', async (_event, botId: string, draft: { model?: unknown; effort?: unknown }): Promise<BotResult<{ bot: BotInfo }>> =>

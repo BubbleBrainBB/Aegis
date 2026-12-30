@@ -1,6 +1,6 @@
 // Lightweight verification for My Tasks 2b filter controls: pure-icon title-bar
 // Filter + Display triggers, conditional active filter bar, in-place chip triggers,
-// inline `+`, `matched / total` group ratios, bottom hidden-tasks recovery,
+// inline `+`, `matched / total` group ratios, top-only filter controls,
 // zero-match empty state, and `F` / `Shift+F` keyboard shortcut classification.
 import assert from 'node:assert/strict';
 import Module from 'node:module';
@@ -147,34 +147,30 @@ async function main() {
       now,
     });
 
-  // Unfiltered grouped by state: 9 total, 6 in review, 0 hidden, empty ratios map.
+  // Unfiltered grouped by state: 9 total, 6 in review, empty ratios map.
   const unfiltered = runModel({ groupBy: 'state' }, 'all');
   assert.equal(unfiltered.listed, 9);
-  assert.equal(unfiltered.hiddenByFilters, 0);
   assert.equal(unfiltered.unfilteredGroupTotals.size, 0);
   assert.deepEqual(unfiltered.stateCounts, { 'needs-input': 1, running: 1, review: 6, completed: 1 });
 
-  // Single state filter (Ready for review): 6 / 6, 3 hidden by filters.
+  // Single state filter (Ready for review): 6 / 6.
   const single = runModel({ groupBy: 'state' }, 'review');
   assert.equal(single.listed, 6);
-  assert.equal(single.hiddenByFilters, 3);
   assert.equal(single.groups.length, 1);
   assert.equal(single.groups[0].tasks.length, 6);
   assert.equal(single.unfilteredGroupTotals.get('state:review'), 6);
 
-  // Combined filters (Ready for review + coworker): 5 / 6, 4 hidden by filters, stateCounts scoped to coworker.
+  // Combined filters (Ready for review + coworker): 5 / 6, stateCounts scoped to coworker.
   const both = runModel({ groupBy: 'state', project: '/projects/coworker' }, 'review');
   assert.equal(both.listed, 5);
-  assert.equal(both.hiddenByFilters, 4);
   assert.equal(both.groups.length, 1);
   assert.equal(both.groups[0].tasks.length, 5);
   assert.equal(both.unfilteredGroupTotals.get('state:review'), 6);
   assert.deepEqual(both.stateCounts, { 'needs-input': 1, running: 1, review: 5, completed: 0 });
 
-  // Zero-match combination (Running + aegis-ios): 0 listed, 9 hidden.
+  // Zero-match combination (Running + aegis-ios): 0 listed.
   const empty = runModel({ groupBy: 'state', project: '/projects/aegis-ios' }, 'running');
   assert.equal(empty.listed, 0);
-  assert.equal(empty.hiddenByFilters, 9);
 
   // --- 2b. Classification bar behavior when Display groupBy === 'none' ------
   // Unfiltered + No grouping stays flat (no group bar).
@@ -403,7 +399,11 @@ async function main() {
     } as FollowUpProposalView])),
   });
   useSidebarViewStore.setState(DEFAULT_SIDEBAR_VIEW);
-  const renderTasks = () => renderToStaticMarkup(createElement(TasksView));
+  const renderTasks = () => {
+    const html = renderToStaticMarkup(createElement(TasksView));
+    assert.doesNotMatch(html, /data-task-hidden-(?:footer|clear)|hidden by filters|Clear filters/, 'filter controls stay at the top');
+    return html;
+  };
   const rows = (html: string) => Object.fromEntries(html.split(/(?=<div[^>]*data-session-id=")/).slice(1)
     .map((row) => [row.match(/data-session-id="([^"]+)"/)![1], row]));
   const list = rows(renderTasks());
@@ -433,6 +433,57 @@ async function main() {
   assert.doesNotMatch(board, /data-task-bot/);
   useSidebarViewStore.setState({ layout: 'list', properties: ['date'] });
   assert.doesNotMatch(renderTasks(), /data-task-provider|data-task-bot|Handoff:/);
+
+  // Ownership is independent of the Agent property and of the provider.
+  const rowIds = (html: string) => [...html.matchAll(/data-session-id="([^"]+)"/g)].map((match) => match[1]).sort();
+  const toggle = useSidebarViewStore.getState().toggleBotFilter;
+  useSidebarViewStore.setState({ groupBy: 'bot', subGroupBy: 'state' });
+  toggle(null);
+  const deleted = rowIds(renderTasks());
+  assert.ok(deleted.includes('delegated') && deleted.includes(remote), 'deleted recipient goes to No Bot');
+  clearTaskFilters();
+  useBotStore.setState({ bots, tasks });
+  const ownerList = renderTasks();
+  assert.deepEqual(rowIds(ownerList), [...ids].sort(), 'each task once, including detached tasks');
+  assert.match(ownerList, /data-task-group="bot:b"[\s\S]*aria-label="About Bob"/);
+  assert.match(ownerList, /aria-label="New task for DiDo"/);
+  assert.match(ownerList, /data-task-subgroup="bot:d\/state:completed"/);
+  assert.match(ownerList, /data-sub-sessions-of="started"/);
+  assert.doesNotMatch(ownerList, /data-task-provider/);
+  toggle('d');
+  assert.deepEqual(rowIds(renderTasks()), [remote, 'delegated'].sort());
+  toggle('b');
+  assert.deepEqual(rowIds(renderTasks()), [remote, shortRemote, local, 'delegated', 'started', 'nested'].sort());
+  toggle('d');
+  toggle(null);
+  assert.deepEqual(rowIds(renderTasks()), ids.filter((id) => ![remote, 'delegated', 'invalid'].includes(id)).sort());
+  clearTaskFilters();
+  assert.deepEqual(useSidebarViewStore.getState().botFilter, []);
+
+  // Same provider, including a pinned task and a delegation from one owner to another.
+  useAppStore.setState({ sessions: { ...sessions, 'b-chat': makeSession('b-chat', 'Bob', 'coworker')[1] } });
+  useBotStore.setState({ bots: bots.slice(0, 2), tasks: ['t1','t2','t3','t4','t6'].map((sessionId, i) => ({
+    sessionId, botId: i < 2 ? 'b' : 'd', givenBy: 'person' as const, createdAt: now,
+  })) });
+  useFollowUpStore.setState({ proposals: { link: {
+    childSessionId: 't3', parentSessionId: 't2', detachedAt: null, botId: 'd',
+  } as FollowUpProposalView } });
+  for (const layout of ['list', 'board'] as const) {
+    useSidebarViewStore.setState({ layout, showSubSessions: false });
+    const html = renderTasks();
+    assert.deepEqual(rowIds(html), Object.keys(sessions).sort(), 'delegation survives hiding sub-sessions, own chat excluded');
+    assert.match(html, /data-task-subgroup="bot:d\/state:review"/);
+    assert.ok(html.indexOf('data-session-id="t6"') < html.indexOf('data-session-id="t3"'), 'pin leads its own group');
+    if (layout === 'board') assert.equal((html.match(/data-task-column=/g) ?? []).length, 3);
+    toggle('d');
+    toggle('b');
+    useSidebarViewStore.getState().selectProjectTab('/projects/coworker');
+    useSidebarViewStore.getState().setTaskFilter('review');
+    assert.deepEqual(rowIds(renderTasks()), ['t3', 't6'], 'owner union intersected with project and state');
+    toggle('d');
+    assert.match(renderTasks(), /data-task-empty-filtered/);
+    clearTaskFilters();
+  }
 
   // --- 10. List filters that match nothing leave one line -------------------
   const { useSessionOrganizationStore } = await import('../../src/ui/store/useSessionOrganizationStore');
@@ -476,7 +527,7 @@ async function main() {
   const matched = renderTasks();
   assert.match(matched, /data-session-id="busy"/);
   assert.match(matched, archivedEntry, 'a filtered list with rows keeps the Archived entry');
-  assert.match(matched, /data-task-hidden-clear/, 'and its hidden-tasks footer');
+  assert.match(matched, /data-filter-remove="state"[\s\S]*data-task-filter-clear/);
   assert.doesNotMatch(matched, /data-task-empty-filtered/);
   useSidebarViewStore.setState({ ...plainView, groupBy: 'project' });
   const unfilteredList = renderTasks();
@@ -513,7 +564,7 @@ async function main() {
   assert.doesNotMatch(plainBoard, /data-task-empty-filtered|data-session-id="filed"/);
   useSidebarViewStore.setState(plainView);
 
-  console.log('PASS: My Tasks filter controls, shortcuts, ratios, empty recovery, Display and list bot avatars');
+  console.log('PASS: My Tasks filter controls, shortcuts, ratios, empty recovery, Display, bot ownership and grouping');
 }
 
 main().catch((error) => {

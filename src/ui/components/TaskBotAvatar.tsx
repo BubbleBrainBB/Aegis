@@ -9,22 +9,15 @@ import { BotAvatar } from './bots/BotAvatar';
 
 /** Index assignments once for the list, including completed tasks. */
 export function useTaskListBots(
-  enabled: boolean,
   proposals: Record<string, FollowUpProposalView>,
   parents: ReadonlyMap<string, string>,
 ) {
-  const bots = useBotStore((state) => enabled ? state.bots : null);
-  const tasks = useBotStore((state) => enabled ? state.tasks : null);
-  useEffect(() => {
-    if (enabled) ensureBotsLoaded();
-  }, [enabled]);
+  const bots = useBotStore((state) => state.bots);
+  const tasks = useBotStore((state) => state.tasks);
+  useEffect(ensureBotsLoaded, []);
 
   return useMemo(() => {
-    if (!bots?.length || !tasks) return;
-    const visible = bots.filter((bot) =>
-      bot.name?.trim() && isBotAvatarShape(bot.avatarShape) && isBotAvatarColor(bot.avatarColor)
-    );
-    const byId = new Map(visible.map((bot) => [bot.id, bot]));
+    const byId = new Map(bots.map((bot) => [bot.id, bot]));
     const conversations = new Set(bots.map((bot) => bot.sessionId));
     const assigned = new Map(tasks.map((task) => [task.sessionId, task.botId]));
     // Local delegations survive removal of the recipient's bot_tasks row.
@@ -43,7 +36,7 @@ export function useTaskListBots(
       if (siblings) siblings.push(child);
       else children.set(parent, [child]);
     }
-    for (const bot of visible) {
+    for (const bot of bots) {
       const pending = [bot.sessionId];
       while (pending.length) {
         const parent = pending.pop()!;
@@ -54,7 +47,7 @@ export function useTaskListBots(
       }
     }
 
-    return (session: SessionView): BotInfo | undefined => {
+    const botOf = (session: SessionView): BotInfo | undefined => {
       const { id, device } = session;
       if (conversations.has(id)) return;
       // The host bridge prefixes an opaque session id, which need not be a
@@ -63,7 +56,18 @@ export function useTaskListBots(
       const assignedId = assigned.get(id);
       return assignedId ? byId.get(assignedId) : undefined;
     };
+    return { bots, conversations, botOf };
   }, [bots, tasks, proposals, parents]);
+}
+
+export function hasTaskBotAvatar(bot?: BotInfo | null): bot is BotInfo {
+  return !!bot?.name?.trim() && isBotAvatarShape(bot.avatarShape) && isBotAvatarColor(bot.avatarColor);
+}
+
+export function TaskOwnerMark({ bot, size = 16 }: { bot?: BotInfo | null; size?: number }) {
+  return hasTaskBotAvatar(bot)
+    ? <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={size} />
+    : <span aria-hidden className="shrink-0 rounded-full border border-dashed border-[var(--text-muted)]" style={{ width: size, height: size }} />;
 }
 
 export function TaskBotAvatar({ bot, agent, onHoverChange, showPreview }: {

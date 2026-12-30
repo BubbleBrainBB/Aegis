@@ -1,3 +1,4 @@
+import type { BotInfo } from '../../shared/bots';
 import type { AgentProvider, SessionView } from '../types';
 import {
   getProjectLabel,
@@ -27,6 +28,7 @@ export interface TaskGroup {
   /** The project a project group stands for. */
   path?: string;
   provider?: AgentProvider;
+  bot?: BotInfo | null;
   pullRequest?: Exclude<PullRequestGroup, 'none'>;
   tasks: SessionView[];
   subgroups?: TaskGroup[];
@@ -37,6 +39,9 @@ export interface TaskGroupContext {
   now: number;
   stateOf: (task: SessionView) => SidebarSessionState | null | undefined;
   pullRequestOf: (task: SessionView) => Exclude<PullRequestGroup, 'none'> | null;
+  botOf?: (task: SessionView) => BotInfo | undefined;
+  /** Top-level Bot view can offer new work to an idle bot. */
+  includeBots?: readonly BotInfo[];
   providerLabel: (provider: AgentProvider) => string;
   /** State groups stay listed with nothing in them. */
   showEmptyGroups?: boolean;
@@ -101,6 +106,23 @@ function groupOnce(tasks: SessionView[], by: SidebarGroupBy, context: TaskGroupC
       const noProject = buckets.get(null);
       return noProject ? [...projects, { key: 'no-project', label: 'No project', tasks: noProject }] : projects;
     }
+    case 'bot': {
+      const groups = new Map<string | null, TaskGroup>();
+      const ownerGroup = (bot?: BotInfo) => {
+        const id = bot?.id ?? null;
+        let group = groups.get(id);
+        if (!group) {
+          group = { key: bot ? `bot:${bot.id}` : 'no-bot', label: bot?.name ?? 'No Bot', bot: bot ?? null, tasks: [] };
+          groups.set(id, group);
+        }
+        return group;
+      };
+      for (const bot of context.includeBots ?? []) ownerGroup(bot);
+      for (const task of tasks) ownerGroup(context.botOf?.(task)).tasks.push(task);
+      return [...groups.values()].sort((a, b) =>
+        Number(!a.bot) - Number(!b.bot) || a.label.localeCompare(b.label) || a.key.localeCompare(b.key)
+      );
+    }
     case 'agent':
       return Array.from(bucket(tasks, (task) => task.provider ?? 'claude').entries())
         .map(([provider, members]) => ({ key: `agent:${provider}`, label: context.providerLabel(provider), provider, tasks: members }))
@@ -133,5 +155,5 @@ export function groupTasks(
 ): TaskGroup[] {
   const groups = groupOnce(tasks, by, context);
   if (by === 'none' || subBy === 'none' || subBy === by) return groups;
-  return groups.map((group) => ({ ...group, subgroups: groupOnce(group.tasks, subBy, { ...context, showEmptyGroups: false }) }));
+  return groups.map((group) => ({ ...group, subgroups: groupOnce(group.tasks, subBy, { ...context, showEmptyGroups: false, includeBots: undefined }) }));
 }

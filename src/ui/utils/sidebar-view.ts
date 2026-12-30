@@ -5,7 +5,7 @@ import type { SessionView } from '../types';
 
 export type SidebarStatusFilter = 'active' | 'archived' | 'all';
 export type SidebarActivityWindow = '1d' | '7d' | '30d' | 'all';
-export type SidebarGroupBy = 'none' | 'state' | 'project' | 'agent' | 'pull-request' | 'date';
+export type SidebarGroupBy = 'none' | 'state' | 'project' | 'bot' | 'agent' | 'pull-request' | 'date';
 export type TaskLayout = 'list' | 'board';
 export type TaskProperty = 'summary' | 'pull-requests' | 'project' | 'agent' | 'date';
 export type SidebarSortBy = 'state' | 'updated' | 'created';
@@ -39,7 +39,7 @@ export const DEFAULT_SIDEBAR_VIEW: SidebarViewOptions = {
   status: 'active',
   project: null,
   activity: 'all',
-  groupBy: 'none',
+  groupBy: 'state',
   subGroupBy: 'none',
   sortBy: 'state',
   showSubSessions: true,
@@ -68,6 +68,7 @@ export const SIDEBAR_ACTIVITY_LABELS: Record<SidebarActivityWindow, string> = {
 export const SIDEBAR_GROUP_LABELS: Record<SidebarGroupBy, string> = {
   none: 'No grouping',
   state: 'State',
+  bot: 'Bot',
   project: 'Project',
   agent: 'Agent',
   'pull-request': 'Pull request',

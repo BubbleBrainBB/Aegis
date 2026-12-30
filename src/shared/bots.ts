@@ -147,6 +147,12 @@ export interface BotTaskInfo {
   createdAt: number;
 }
 
+export interface PersonBotTaskDraft {
+  botId: string;
+  project: string | null;
+  prompt: string;
+}
+
 export interface BotDraft {
   name: string;
   role?: string;
