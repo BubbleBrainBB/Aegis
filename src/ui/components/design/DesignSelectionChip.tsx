@@ -1,4 +1,4 @@
-import { MousePointer, X } from "../icons";
+import { MousePointer, Palette, X } from "../icons";
 
 /** The canvas selection the next message is about ("Plus card · Pricing"). */
 export function DesignSelectionChip({ label, onRemove }: { label: string; onRemove: () => void }) {
@@ -37,5 +37,19 @@ export function DesignSelectionTag({ label, onOpen }: { label: string; onOpen?: 
       <MousePointer size={12} aria-hidden="true" />
       <span className="truncate">{label}</span>
     </button>
+  );
+}
+
+/** The style guide a sent message went with, shown where it first applies or changes ("No style" where it was cleared). */
+export function DesignStyleTag({ label }: { label: string }) {
+  return (
+    <span
+      data-design-style-tag
+      title="Style when this was sent"
+      className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-1 text-[12px] text-[var(--accent)]"
+    >
+      <Palette size={12} aria-hidden="true" />
+      <span className="truncate">{label}</span>
+    </span>
   );
 }

@@ -232,6 +232,19 @@ export interface DesignPreview {
   height: number;
   warnings: string[];
 }
+/** What a conversation's design composer shows: the saved picks, and the style in effect. */
+export interface DesignComposerState {
+  styleId?: string;
+  styleName?: string;
+  /** The style was not picked here: it is the design's own (or the project's), and follows it. */
+  inherited?: boolean;
+  /** The user cleared the style: none applies, and none comes back on its own. */
+  noStyle?: boolean;
+  /** 1 = no variations. */
+  variants: number;
+  templateId?: string;
+  templateName?: string;
+}
 /** A style guide the user can pick for a design (see src/electron/design/styles.ts). */
 export interface DesignStyleSummary {
   id: string;
@@ -242,6 +255,33 @@ export interface DesignStyleSummary {
   /** Background, text, accent, line; empty for the project's own guide. */
   palette: string[];
   serif: boolean;
+  /** Built-in styles: how the style builds a screen on the web and on a phone. */
+  platforms?: Record<DesignStylePlatform, DesignStylePlatformTraits>;
+}
+export type DesignStylePlatform = "web" | "mobile";
+export interface DesignStylePlatformTraits {
+  navigation: string;
+  layout: string;
+  density: string;
+  actions: string;
+  /** What the style's example for this platform shows: "Reading app · essay". */
+  example: string;
+}
+/** A built-in style's own example screen, as a board to draw (icons inlined, sanitized). */
+export interface DesignStyleExample {
+  name: string;
+  width: number;
+  height: number;
+  html: string;
+}
+/** What the style picker draws its examples from (see builtinStyleExamples). */
+export interface DesignStyleExamples {
+  /** @font-face rules of each bundled family, files inlined. */
+  fonts: Record<string, string>;
+  /** The component classes every built-in style shares. */
+  base: string;
+  /** By style id: its tokens, the families it uses and its two screens. */
+  styles: Record<string, { tokens: string; fonts: string[] } & Record<DesignStylePlatform, DesignStyleExample>>;
 }
 
 export interface DesignAPI {
@@ -399,6 +439,8 @@ export interface DesignAPI {
   }): Promise<{ saved: boolean; path?: string }>;
   /** Style guides to offer in a conversation: built in, then the project's DESIGN.md. */
   styles(input: { sessionId: string; cwd?: string | null }): Promise<DesignStyleSummary[]>;
+  /** The built-in styles' example screens for the style picker (the same for every conversation). */
+  styleExamples(): Promise<DesignStyleExamples>;
   /**
    * A quick edit of one layer by a fast model: new board HTML to save as one
    * version (against `contentRevision`), or a reason to hand it to the agent.
@@ -432,7 +474,15 @@ export interface DesignAPI {
   }>;
   /** The project's templates (design-system/templates), sanitized for thumbnails. */
   templates(input: { sessionId: string; cwd?: string | null }): Promise<{ id: string; name: string; summary: string; html: string }[]>;
-  /** The design composer's picks for a conversation: style guide, variations (1 = none) and a template. */
-  composer(input: { sessionId: string; styleId?: string; variants?: number; templateId?: string }): Promise<void>;
+  /**
+   * Saves the design composer's picks for a conversation: style guide, variations (1 = none) and a template.
+   * `styleId: null` says the user cleared the style; leaving it out says nothing was picked (the design's own applies).
+   */
+  composer(input: { sessionId: string; styleId?: string | null; variants?: number; templateId?: string }): Promise<void>;
+  /**
+   * The picks saved for a conversation, with the style that applies when none was picked (the design's own, or the project's).
+   * `cwd` is the project folder of a conversation that has not started yet.
+   */
+  composerChoice?(input: { sessionId: string; documentId?: string; cwd?: string }): Promise<DesignComposerState>;
   onChanged(callback: (event: DesignEvent) => void): () => void;
 }

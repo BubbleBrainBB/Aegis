@@ -3,12 +3,14 @@ import { createHash } from "crypto";
 import { basename, dirname, extname, join, normalize, relative, sep } from "path";
 import { designLogicOf, designPropsOf } from "../../shared/design-component";
 import { declaredFontFamilies, type DesignSystemPack } from "../../shared/design-system-pack";
+import type { DesignStyleExamples } from "../../shared/design-types";
 import { sanitizeDesignHtml } from "./html";
 import { summaryOf } from "./design-system";
-import { builtinDesignStyles, PROJECT_DESIGN_SYSTEM, type BuiltinStyle } from "./styles";
+import { builtinDesignStyles, PROJECT_DESIGN_SYSTEM, type BuiltinStyle } from "./builtin-styles";
 import { BUILTIN_COMPONENT_CSS, builtinComponents } from "./builtin-components";
 import { expandDesignIcons } from "./icons";
 import { fontFaceRule, libraryFaces, libraryFamiliesIn } from "./font-library";
+import { STYLE_EXAMPLES, STYLE_PLATFORMS } from "./style-examples";
 
 /**
  * Design system packs: what a design's boards load. A project's pack is its
@@ -52,28 +54,80 @@ const SEMANTIC = {
   dark: { success: "#5cc48d", warning: "#e3a948", danger: "#ef7a6d" },
 };
 
+/** A built-in style's tokens as one rule (and its color scheme): no fonts, no component classes. */
+function builtinTokens(style: BuiltinStyle): string {
+  const p = style.palette;
+  const semantic = style.dark ? SEMANTIC.dark : SEMANTIC.light;
+  const raised = `color-mix(in oklch, ${p.surface} 92%, ${style.dark ? "#ffffff" : p.text})`;
+  const tokens = `:root{--background:${p.background};--surface:${p.surface};--raised:${raised};--text:${p.text};--muted:${p.muted};--accent:${p.accent};--on-accent:${onAccent(p.accent)};--line:${p.line};--success:${semantic.success};--warning:${semantic.warning};--danger:${semantic.danger};--font-display:${style.type.display};--font-body:${style.type.body};--font-mono:${style.type.mono};--radius:${style.shape.radius};--radius-control:${style.shape.control};--shadow:${style.shape.shadow};--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:32px;--space-7:48px;--space-8:64px;--duration-fast:120ms;--duration-base:200ms;--duration-slow:320ms;--ease:cubic-bezier(.2,.7,.2,1);--focus-ring:0 0 0 2px var(--background),0 0 0 4px color-mix(in oklch, var(--accent) 70%, transparent)}`;
+  return style.dark ? `${tokens}\nhtml{color-scheme:dark}` : tokens;
+}
+
+/** A built-in style's token rule, for a board that declares it itself (its design loads another system). */
+export function builtinStyleTokens(styleId: string): string | null {
+  const style = builtinDesignStyles().find((s) => s.id === styleId);
+  return style ? builtinTokens(style) : null;
+}
+
 const builtinCache = new Map<string, DesignSystemPack>();
 function builtinPack(style: BuiltinStyle): DesignSystemPack {
   const hit = builtinCache.get(style.id);
   if (hit) return hit;
-  const p = style.palette;
-  const semantic = style.dark ? SEMANTIC.dark : SEMANTIC.light;
-  const raised = `color-mix(in oklch, ${p.surface} 92%, ${style.dark ? "#ffffff" : p.text})`;
   const faces = style.fonts.map(fontFaceRule).filter(Boolean);
   const families = [...new Set(style.fonts.map((f) => f.family))];
   const { components, complete } = builtinComponents();
-  const tokens = `:root{--background:${p.background};--surface:${p.surface};--raised:${raised};--text:${p.text};--muted:${p.muted};--accent:${p.accent};--on-accent:${onAccent(p.accent)};--line:${p.line};--success:${semantic.success};--warning:${semantic.warning};--danger:${semantic.danger};--font-display:${style.type.display};--font-body:${style.type.body};--font-mono:${style.type.mono};--radius:${style.shape.radius};--radius-control:${style.shape.control};--shadow:${style.shape.shadow};--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:32px;--space-7:48px;--space-8:64px;--duration-fast:120ms;--duration-base:200ms;--duration-slow:320ms;--ease:cubic-bezier(.2,.7,.2,1);--focus-ring:0 0 0 2px var(--background),0 0 0 4px color-mix(in oklch, var(--accent) 70%, transparent)}`;
   const css = [
     `/* ${style.name}. Fonts: ${families.join(", ")} (SIL Open Font License 1.1). */`,
     ...faces,
-    tokens,
-    style.dark ? "html{color-scheme:dark}" : "",
+    builtinTokens(style),
     BUILTIN_COMPONENT_CSS,
-  ].filter(Boolean).join("\n");
+  ].join("\n");
   const pack: DesignSystemPack = { id: style.id, name: style.name, css, components, assets: {}, fonts: families, signature: hash(complete ? css : `${css}\n/* no icons */`) };
   // Kept only when whole: a build missing fonts or icons tries again next time.
   if (complete && faces.length === style.fonts.length) builtinCache.set(style.id, pack);
   return pack;
+}
+
+let examplesCache: DesignStyleExamples | null = null;
+/**
+ * What the style picker draws: every built-in style's own example screens
+ * with the style's tokens, and each bundled face once (styles share them),
+ * so the picker shows real type without a font per style on the wire.
+ */
+export function builtinStyleExamples(): DesignStyleExamples {
+  if (examplesCache) return examplesCache;
+  let complete = true;
+  const fonts: Record<string, string> = {};
+  const styles: DesignStyleExamples["styles"] = {};
+  const screen = (html: string) => {
+    try {
+      return sanitizeDesignHtml(expandDesignIcons(html));
+    } catch {
+      // No icon library in this build: draw the screen without its icons.
+      complete = false;
+      return sanitizeDesignHtml(html.replace(/<aegis-icon\b[^>]*>(?:\s*<\/aegis-icon>)?/gi, ""));
+    }
+  };
+  for (const style of builtinDesignStyles()) {
+    const pair = STYLE_EXAMPLES[style.id];
+    if (!pair) continue;
+    const families = [...new Set(style.fonts.map((f) => f.family))];
+    for (const family of families) {
+      if (fonts[family] !== undefined) continue;
+      const faces = libraryFaces(family);
+      const rules = faces.map(fontFaceRule).filter(Boolean);
+      if (rules.length !== faces.length) complete = false;
+      fonts[family] = rules.join("\n");
+    }
+    const [web, mobile] = STYLE_PLATFORMS.map((platform) => {
+      const e = pair[platform];
+      return { name: e.name, width: e.width, height: e.height, html: screen(e.html) };
+    });
+    styles[style.id] = { tokens: builtinTokens(style), fonts: families, web, mobile };
+  }
+  const examples: DesignStyleExamples = { fonts, base: BUILTIN_COMPONENT_CSS, styles };
+  if (complete) examplesCache = examples;
+  return examples;
 }
 
 // ── Project packs ──────────────────────────────────────────────────────────

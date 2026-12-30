@@ -61,6 +61,8 @@ import { sanitizeDesignSelectionRef } from '../shared/design-selection';
 import { DESIGN_CANVAS_TOOL_NAMES, designToolNameOf } from '../shared/design-tools';
 import { sanitizeReviewComments, type ReviewComment } from '../shared/review-comments';
 import { designContextText, designEmbeddedResource } from './design/focus';
+import { beginDesignTurn, setDesignDraftRoot } from './design/styles';
+import { sanitizeDesignStyleRef } from '../shared/design-style-ref';
 import { chatFolderInstructions, chatsFolderInfo, chatsRoot, createChatFolder, noteChatFolderInstructionsDelivered, takeChatFolderInstructions } from './libs/chat-folders';
 import { startTaskSession } from './libs/main-bot/start';
 import { withoutPlanMode, cancelMainBotWait, decideMainBotWorkflowCard, deliverMainBotPending, ensureMainBotSession, handOffMainBot, isMainBotHandingOff, mainBotHandoffDone, mainBotSession, mainBotTurnBeganWithWait, mainBotTurnContext, mainBotWaits, mainBotWorkflowCards, noteMainBotContextUsage, noteMainBotHandoffMessage, noteMainBotProviderChanged, noteMainBotRemoteChange, noteMainBotResume, noteMainBotTurnEnded, noteMainBotWorkflowChange, prepareMainBotTurn, refreshMainBotContext, setupMainBot } from './libs/main-bot';
@@ -11037,6 +11039,10 @@ async function startSession(
   const referenceContext = appendSessionReferences('', prompt, undefined, provider || 'claude');
   // The canvas selection the composer showed; it describes this message only.
   const designSelection = payload.draftSessionId ? sanitizeDesignSelectionRef(payload.designSelection) : undefined;
+  // The style the design composer showed: this turn runs with it, and the message records it.
+  // The draft has no session row yet, so its project folder comes from this message ("This project" resolves against it).
+  if (payload.draftSessionId) setDesignDraftRoot(payload.draftSessionId, projectCwd?.trim() || sessionCwd || null);
+  const designStyle = payload.draftSessionId ? beginDesignTurn(payload.draftSessionId, sanitizeDesignStyleRef(payload.designStyle)) : undefined;
   const chosenProvider = provider || 'claude';
   const normalizedProjectCwd = projectCwd?.trim() || sessionCwd || null;
   const normalizedEnvMode = envMode === 'worktree' ? 'worktree' : 'local';
@@ -11230,6 +11236,7 @@ async function startSession(
   if (payload.draftSessionId) terminalManager.adoptOwner(payload.draftSessionId, session.id);
   // So do designs drawn on the draft's canvas.
   if (payload.draftSessionId) moveSessionDesigns(payload.draftSessionId, session.id);
+  if (payload.draftSessionId) setDesignDraftRoot(payload.draftSessionId, null);
   if (payload.draftSessionId) movePageFocus(payload.draftSessionId, session.id);
   if (payload.draftSessionId) moveCommentGrants(payload.draftSessionId, session.id);
   const startEmbeddedResources = usesEmbeddedDesign
@@ -11316,6 +11323,7 @@ async function startSession(
       createdAt,
       ...(workflowPrompt ? { workflowPrompt } : {}),
       ...(designSelection ? { designSelection } : {}),
+      ...(designStyle ? { designStyle } : {}),
     },
   });
 
@@ -11328,6 +11336,7 @@ async function startSession(
     createdAt,
     ...(workflowPrompt ? { workflowPrompt } : {}),
     ...(designSelection ? { designSelection } : {}),
+    ...(designStyle ? { designStyle } : {}),
   });
 
   // 检查运行时状态（在会话状态已设为 running 之后，以便前端立即显示 spinning 效果）
@@ -11738,6 +11747,10 @@ async function handleSessionContinueImpl(
   if (!payload.directoryReferences?.length && await maybeHandleLocalSlashCommand(mainWindow, session, outgoingPrompt, outgoingAttachments)) {
     return true;
   }
+  // The style the design composer showed when this was sent (a queued message brings its own): this turn runs with it,
+  // and the message records it. Settled only here, once the message is going to the agent: one refused above
+  // (steering locked) or answered locally must leave the running turn's style alone.
+  const designStyle = beginDesignTurn(sessionId, sanitizeDesignStyleRef(payload.designStyle));
 
   const sanitizedHistoryResult =
     session.provider === 'claude'
@@ -12201,6 +12214,7 @@ async function handleSessionContinueImpl(
         ...delivery,
         ...(design ? { design } : {}),
         ...(designSelection ? { designSelection } : {}),
+        ...(designStyle ? { designStyle } : {}),
         ...(reviewComments ? { reviewComments } : {}),
         ...(claudeSteer ? { steer: true } : {}),
         ...(nextClaudePromptId ? { promptId: nextClaudePromptId, deferred: true } : {}),
@@ -12217,6 +12231,7 @@ async function handleSessionContinueImpl(
       ...delivery,
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
+      ...(designStyle ? { designStyle } : {}),
       ...(reviewComments ? { reviewComments } : {}),
       ...(claudeSteer ? { steer: true } : {}),
       ...(nextClaudePromptId ? { promptId: nextClaudePromptId } : {}),
@@ -12235,6 +12250,7 @@ async function handleSessionContinueImpl(
           sentAt: createdAt,
           ...(draftDesign ? { design: draftDesign } : {}),
           ...(designSelection ? { designSelection } : {}),
+          ...(designStyle ? { designStyle } : {}),
           ...(reviewComments ? { reviewComments } : {}),
         },
       });

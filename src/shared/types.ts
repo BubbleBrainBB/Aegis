@@ -3,6 +3,8 @@ import type { DesignAddPlacement, DesignPage } from './design-types';
 import type { ComputerUseGrantView, ComputerUseLiveFrame, ComputerUseMediaRef } from './computer-use';
 import type { ReviewComment, ReviewCommentSide } from './review-comments';
 export type { ReviewComment, ReviewCommentSide };
+import type { DesignStyleRef } from './design-style-ref';
+export type { DesignStyleRef };
 
 // 共享类型定义（可导出）
 
@@ -1094,7 +1096,7 @@ export type ServerEvent =
   | { type: 'stream.task_pictures'; payload: { sessionId: string; createdAt: number; reportPictures: import('./remote/pictures').TaskPicture[] } }
   | {
       type: 'stream.user_prompt';
-      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; reportTasks?: ReportTask[]; reportPictures?: import('./remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
+      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; reportTasks?: ReportTask[]; reportPictures?: import('./remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; designStyle?: DesignStyleRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
         /** Sent into a busy runner: not stored until the CLI takes it (stream.prompt_started), or withdrawn. */
         deferred?: boolean };
     }
@@ -1212,6 +1214,8 @@ export interface SessionStartPayload {
   draftSessionId?: string;
   /** The draft's canvas selection shown in the composer when this was sent. */
   designSelection?: DesignSelectionRef;
+  /** The style guide the design composer showed when this was sent. */
+  designStyle?: DesignStyleRef;
   codexGoal?: import('./session-goal').GoalAction;
   title: string;
   prompt: string;
@@ -1407,6 +1411,8 @@ export interface SessionContinuePayload {
   design?: DesignPromptRef;
   /** The canvas selection shown in the composer when this was sent. */
   designSelection?: DesignSelectionRef;
+  /** The style guide the design composer showed when this was sent (a queued message keeps the one it was queued with). */
+  designStyle?: DesignStyleRef;
   /**
    * Comments on diff lines sent with this message. `effectivePrompt` already
    * carries them as text; these are for the pills above the message.
@@ -2121,6 +2127,7 @@ export interface WithdrawnPrompt {
   directoryReferences?: DirectoryReference[];
   design?: DesignPromptRef;
   designSelection?: DesignSelectionRef;
+  designStyle?: DesignStyleRef;
   reviewComments?: ReviewComment[];
 }
 
@@ -2181,7 +2188,10 @@ export interface AvailableCommand {
 
 export type StreamMessage =
   | (StreamMessageBase & {
-      type: 'user_prompt'; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; reviewComments?: ReviewComment[];
+      type: 'user_prompt'; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef;
+      /** The style guide this design message was sent with (id null: none). Absent on messages from before styles were recorded. */
+      designStyle?: DesignStyleRef;
+      reviewComments?: ReviewComment[];
       /** Steered into the live turn: not a turn boundary (streaming and retry state carry on). */
       steer?: boolean;
       /** Claude: the prompt's SDK uuid (its host echo carries it), so a withdrawn steer can be removed. */

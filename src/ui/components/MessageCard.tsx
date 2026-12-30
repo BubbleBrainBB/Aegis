@@ -9,7 +9,7 @@ import { BOT_CREATED_LABEL } from '../../shared/bots';
 import { mainBotHandoffTarget, mainBotWaitTitles } from '../../shared/main-bot';
 import { CODEX_THREAD_RESET_NOTICE } from '../../shared/codex-thread-reset';
 import { WaitOverRow } from './main-bot/MainBotWaits';
-import { DesignSelectionTag } from './design/DesignSelectionChip';
+import { DesignSelectionTag, DesignStyleTag } from './design/DesignSelectionChip';
 import { useDesignStore } from '../store/useDesignStore';
 import { AlertTriangle, ChevronRight, Copy, Check, History, Lightbulb, Pencil, RotateCcw, TargetArrow, Workflow } from './icons';
 import { parseGoalInput, supportsGoalUI, isClaudeGoalClearObjective } from '../../shared/session-goal';
@@ -76,6 +76,8 @@ interface MessageCardProps {
   };
   /** Drawn under the user's own message, before its hover actions: the tasks the main bot started for it. */
   userPromptFooter?: ReactNode;
+  /** The style this design message went with, when it is the first with one or the style changed here. */
+  designStyleLabel?: string;
 }
 
 export function MessageCard({
@@ -90,6 +92,7 @@ export function MessageCard({
   completedGoals,
   userPromptActions,
   userPromptFooter,
+  designStyleLabel,
 }: MessageCardProps) {
   switch (message.type) {
     case 'user_prompt':
@@ -128,6 +131,7 @@ export function MessageCard({
           attachments={message.attachments}
           directoryReferences={message.directoryReferences}
           designSelection={message.designSelection}
+          designStyleLabel={designStyleLabel}
           reviewComments={message.reviewComments}
           createdAt={message.createdAt}
           actions={userPromptActions}
@@ -249,6 +253,7 @@ function UserPromptCard({
   attachments,
   directoryReferences,
   designSelection,
+  designStyleLabel,
   reviewComments,
   createdAt,
   actions,
@@ -259,6 +264,7 @@ function UserPromptCard({
   attachments?: Attachment[];
   directoryReferences?: DirectoryReference[];
   designSelection?: DesignSelectionRef;
+  designStyleLabel?: string;
   reviewComments?: ReviewComment[];
   createdAt?: number;
   actions?: {
@@ -469,16 +475,19 @@ function UserPromptCard({
             )}
           </div>
         )}
-        {designSelection && (
-          <div className="mb-1 flex min-w-0 max-w-full justify-end">
-            <DesignSelectionTag
-              label={designSelection.label}
-              onOpen={currentSessionId ? () => useDesignStore.getState().requestFocus({
-                sessionId: currentSessionId,
-                documentId: designSelection.documentId,
-                boardId: designSelection.boardIds[0],
-              }) : undefined}
-            />
+        {(designSelection || designStyleLabel) && (
+          <div className="mb-1 flex min-w-0 max-w-full flex-wrap justify-end gap-1">
+            {designStyleLabel ? <DesignStyleTag label={designStyleLabel} /> : null}
+            {designSelection ? (
+              <DesignSelectionTag
+                label={designSelection.label}
+                onOpen={currentSessionId ? () => useDesignStore.getState().requestFocus({
+                  sessionId: currentSessionId,
+                  documentId: designSelection.documentId,
+                  boardId: designSelection.boardIds[0],
+                }) : undefined}
+              />
+            ) : null}
           </div>
         )}
         {reviewComments && reviewComments.length > 0 && (

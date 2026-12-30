@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { DesignRepository } from "./repository";
 import { designFrameHtml, sanitizeDesignHtml } from "./html";
 import { renderChecksScript } from "./render-checks";
-import { moveDesignFocus } from "./focus";
+import { forgetDesignFocus, moveDesignFocus } from "./focus";
 import { designProjectRoot } from "./styles";
 import type { DesignDocument, DesignPreview } from "../../shared/design-types";
 import { designSystemPack, withLibraryFonts } from "./system-pack";
@@ -45,6 +45,7 @@ export function getDesignRepository() {
 export function deleteSessionDesigns(sessionId: string) {
   try {
     clearDesignChecks(sessionId);
+    forgetDesignFocus(sessionId);
     getDesignRepository().deleteSession(sessionId);
   } catch (error) {
     console.warn("Failed to remove the session from its designs:", error);
