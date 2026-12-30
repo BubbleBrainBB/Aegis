@@ -61,6 +61,8 @@ export interface PagePatch {
    * follows the review as they type, so it says where it stands.
    */
   review?: string | null;
+  /** Provider restored by undoing a saved rejection, together with its text and review base. */
+  undoReviewBy?: string;
 }
 
 /** One replacement in a page's text: `find` must occur exactly once. */

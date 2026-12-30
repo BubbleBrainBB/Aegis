@@ -116,6 +116,47 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(kept.length, PAGE_LIMITS.history);
     assert.equal(store.earlier(page.id, kept[0].revision)?.content, String(PAGE_LIMITS.history + 4));
   }],
+  ['cosmetic differences keep exact revision text but no pending state, including older stored reviews', () => {
+    const { store, db, make } = setup();
+    const page = make('Spec', 'Intro \n\nOld.');
+    const check = (reviewing: boolean) => {
+      assert.equal(store.read(page.id)?.reviewing, reviewing);
+      assert.equal(store.list()[0].reviewing, reviewing);
+      assert.equal(store.search('Spec')[0].reviewing, reviewing);
+      assert.equal(!!store.read(page.id)?.review, reviewing);
+    };
+    store.update(page.id, { content: 'Intro\n\nOld.' }, 'codex');
+    check(false);
+    assert.equal(store.read(page.id)?.content, 'Intro\n\nOld.');
+    assert.equal(store.earlier(page.id, 1)?.content, page.content);
+    const pending = () => db.prepare('SELECT review_content, review_by FROM pages WHERE id = ?').get(page.id) as { review_content: string | null; review_by: string | null };
+    assert.equal(pending().review_content, null);
+    assert.equal(pending().review_by, null);
+    db.prepare('UPDATE pages SET review_content = ?, review_by = ? WHERE id = ?').run(page.content, 'codex', page.id);
+    check(false);
+    store.update(page.id, { content: 'Intro \n\nNew.' }, 'codex');
+    check(true);
+    assert.equal(store.read(page.id)?.review?.content, 'Intro\n\nOld.');
+    store.update(page.id, { review: 'Intro\n\nNew.' });
+    check(false);
+    assert.equal(pending().review_content, null);
+    store.update(page.id, { content: 'Intro  \n\nNew.' }, 'codex');
+    check(true);
+  }],
+  ['undo after a saved rejection restores the base and author with the text; stale requests cannot reopen it', () => {
+    const { store, make } = setup();
+    const page = make('Spec', 'Intro \n\nOld.');
+    const content = 'Intro\n\nNew.';
+    store.update(page.id, { content }, 'codex');
+    store.update(page.id, { content: page.content, review: null });
+    const patch = { content, review: page.content, undoReviewBy: 'codex' };
+    assert.equal(store.update(page.id, { ...patch, expectedRevision: 2 }).ok, false);
+    assert.equal(store.read(page.id)?.review, null);
+    assert.ok(store.update(page.id, { ...patch, expectedRevision: 3 }).ok);
+    assert.deepEqual(store.read(page.id)?.review, { content: page.content, by: 'codex' });
+    store.update(page.id, { content: page.content, review: null });
+    assert.equal(store.read(page.id)?.review, null);
+  }],
   ['an agent\'s change waits for the person: the text from before is the base to review against', () => {
     const { store, make } = setup();
     const page = make('Spec', 'Intro\n\nOld.\n\nOutro');
