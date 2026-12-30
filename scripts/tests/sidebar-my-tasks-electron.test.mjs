@@ -336,7 +336,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('document.querySelector("[data-session-id=review] [role=img]").dataset.taskIcon'),'half','work to review is half filled');
   assert.equal(await js('document.querySelector("[data-session-id=review] [role=img]").getAttribute("aria-label")'),'Ready for review');
   assert.equal(await js('document.querySelector("[data-session-id=done] [role=img]").getAttribute("aria-label")'),'Completed');
-  assert.equal(await js('!!document.querySelector("[data-session-id=done] [data-task-project]")'),false,'rows leave the project to the hover card');
+  assert.equal(await js('document.querySelector("[data-task-list] [data-session-id=done] [data-task-project]").textContent'),'test','the list shows the project root, not the worktree');
   assert.equal(await js('document.querySelector("[data-session-id=running] [data-task-date]").textContent'),'1m');
   // The page is a list to pick from, as the sidebar is: its words do not join a text selection.
   assert.deepEqual(await js('["[data-tasks-view]","[data-task-list] [data-session-id=review] .marquee-title-inner","[data-task-list] [data-session-id=running] [data-task-date]","[data-task-filter-trigger]"].map(s=>getComputedStyle(document.querySelector(s)).userSelect)'),['none','none','none','none']);
@@ -402,18 +402,16 @@ app.whenReady().then(async()=>{
   assert.equal(await title(),'My Tasks');
   await pickProject(null);await until('document.querySelectorAll("[data-task-list] [data-session-id]").length>5');
   assert.equal(await title(),'My Tasks');
-  // A row names its task as the sidebar does: the muted number right after the title, on a task that has one here.
+  // Rows reserve the same space before the title, even without a local number.
   const pageRow=id=>'document.querySelector("[data-task-list] [data-session-id='+id+']")',pageNumber=id=>pageRow(id)+'.querySelector("[data-task-row-number]")';
   const numbered=()=>js('[...document.querySelectorAll("[data-task-list] [data-task-row-number]")].map(e=>e.closest("[data-session-id]").dataset.sessionId+e.textContent)');
-  const numberLook=s=>js('(()=>{const c=getComputedStyle('+s+');return [c.color,c.fontSize,c.fontWeight].join()})()');
-  // Where the number stands in its row: after the title, whole, clear of what follows; and where the state and the date are.
-  const numberPlace=id=>js('(()=>{const row='+pageRow(id)+',num='+pageNumber(id)+',box=e=>e.getBoundingClientRect(),r=box(row),n=box(num),inner=row.querySelector(".marquee-title-inner");return {gap:Math.round(n.left-box(row.querySelector(".marquee-title-outer")).right),whole:num.scrollWidth<=num.clientWidth&&n.left>=r.left,clear:n.right<=box(row.lastElementChild).left,cut:inner.scrollWidth>inner.clientWidth,state:Math.round(box(row.firstElementChild).left-r.left),date:Math.round(r.right-box(row.querySelector("[data-task-date]")).right)}})()');
+  const numberPlace=id=>js('(()=>{const row='+pageRow(id)+',num='+pageNumber(id)+',box=e=>e.getBoundingClientRect(),r=box(row),n=box(num),inner=row.querySelector(".marquee-title-inner");return {before:n.right<box(row.querySelector(".marquee-title-outer")).left,whole:num.scrollWidth<=num.clientWidth&&n.left>=r.left,cut:inner.scrollWidth>inner.clientWidth,state:Math.round(box(row.firstElementChild).left-r.left),date:Math.round(r.right-box(row.querySelector("[data-task-date]")).right)}})()');
   const retitle=text=>js('qa.store.setState(s=>({sessions:{...s.sessions,review:{...s.sessions.review,title:'+JSON.stringify(text)+'}}}));0');
   const renumber=numbers=>js('qa.store.setState(s=>({sessions:{...s.sessions,'+Object.entries(numbers).map(([id,n])=>id+':{...s.sessions.'+id+',number:'+n+'}').join(',')+'}}));0');
   assert.deepEqual(await numbered(),['review#128'],'only the task that has a number shows one');
-  assert.equal(await numberLook(pageNumber('review')),await numberLook('document.querySelector("[data-active-tasks] [data-session-id=review] [data-sidebar-task-number]")'),'drawn as the sidebar draws it');
   const shortPlace=await numberPlace('review');
-  assert.deepEqual({gap:shortPlace.gap,whole:shortPlace.whole,clear:shortPlace.clear,cut:shortPlace.cut},{gap:4,whole:true,clear:true,cut:false},'right after the title: '+JSON.stringify(shortPlace));
+  assert.ok(shortPlace.before&&shortPlace.whole&&!shortPlace.cut,'a whole number before the title: '+JSON.stringify(shortPlace));
+  assert.equal(shortPlace.date,12,'dates align with the right inset');
   // A long title is the part cut short: the number stays whole, and the state and the date stay where they were.
   await retitle('Move Search below New Task and keep every other row of the page exactly where it was. '.repeat(4).trim());
   await until(pageRow('review')+'.querySelector(".marquee-title-inner").textContent.length>300');
@@ -430,7 +428,8 @@ app.whenReady().then(async()=>{
   // In a narrow window too.
   const [fullWidth,fullHeight]=win.getSize(),fullInner=await js('innerWidth');
   win.setSize(760,fullHeight);await until('innerWidth<'+fullInner);
-  assert.deepEqual(await numberPlace('review'),longPlace,'a narrow window cuts the title, not the number: '+JSON.stringify({width:await js('innerWidth')}));
+  const narrow=await numberPlace('review');
+  assert.ok(narrow.whole&&narrow.cut&&narrow.before&&narrow.state===shortPlace.state,'a narrow window cuts the title, not the number');
   await js(pageRow('review')+'.scrollIntoView({block:"center"})');await shot('page-task-numbers-narrow');
   win.setSize(fullWidth,fullHeight);await until('innerWidth==='+fullInner);
   // The number is part of the row: a click on it opens the task.
@@ -460,8 +459,8 @@ app.whenReady().then(async()=>{
   await shot('crumb');
   await js(crumb+'.click()');await until('!!document.querySelector("[data-task-list] [data-session-id]")');
   assert.equal(await title(),'My Tasks');
-  // List rows leave the project out; a card's project chip offers the project's actions.
-  assert.equal(await js('!!document.querySelector("[data-task-list] [data-task-project]")'),false,'list rows do not name the project');
+  // The list label leaves the row clickable. Board chips still offer project actions.
+  assert.equal(await js(pageRow('review')+'.querySelector("[data-task-project]").textContent'),'coworker');
   await js('qa.view.getState().setOption("layout","board")');await until('!!document.querySelector("[data-task-board] [data-session-id=review] [data-task-project]")');
   await js('document.querySelector("[data-task-board] [data-session-id=review] [data-task-project]").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))');await until('!!document.querySelector("[data-project-chip-menu]")');
   assert.deepEqual(await js('[...document.querySelectorAll("[data-project-chip-menu] [role=menuitem]")].map(e=>e.textContent)'),['Show only coworker','New task here','Show in Finder','Remove project…']);

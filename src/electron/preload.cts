@@ -286,6 +286,7 @@ contextBridge.exposeInMainWorld('electron', {
   bots: {
     list: () => ipcRenderer.invoke('bots-list'),
     tasks: () => ipcRenderer.invoke('bots-tasks'),
+    startTask: (draft: unknown) => ipcRenderer.invoke('bot-start-task', draft),
     make: (sessionId: string, draft: unknown) => ipcRenderer.invoke('bot-make', sessionId, draft),
     create: (draft: unknown) => ipcRenderer.invoke('bot-create', draft),
     freshContext: (botId: string) => ipcRenderer.invoke('bot-fresh-context', botId),

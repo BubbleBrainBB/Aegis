@@ -1,8 +1,8 @@
-import { invertedEffects } from '@codemirror/commands';
-import { Facet, StateEffect, StateField, type EditorState, type Extension, type Transaction } from '@codemirror/state';
+import { invertedEffects, isolateHistory } from '@codemirror/commands';
+import { Facet, StateEffect, StateField, Text, type EditorState, type Extension, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import { createRoot, type Root } from 'react-dom/client';
-import { acceptReviewHunk, pageReviewHunks, rebaseReview, rejectReviewHunk, type PageReviewHunk } from '../../../shared/page-review';
+import { acceptReviewHunk, pageInlineChanges, pageReviewHunks, rebaseReview, rejectReviewHunk, type PageReviewHunk } from '../../../shared/page-review';
 import type { AgentProvider } from '../../types';
 import { PROVIDERS } from '../../utils/provider-catalog';
 import { AgentProviderLogo } from '../AgentProviderLogo';
@@ -38,8 +38,46 @@ function providerOf(by: string): { id: AgentProvider; label: string } | null {
   return PROVIDERS.find((provider) => provider.id === by) ?? null;
 }
 
+type InlineChanges = ReturnType<typeof pageInlineChanges>;
+
+const quoteNames = new Map([
+  ['“', 'Opening double quote'], ['”', 'Closing double quote'],
+  ['‘', 'Opening single quote'], ['’', 'Closing single quote'],
+]);
+
+// Whitespace gets a visible marker via CSS only. Keep the original characters
+// in both the old text and the editable document, including tabs and spaces.
+function changedParts(text: string, from: number, to: number) {
+  const parts = [];
+  for (const match of text.slice(from, to).matchAll(/[^ \t“”‘’]+|[ \t“”‘’]/g)) {
+    const start = from + match.index!;
+    const value = match[0];
+    const space = value === ' ' ? 'Space' : value === '\t' ? 'Tab' : undefined;
+    const quote = quoteNames.get(value);
+    const attributes: Record<string, string> = {};
+    if (space) attributes['data-space'] = attributes.title = space;
+    if (quote) attributes['data-quote'] = attributes.title = quote;
+    parts.push({ start, end: start + value.length, value, attributes });
+  }
+  return parts;
+}
+
+function OldLine({ line, changes }: { line: string; changes: InlineChanges }) {
+  if (!changes) return <div className="aegis-page-hunk-removed">{line || ' '}</div>;
+  let at = 0;
+  const parts = [];
+  for (const { fromA, toA } of changes) {
+    parts.push(line.slice(at, fromA));
+    for (const part of changedParts(line, fromA, toA)) {
+      parts.push(<span key={part.start} className="aegis-page-del" {...part.attributes}>{part.value}</span>);
+    }
+    at = toA;
+  }
+  return <div className="aegis-page-hunk-before">{parts}{line.slice(at)}</div>;
+}
+
 /** One change by an agent, above the lines it wrote: who, what was there before, and the two answers. */
-function ReviewHunkCard({ by, hunk, onAccept, onReject }: { by: string; hunk: PageReviewHunk; onAccept: () => void; onReject: () => void }) {
+function ReviewHunkCard({ by, hunk, inline, onAccept, onReject }: { by: string; hunk: PageReviewHunk; inline: InlineChanges[]; onAccept: () => void; onReject: () => void }) {
   const provider = providerOf(by);
   const did = !hunk.removed.length ? 'added' : !hunk.added.length ? 'removed' : 'changed';
   const keepFocus = (event: React.MouseEvent) => event.preventDefault();
@@ -59,7 +97,9 @@ function ReviewHunkCard({ by, hunk, onAccept, onReject }: { by: string; hunk: Pa
           Accept
         </button>
       </div>
-      {hunk.removed.length ? <div className="aegis-page-hunk-removed">{hunk.removed.join('\n') || ' '}</div> : null}
+      {inline.length
+        ? hunk.removed.map((line, i) => <OldLine key={i} line={line} changes={inline[i]} />)
+        : hunk.removed.length > 0 && <div className="aegis-page-hunk-removed">{hunk.removed.join('\n') || ' '}</div>}
     </div>
   );
 }
@@ -71,6 +111,7 @@ class ReviewHunkWidget extends WidgetType {
     private readonly index: number,
     private readonly hunk: PageReviewHunk,
     private readonly by: string,
+    private readonly inline: InlineChanges[],
   ) {
     super();
   }
@@ -81,6 +122,7 @@ class ReviewHunkWidget extends WidgetType {
       other.by === this.by &&
       other.hunk.removed.length === this.hunk.removed.length &&
       other.hunk.added.length === this.hunk.added.length &&
+      other.hunk.added.join('\n') === this.hunk.added.join('\n') &&
       other.hunk.removed.join('\n') === this.hunk.removed.join('\n')
     );
   }
@@ -91,7 +133,7 @@ class ReviewHunkWidget extends WidgetType {
     host.contentEditable = 'false';
     this.root = createRoot(host);
     this.root.render(
-      <ReviewHunkCard by={this.by} hunk={this.hunk} onAccept={() => acceptPageReviewHunk(view, this.index)} onReject={() => rejectPageReviewHunk(view, this.index)} />,
+      <ReviewHunkCard by={this.by} hunk={this.hunk} inline={this.inline} onAccept={() => acceptPageReviewHunk(view, this.index)} onReject={() => rejectPageReviewHunk(view, this.index)} />,
     );
     return host;
   }
@@ -115,9 +157,26 @@ function build(state: EditorState, review: PageReviewBase | null): ReviewValue {
   const doc = state.doc;
   const ranges = hunks.flatMap((hunk, index) => {
     const atEnd = hunk.start >= doc.lines;
-    const widget = Decoration.widget({ widget: new ReviewHunkWidget(index, hunk, review.by), block: true, side: atEnd ? 1 : -1 });
+    // Pair corresponding lines for small replacements, keeping structural
+    // insertions and deletions as whole lines.
+    const inline = hunk.removed.length === hunk.added.length && hunk.removed.length <= 64
+      ? hunk.removed.map((line, i) => pageInlineChanges(line, hunk.added[i]))
+      : [];
+    const widget = Decoration.widget({ widget: new ReviewHunkWidget(index, hunk, review.by, inline), block: true, side: atEnd ? 1 : -1 });
     const lines = [];
-    for (let line = hunk.start; line < hunk.end; line++) lines.push(addedLine.range(doc.line(line + 1).from));
+    for (let i = 0; i < hunk.added.length; i++) {
+      const { from, text } = doc.line(hunk.start + i + 1);
+      const changes = inline[i];
+      if (!changes) {
+        lines.push(addedLine.range(from));
+        continue;
+      }
+      for (const { fromB, toB } of changes) {
+        for (const part of changedParts(text, fromB, toB)) {
+          lines.push(Decoration.mark({ class: 'aegis-page-ins', attributes: part.attributes }).range(from + part.start, from + part.end));
+        }
+      }
+    }
     return [widget.range(atEnd ? doc.length : doc.line(hunk.start + 1).from), ...lines];
   });
   return { review, hunks, decorations: Decoration.set(ranges, true) };
@@ -152,6 +211,17 @@ export function pageReviewCount(state: EditorState): number {
   return state.field(reviewField, false)?.hunks.length ?? 0;
 }
 
+/** Navigate the same list as the counter, even if a card is outside the viewport. */
+export function jumpPageReview(view: EditorView, direction: 1 | -1): void {
+  const { state } = view;
+  const hunks = state.field(reviewField, false)?.hunks;
+  if (!hunks?.length) return;
+  const positions = hunks.map(({ start }) => start < state.doc.lines ? state.doc.line(start + 1).from : state.doc.length);
+  if (direction < 0) positions.reverse();
+  const anchor = positions.find((pos) => direction * (pos - state.selection.main.head) > 0) ?? positions[0];
+  view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+}
+
 /** The review as the editor has it now: what to save with the page. */
 export function pageReviewOf(state: EditorState): PageReviewBase | null {
   return state.field(reviewField, false)?.review ?? null;
@@ -169,7 +239,12 @@ function replaceText(view: EditorView, next: string, userEvent: string): void {
   while (head < current.length && head < next.length && current[head] === next[head]) head++;
   let tail = 0;
   while (tail < current.length - head && tail < next.length - head && current[current.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
-  view.dispatch({ changes: { from: head, to: current.length - tail, insert: next.slice(head, next.length - tail) }, userEvent });
+  view.dispatch({
+    changes: { from: head, to: current.length - tail, insert: Text.of(next.slice(head, next.length - tail).split('\n')) },
+    annotations: isolateHistory.of('full'),
+    effects: setPageReview.of(pageReviewOf(view.state)),
+    userEvent,
+  });
 }
 
 export function acceptPageReviewHunk(view: EditorView, index: number): void {
@@ -186,7 +261,9 @@ export function rejectPageReviewHunk(view: EditorView, index: number): void {
   const hunk = value?.hunks[index];
   if (!value?.review || !hunk) return;
   // An edit like any other: it can be undone, and it is saved as the person's.
-  replaceText(view, rejectReviewHunk(textOf(view.state), hunk), 'input.reject');
+  // Rejecting the last change restores the exact remaining base, including
+  // any cosmetic spaces that didn't need separate decisions.
+  replaceText(view, value.hunks.length === 1 ? value.review.base : rejectReviewHunk(textOf(view.state), hunk), 'input.reject');
   tell(view);
 }
 
@@ -200,7 +277,6 @@ export function rejectAllPageReview(view: EditorView): void {
   const review = pageReviewOf(view.state);
   if (!review) return;
   replaceText(view, review.base, 'input.reject');
-  view.dispatch({ effects: setPageReview.of(null) });
   tell(view);
 }
 

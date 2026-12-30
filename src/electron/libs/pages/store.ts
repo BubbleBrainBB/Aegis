@@ -23,7 +23,7 @@ import {
   type PageResult,
   type PageSearchHit,
 } from '../../../shared/pages';
-import { rebaseReview } from '../../../shared/page-review';
+import { hasPageReview, rebaseReview } from '../../../shared/page-review';
 
 export interface PageDb {
   exec(sql: string): unknown;
@@ -53,12 +53,13 @@ type PageRow = {
   /** The text before the agent's changes that wait for the person; null when none do. */
   review_content?: string | null;
   review_by?: string | null;
-  reviewing?: number;
   created_at: number;
   updated_at: number;
 };
 
-const INFO_COLUMNS = 'id, title, parent_id, pinned, revision, edited_by, review_content IS NOT NULL AS reviewing, created_at, updated_at';
+// Older versions can have a pending base whose only differences are cosmetic.
+// Check those rows without loading the bodies of pages with no review.
+const INFO_COLUMNS = 'id, title, parent_id, pinned, revision, edited_by, review_content, CASE WHEN review_content IS NOT NULL THEN content END AS content, created_at, updated_at';
 
 function infoFromRow(row: PageRow): PageInfo {
   return {
@@ -68,17 +69,18 @@ function infoFromRow(row: PageRow): PageInfo {
     pinned: row.pinned === 1,
     revision: row.revision,
     editedBy: row.edited_by || null,
-    reviewing: row.reviewing === 1 || typeof row.review_content === 'string',
+    reviewing: typeof row.review_content === 'string' && hasPageReview(row.review_content, row.content ?? ''),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
 function documentFromRow(row: PageRow): PageDocument {
+  const info = infoFromRow(row);
   return {
-    ...infoFromRow(row),
+    ...info,
     content: row.content ?? '',
-    review: typeof row.review_content === 'string' ? { content: row.review_content, by: row.review_by || 'agent' } : null,
+    review: info.reviewing ? { content: row.review_content!, by: row.review_by || 'agent' } : null,
   };
 }
 
@@ -215,13 +217,19 @@ export class PageStore {
 
     // The person's editor says where a review stands; anyone else's write is worked out here.
     let review = current.review;
-    if (editedBy === null && patch.review !== undefined && current.review) {
+    // Undo can bring back a rejected change after the rejection was saved.
+    // Only a versioned text edit from the person's editor may reopen it.
+    const undoBy = content !== current.content && patch.expectedRevision === current.revision
+      && typeof patch.undoReviewBy === 'string' ? patch.undoReviewBy : null;
+    const by = current.review?.by ?? undoBy;
+    if (editedBy === null && patch.review !== undefined && by) {
       if (patch.review !== null && (typeof patch.review !== 'string' || patch.review.length > PAGE_LIMITS.content)) return { ok: false, error: 'Bad request.' };
-      review = patch.review === null || patch.review === content ? null : { content: patch.review, by: current.review.by };
+      review = patch.review === null ? null : { content: patch.review, by };
     } else if (content !== current.content) {
       review = this.reviewAfter(current, content, editedBy);
     }
 
+    if (review && !hasPageReview(review.content, content)) review = null;
     const written = title !== current.title || content !== current.content;
     const placed = pinned !== current.pinned || parentId !== current.parentId;
     const reviewed = (review?.content ?? null) !== (current.review?.content ?? null) || (review?.by ?? null) !== (current.review?.by ?? null);
@@ -429,7 +437,7 @@ export class PageStore {
     let review: { content: string; by: string } | null;
     if (editedBy !== null) review = { content: current.review?.content ?? current.content, by: editedBy };
     else review = current.review ? { content: rebaseReview(current.review.content, current.content, content), by: current.review.by } : null;
-    return review && review.content !== content ? review : null;
+    return review;
   }
 
   private keep(page: PageDocument): void {

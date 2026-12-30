@@ -273,7 +273,7 @@ assert.equal(sessionSortTime({ updatedAt: 20, createdAt: 10 }, 'created'), 10);
 assert.equal(sessionSortTime({ updatedAt: 20 }, 'created'), 20, 'sessions without a creation time fall back');
 
 assert.equal(isDefaultSidebarView(DEFAULT_SIDEBAR_VIEW), true);
-assert.equal(DEFAULT_SIDEBAR_VIEW.groupBy, 'none');
+assert.equal(DEFAULT_SIDEBAR_VIEW.groupBy, 'state');
 assert.equal(DEFAULT_SIDEBAR_VIEW.sortBy, 'state');
 assert.equal(isDefaultSidebarView({ ...DEFAULT_SIDEBAR_VIEW, groupBy: 'project' }), false);
 assert.equal(isDefaultSidebarView({ ...DEFAULT_SIDEBAR_VIEW, layout: 'board' }), false);
@@ -381,7 +381,7 @@ async function main() {
   store.getState().setOption('project', '/p');
   store.getState().reset();
   assert.equal(store.getState().status, 'active');
-  assert.equal(store.getState().groupBy, 'none');
+  assert.equal(store.getState().groupBy, 'state');
   assert.equal(store.getState().project, '/p', 'resetting how the page is drawn keeps the project it shows');
   store.getState().setOption('project', null);
 
@@ -414,6 +414,18 @@ async function main() {
 
   // Unknown or stale persisted values fall back instead of breaking the list.
   const merge = store.persist.getOptions().merge!;
+  const flat = merge({ groupBy: 'none' }, store.getState());
+  assert.equal(flat.groupBy, 'none', 'keep an existing flat list');
+  const beforeBot = store.getState();
+  store.setState({ groupBy: 'bot', subGroupBy: 'state', layout: 'board', project: '/p', properties: ['date'] });
+  store.getState().toggleBotFilter('bot-a');
+  store.getState().toggleBotFilter(null);
+  const persisted = store.persist.getOptions().partialize!(store.getState());
+  assert.equal('botFilter' in persisted, false);
+  const restored = merge(persisted, beforeBot);
+  assert.deepEqual([restored.layout, restored.groupBy, restored.subGroupBy, restored.project, restored.properties, restored.botFilter],
+    ['board', 'bot', 'state', '/p', ['date'], []]);
+  store.setState(beforeBot);
   const merged = merge(
     { status: 'bogus', groupBy: 'state', activity: '7d', showPullRequests: 'yes', project: '' },
     store.getState()
