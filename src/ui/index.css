@@ -4051,8 +4051,25 @@ button.aegis-mdx-metadata-key:hover {
 }
 
 .aegis-new-thread-landing[data-placement='center'] {
-  /* The @, # and / menus open into the space above the composer. */
+  /* The # menu stays above. Centered @ and / menus measure their own space. */
   --composer-menu-max-height: min(18rem, calc(36cqh - 16px));
+}
+
+.aegis-composer-suggestions[data-side] > * {
+  margin-bottom: 0;
+}
+
+.aegis-composer-suggestions[data-side] [data-composer-options] {
+  overscroll-behavior: contain;
+}
+
+.aegis-composer-suggestions[data-side="bottom"] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.aegis-composer-suggestions[data-side="top"] {
+  bottom: calc(100% + 8px);
 }
 
 .aegis-new-thread-hero {
@@ -4747,6 +4764,19 @@ button.trace-line:hover .trace-line-title { color: var(--text-primary); }
 .trace-line[data-tone="waiting"] .trace-line-icon,
 .trace-line[data-tone="waiting"] .trace-line-meta { color: var(--warning); }
 .trace-line[data-tone="error"] .trace-line-icon { color: var(--error); }
+/* Let a wait error wrap under the label in a narrow chat, keeping the icon in its own gutter. */
+.trace-line.wait-problem {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline-start: 20px;
+}
+.wait-problem .trace-line-icon { margin-inline-start: -20px; }
+.wait-problem .trace-line-meta {
+  max-width: 100%;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
 .trace-meta-error { color: var(--error); }
 .trace-nest {
   margin-inline-start: 6.5px;

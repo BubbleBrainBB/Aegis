@@ -2221,6 +2221,7 @@ export function ChatPane({
                 idlePlaceholder={isBotPane ? undefined : NEW_TASK_PLACEHOLDER}
                 footer={isBotPane ? undefined : (
                   <ComposerContextPills
+                    isNewTask={session.isDraft}
                     cwd={threadStarterCwd || null}
                     projectName={threadStarterProject}
                     hasSelectedCwd={Boolean(threadStarterCwd)}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { revealSuggestion } from './ComposerSuggestionMenu';
 import type { ProjectFileSuggestion } from '../utils/project-file-mentions';
 import { ProviderIcon } from './AgentModelPicker';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -12,10 +12,8 @@ export function ProjectFileMentionMenu({ suggestions, selectedIndex, loading = f
   loading?: boolean;
   onSelect: (suggestion: ProjectFileSuggestion) => void;
 }) {
-  const selected = useRef<HTMLButtonElement>(null);
-  useEffect(() => { selected.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
   return (
-    <div role="listbox" aria-label="Mention an agent or project file" className="mx-4 mb-3 max-h-[var(--composer-menu-max-height,18rem)] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-md">
+    <div data-composer-options role="listbox" aria-label="Mention an agent or project file" className="mx-4 mb-3 max-h-[var(--composer-menu-max-height,18rem)] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--bg-primary)] p-1.5 shadow-md">
       {suggestions.map((item, index) => {
         const agent = item.agent;
         const active = selectedIndex === index;
@@ -23,7 +21,7 @@ export function ProjectFileMentionMenu({ suggestions, selectedIndex, loading = f
           {(index === 0 || groupOf(item) !== groupOf(suggestions[index - 1])) && (
             <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">{groupOf(item)}</div>
           )}
-          <button type="button" role="option" aria-selected={active} ref={active ? selected : undefined}
+          <button type="button" role="option" aria-selected={active} ref={active ? revealSuggestion : undefined}
             onMouseDown={event => event.preventDefault()} onClick={() => onSelect(item)}
             className={'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] hover:bg-[var(--bg-tertiary)] ' + (active ? 'bg-[var(--bg-tertiary)]' : '')}>
             <span className="inline-flex size-4 shrink-0 items-center justify-center [&>svg]:size-4">
