@@ -1,12 +1,46 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "../icons";
+import { Monitor, Smartphone, X } from "../icons";
 import { BoardThumb } from "./BoardThumb";
-import type { DesignStyleSummary } from "../../../shared/design-types";
+import type { DesignSystemPack } from "../../../shared/design-system-pack";
+import type { DesignStyleExample, DesignStyleExamples, DesignStylePlatform, DesignStyleSummary } from "../../../shared/design-types";
 
 type Tab = "featured" | "all" | "project" | "templates";
 type Template = { id: string; name: string; summary: string; html: string };
 const SERIF = '"New York", Georgia, "Songti SC", serif';
+const PLATFORMS = [
+  ["web", "Web", Monitor],
+  ["mobile", "Mobile", Smartphone],
+] as const;
+
+// The examples never change while the app runs, and carry the bundled fonts: fetched once.
+let examplesRequest: Promise<DesignStyleExamples | null> | null = null;
+function loadStyleExamples(): Promise<DesignStyleExamples | null> {
+  examplesRequest ??= (window.electron.design?.styleExamples?.() ?? Promise.resolve(null)).catch(() => null);
+  void examplesRequest.then((examples) => {
+    // A failed call is tried again the next time the picker opens.
+    if (!examples) examplesRequest = null;
+  });
+  return examplesRequest;
+}
+// Web or Mobile, as last looked at; the picker reopens on it.
+let lastPlatform: DesignStylePlatform = "web";
+
+const packs = new WeakMap<DesignStyleExamples, Map<string, DesignSystemPack>>();
+/** What a style's example loads: its fonts and tokens, and the shared component classes. */
+function examplePack(examples: DesignStyleExamples, styleId: string): DesignSystemPack | null {
+  const style = examples.styles[styleId];
+  if (!style) return null;
+  let byStyle = packs.get(examples);
+  if (!byStyle) packs.set(examples, (byStyle = new Map()));
+  let pack = byStyle.get(styleId);
+  if (!pack) {
+    const css = [...style.fonts.map((family) => examples.fonts[family] ?? ""), style.tokens, examples.base].filter(Boolean).join("\n");
+    pack = { id: styleId, name: "", css, components: {}, assets: {}, fonts: style.fonts, signature: `example-${styleId}` };
+    byStyle.set(styleId, pack);
+  }
+  return pack;
+}
 
 /**
  * Choose a style guide for a design: built-in styles and the project's own
@@ -32,7 +66,14 @@ export function DesignStylesDialog({
   onClose(): void;
 }) {
   const [styles, setStyles] = useState<DesignStyleSummary[] | null>(null);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [examples, setExamples] = useState<DesignStyleExamples | null>(null);
+  const [platform, setPlatformState] = useState<DesignStylePlatform>(lastPlatform);
+  const setPlatform = (next: DesignStylePlatform) => {
+    lastPlatform = next;
+    setPlatformState(next);
+  };
+  // Null until the project's templates are read, so the empty hint never shows over templates still loading.
+  const [templates, setTemplates] = useState<Template[] | null>(null);
   const [tab, setTab] = useState<Tab>("featured");
   const [picked, setPicked] = useState<string | undefined>(value);
   const [pickedTemplate, setPickedTemplate] = useState<string | undefined>(templateValue);
@@ -42,10 +83,10 @@ export function DesignStylesDialog({
       ?.styles({ sessionId, cwd: cwd ?? undefined })
       .then((rows) => alive && setStyles(rows))
       .catch(() => alive && setStyles([]));
-    void window.electron.design
-      ?.templates({ sessionId, cwd: cwd ?? undefined })
+    void loadStyleExamples().then((loaded) => alive && setExamples(loaded));
+    void (window.electron.design?.templates({ sessionId, cwd: cwd ?? undefined }) ?? Promise.resolve([]))
       .then((rows) => alive && setTemplates(rows))
-      .catch(() => {});
+      .catch(() => alive && setTemplates([]));
     return () => {
       alive = false;
     };
@@ -62,8 +103,9 @@ export function DesignStylesDialog({
       ),
     [styles, tab],
   );
-  const choice = styles?.find((s) => s.id === picked) ?? null;
-  const templateChoice = templates.find((t) => t.id === pickedTemplate) ?? null;
+  // The first style on show is previewed until another is picked; nothing applies before "Use".
+  const choice = styles?.find((s) => s.id === picked) ?? shown[0] ?? null;
+  const templateChoice = templates?.find((t) => t.id === pickedTemplate) ?? null;
   const onTemplates = tab === "templates";
 
   return createPortal(
@@ -74,7 +116,7 @@ export function DesignStylesDialog({
         aria-label="Choose a style"
         data-design-styles
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex max-h-full w-[980px] max-w-full flex-col overflow-hidden rounded-[18px] bg-[var(--popover-bg,var(--bg-primary))] shadow-[0_30px_80px_rgba(20,24,40,0.25),0_0_0_1px_color-mix(in_srgb,var(--text-primary)_8%,transparent)]"
+        className="flex h-[720px] max-h-full w-[1160px] max-w-full flex-col overflow-hidden rounded-[18px] bg-[var(--popover-bg,var(--bg-primary))] shadow-[0_30px_80px_rgba(20,24,40,0.25),0_0_0_1px_color-mix(in_srgb,var(--text-primary)_8%,transparent)]"
       >
         <div className="flex h-14 flex-shrink-0 items-center gap-3 border-b border-[var(--border)] pl-5 pr-3">
           <span className="text-[15px] font-semibold text-[var(--text-primary)]">Choose a style</span>
@@ -101,16 +143,36 @@ export function DesignStylesDialog({
               </button>
             ))}
           </div>
-          <span className="flex-1" />
+          <span className="flex flex-1 justify-end">
+            {onTemplates || tab === "project" ? null : (
+              <span role="group" aria-label="Example platform" className="flex gap-0.5 rounded-[10px] bg-[var(--sidebar-item-hover)] p-[3px]">
+                {PLATFORMS.map(([id, label, Icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={platform === id}
+                    data-style-platform={id}
+                    onClick={() => setPlatform(id)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] ${
+                      platform === id ? "bg-[var(--bg-primary)] text-[var(--text-primary)] shadow-[0_0_0_1px_var(--border)]" : "text-[var(--text-muted)]"
+                    }`}
+                  >
+                    <Icon className="h-[14px] w-[14px]" strokeWidth={1.6} />
+                    {label}
+                  </button>
+                ))}
+              </span>
+            )}
+          </span>
           <button type="button" aria-label="Close" onClick={onClose} className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-muted)] hover:bg-[var(--sidebar-item-hover)]">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="grid min-h-[300px] grid-cols-1 content-start gap-5 overflow-y-auto p-5 sm:grid-cols-2 lg:grid-cols-3">
-          {onTemplates ? (
-            templates.length === 0 ? (
-              <p className="col-span-full max-w-[52ch] text-[13px] leading-relaxed text-[var(--text-muted)]">
-                Put representative pages in the project's design-system/templates/ folder (one .html each, an optional .md saying what it is for), and new boards can start from them.
+        {onTemplates ? (
+          <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto p-5 sm:grid-cols-2 lg:grid-cols-3">
+            {templates === null ? null : templates.length === 0 ? (
+              <p className="col-span-full text-[13px] leading-relaxed text-[var(--text-muted)]" data-templates-empty>
+                Add HTML files to your project’s design-system/templates/ folder.
               </p>
             ) : (
               templates.map((t) => (
@@ -132,27 +194,41 @@ export function DesignStylesDialog({
                   <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">{t.summary}</span>
                 </button>
               ))
-            )
-          ) : styles === null ? (
-            <p className="col-span-full text-[13px] text-[var(--text-muted)]">Loading styles…</p>
-          ) : shown.length === 0 ? (
-            <p className="col-span-full max-w-[52ch] text-[13px] leading-relaxed text-[var(--text-muted)]">
-              {tab === "project"
-                ? "Add a DESIGN.md at the project's root (colors, type, components, tone) and pick it here, so new boards follow it."
-                : "No styles here yet."}
-            </p>
-          ) : (
-            shown.map((style) => (
-              <StyleCard key={style.id} style={style} selected={style.id === picked} onSelect={() => setPicked(style.id)} />
-            ))
-          )}
-        </div>
-        <div className="flex min-h-[54px] flex-shrink-0 flex-wrap items-center gap-2.5 border-t border-[var(--border)] px-5 py-2 text-[12.5px] text-[var(--text-muted)]">
-          <span className="min-w-[240px] flex-1">
-            {onTemplates
-              ? "New boards start from the template's structure and components, with your content."
-              : "The style guide goes to the agent with your next request and applies to new boards. Existing boards change only if you ask."}
-          </span>
+            )}
+          </div>
+        ) : styles === null ? (
+          <p className="min-h-0 flex-1 p-5 text-[13px] text-[var(--text-muted)]">Loading styles…</p>
+        ) : shown.length === 0 ? (
+          <p className="min-h-0 max-w-[52ch] flex-1 p-5 text-[13px] leading-relaxed text-[var(--text-muted)]">
+            {tab === "project"
+              ? "Add a DESIGN.md at the project's root (colors, type, components, tone) and pick it here, so new boards follow it."
+              : "No styles here yet."}
+          </p>
+        ) : (
+          <div className="flex min-h-0 flex-1">
+            <div
+              // Two web screens or three phones to a row beside the preview; as many as fit once the list has the dialog to itself.
+              className={`grid w-[376px] flex-shrink-0 content-start overflow-y-auto p-5 max-[900px]:w-full ${
+                platform === "mobile"
+                  ? "grid-cols-3 gap-x-3 gap-y-4 max-[900px]:grid-cols-[repeat(auto-fill,104px)]"
+                  : "grid-cols-2 gap-4 max-[900px]:grid-cols-[repeat(auto-fill,160px)]"
+              }`}
+            >
+              {shown.map((style) => (
+                <StyleCard
+                  key={style.id}
+                  style={style}
+                  platform={platform}
+                  examples={examples}
+                  selected={style.id === choice?.id}
+                  onSelect={() => setPicked(style.id)}
+                />
+              ))}
+            </div>
+            {choice ? <StyleDetail style={choice} platform={platform} examples={examples} /> : null}
+          </div>
+        )}
+        <div className="flex min-h-[54px] flex-shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-[var(--border)] px-5 py-2 text-[12.5px] text-[var(--text-muted)]" data-style-footer>
           {onTemplates && templateValue ? (
             <button type="button" onClick={() => onPickTemplate?.(null)} className="h-[30px] rounded-[8px] px-3 text-[var(--text-secondary)] hover:bg-[var(--sidebar-item-hover)]">
               No template
@@ -192,47 +268,131 @@ export function DesignStylesDialog({
   );
 }
 
-function StyleCard({ style, selected, onSelect }: { style: DesignStyleSummary; selected: boolean; onSelect(): void }) {
-  const [bg, ink, accent, line] = style.palette.length ? style.palette : ["#ffffff", "#1d1d1f", "#6b6b6b", "#e5e5e5"];
+/** The example a style shows for a platform, with what it loads; null for the project's own guide. */
+function exampleOf(examples: DesignStyleExamples | null, styleId: string, platform: DesignStylePlatform): { example: DesignStyleExample; pack: DesignSystemPack } | null {
+  const example = examples?.styles[styleId]?.[platform];
+  const pack = examples && example ? examplePack(examples, styleId) : null;
+  return example && pack ? { example, pack } : null;
+}
+
+/** A style's example drawn to fit a box; a plain swatch for a style without one. */
+function StylePreview({
+  style,
+  platform,
+  examples,
+  width,
+  height,
+}: {
+  style: DesignStyleSummary;
+  platform: DesignStylePlatform;
+  examples: DesignStyleExamples | null;
+  width: number;
+  height: number;
+}) {
+  const shown = exampleOf(examples, style.id, platform);
+  if (shown)
+    return (
+      <BoardThumb
+        board={{ id: `style-${style.id}-${platform}`, html: shown.example.html, width: shown.example.width, height: shown.example.height, contentRevision: 1 }}
+        width={width}
+        height={height}
+        system={shown.pack}
+      />
+    );
+  const [bg, ink, accent] = style.palette.length ? style.palette : ["#ffffff", "#1d1d1f", "#6b6b6b"];
+  return (
+    <div className="flex flex-col justify-between p-2.5" style={{ width, height, background: bg, color: ink }}>
+      <span style={{ fontFamily: style.serif ? SERIF : "inherit", fontSize: 16, lineHeight: 1.1 }}>{style.source === "project" ? "DESIGN.md" : style.name}</span>
+      <span className="h-1.5 w-8 rounded-full" style={{ background: accent }} />
+    </div>
+  );
+}
+
+const WEB = { width: 1200, height: 760 };
+const PHONE = { width: 390, height: 844 };
+
+function StyleCard({
+  style,
+  platform,
+  examples,
+  selected,
+  onSelect,
+}: {
+  style: DesignStyleSummary;
+  platform: DesignStylePlatform;
+  examples: DesignStyleExamples | null;
+  selected: boolean;
+  onSelect(): void;
+}) {
+  // The widths the list's columns are cut for.
+  const width = platform === "mobile" ? 104 : 160;
+  const frame = platform === "mobile" ? PHONE : WEB;
+  const height = Math.round((width * frame.height) / frame.width);
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
       data-style-id={style.id}
-      className="flex flex-col gap-2 text-left outline-none focus-visible:[&>div:first-child]:ring-2 focus-visible:[&>div:first-child]:ring-[var(--accent)]"
+      className="flex min-w-0 flex-col gap-1.5 text-left outline-none focus-visible:[&>span:first-child]:ring-2 focus-visible:[&>span:first-child]:ring-[var(--accent)]"
     >
-      <div
-        className="flex h-[150px] gap-1.5 overflow-hidden rounded-[10px] p-2.5"
-        style={{ background: bg, boxShadow: selected ? "0 0 0 2px var(--accent)" : "0 0 0 1px var(--border)" }}
+      <span
+        className={`block overflow-hidden ${platform === "mobile" ? "rounded-[10px]" : "rounded-[6px]"}`}
+        style={{ width, height, boxShadow: selected ? "0 0 0 2px var(--accent)" : "0 0 0 1px var(--border)" }}
       >
-        <div className="flex flex-[2] flex-col gap-1.5" style={{ color: ink }}>
-          <span style={{ fontFamily: style.serif ? SERIF : "inherit", fontSize: 18, lineHeight: 1.05 }}>
-            {style.source === "project" ? "DESIGN.md" : "Ideas, given room."}
+        <StylePreview style={style} platform={platform} examples={examples} width={width} height={height} />
+      </span>
+      <span className={`truncate text-[12.5px] ${selected ? "font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>{style.name}</span>
+    </button>
+  );
+}
+
+/**
+ * The picked style, as large as the room allows: its example for the platform,
+ * whole and centered. The project's own guide has no example screen, so it
+ * says what it is under its swatch.
+ */
+function StyleDetail({ style, platform, examples }: { style: DesignStyleSummary; platform: DesignStylePlatform; examples: DesignStyleExamples | null }) {
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
+  const [room, setRoom] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    if (!stage) return;
+    // One pixel on every side stays free for the outline.
+    const read = () => setRoom({ width: stage.clientWidth - 2, height: stage.clientHeight - 2 });
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [stage]);
+  const shown = exampleOf(examples, style.id, platform);
+  const phone = platform === "mobile" && !!shown;
+  const frame = shown?.example ?? WEB;
+  // Never larger than it was drawn: a small screen in a large room stays sharp.
+  const scale = Math.min(room.width / frame.width, room.height / frame.height, 1);
+  const width = Math.max(0, Math.floor(frame.width * scale));
+  const height = Math.max(0, Math.floor(frame.height * scale));
+  return (
+    <div
+      data-style-detail={style.id}
+      data-style-detail-platform={platform}
+      className="flex min-w-0 flex-1 flex-col gap-5 border-l border-[var(--border)] bg-[var(--sidebar-item-hover)] p-6 max-[900px]:hidden"
+    >
+      <div ref={setStage} className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden" data-style-stage>
+        {width > 0 && height > 0 ? (
+          <span
+            className="block flex-shrink-0 overflow-hidden shadow-[0_0_0_1px_var(--border)]"
+            style={{ width, height, borderRadius: phone ? Math.round(28 * scale) : 8 }}
+          >
+            <StylePreview style={style} platform={platform} examples={examples} width={width} height={height} />
           </span>
-          <span className="text-[9px] opacity-70">{style.source === "project" ? "Your project's own guide" : "A short line of body copy"}</span>
-          <span className="w-[54px] rounded-full py-[3px] text-center text-[8px]" style={{ background: accent, color: bg }}>
-            Start
-          </span>
-          <span className="flex-1 rounded-[6px] opacity-20" style={{ background: accent }} />
-        </div>
-        <div className="flex flex-1 flex-col gap-1 rounded-[8px] p-1.5 opacity-90" style={{ background: ink }}>
-          <span className="h-1.5 w-[70%] rounded-[3px] opacity-70" style={{ background: bg }} />
-          <span className="flex-1 rounded-[4px] opacity-60" style={{ background: accent }} />
-        </div>
+        ) : null}
       </div>
-      {style.palette.length ? (
-        <div className="flex h-2.5 overflow-hidden rounded-[3px]">
-          {[bg, ink, accent, line].map((c, i) => (
-            <span key={i} className="flex-1" style={{ background: c }} />
-          ))}
+      {style.source === "project" ? (
+        <div className="flex flex-shrink-0 flex-col gap-1" data-style-about>
+          <span className="text-[15px] font-semibold text-[var(--text-primary)]">{style.name}</span>
+          <span className="max-w-[64ch] text-[12.5px] leading-snug text-[var(--text-secondary)]">{style.description}</span>
         </div>
       ) : null}
-      <span className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--text-primary)]">
-        <span className="truncate">{style.name}</span>
-        <span className="rounded-[4px] px-1.5 text-[10.5px] text-[var(--text-muted)] shadow-[0_0_0_1px_var(--border)]">.md</span>
-      </span>
-      <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">{style.description}</span>
-    </button>
+    </div>
   );
 }

@@ -3,6 +3,7 @@ import { getDesignRepository } from "./service";
 import { findDesignLayer, readDesignLayers } from "../../shared/design-layers";
 import type { DesignDocument, DesignSummary } from "../../shared/design-types";
 import type { DesignPromptRef, DesignSelectionRef } from "../../shared/types";
+import type { DesignStyleRef } from "../../shared/design-style-ref";
 import { moveDesignInstructions, takeDesignInstructions } from "./project/prompts";
 
 /**
@@ -18,28 +19,82 @@ export interface DesignFocus {
   /** A design project: the page on screen, relative to its folder. */
   path?: string;
 }
-/** What the user asked for in the design composer: a style guide and how many directions. */
+/**
+ * What the user left the design composer on: a style guide and how many
+ * directions. Saved with the conversation, so it is the same after a reload
+ * or a restart.
+ */
 export interface DesignComposerPrefs {
   styleId?: string;
+  /** The user cleared the style: none applies, and nothing takes its place. */
+  noStyle?: true;
   variants?: number;
   /** A template from the project's design system to start new boards from. */
   templateId?: string;
 }
 const focus = new Map<string, DesignFocus>();
-const composer = new Map<string, DesignComposerPrefs>();
+/** Saved picks by conversation, read through from the design database (null: nothing saved). */
+const composer = new Map<string, DesignComposerPrefs | null>();
+/** The style each conversation's latest message was sent with. */
+const turnStyle = new Map<string, DesignStyleRef>();
 
-export function setDesignComposerPrefs(sessionId: string, prefs: DesignComposerPrefs | null | undefined) {
-  const styleId = typeof prefs?.styleId === "string" && /^[\w.-]{1,120}$/.test(prefs.styleId) ? prefs.styleId : undefined;
-  const templateId = typeof prefs?.templateId === "string" && /^[\w.-]{1,120}$/.test(prefs.templateId) ? prefs.templateId : undefined;
+const plain = (v: unknown) => (typeof v === "string" && /^[\w.-]{1,120}$/.test(v) ? v : undefined);
+/** `styleId: null` (or a saved `noStyle`) is the user's "No style"; leaving the style out says nothing was picked. */
+function cleanPrefs(prefs: { styleId?: unknown; noStyle?: unknown; variants?: unknown; templateId?: unknown } | null | undefined): DesignComposerPrefs | null {
+  const styleId = plain(prefs?.styleId);
+  const noStyle = !styleId && (prefs?.styleId === null || prefs?.noStyle === true);
+  const templateId = plain(prefs?.templateId);
   const variants =
     typeof prefs?.variants === "number" && Number.isInteger(prefs.variants) && prefs.variants > 1 && prefs.variants <= 4
       ? prefs.variants
       : undefined;
-  if (!styleId && !variants && !templateId) composer.delete(sessionId);
-  else composer.set(sessionId, { ...(styleId ? { styleId } : {}), ...(variants ? { variants } : {}), ...(templateId ? { templateId } : {}) });
+  if (!styleId && !noStyle && !variants && !templateId) return null;
+  return { ...(styleId ? { styleId } : {}), ...(noStyle ? { noStyle: true as const } : {}), ...(variants ? { variants } : {}), ...(templateId ? { templateId } : {}) };
+}
+function savedPrefs(sessionId: string): DesignComposerPrefs | null {
+  const hit = composer.get(sessionId);
+  if (hit !== undefined) return hit;
+  let prefs: DesignComposerPrefs | null = null;
+  try {
+    const raw = getDesignRepository().composerPrefs(sessionId);
+    prefs = raw ? cleanPrefs(JSON.parse(raw)) : null;
+  } catch {}
+  composer.set(sessionId, prefs);
+  return prefs;
+}
+function savePrefs(sessionId: string, prefs: DesignComposerPrefs | null) {
+  composer.set(sessionId, prefs);
+  try {
+    getDesignRepository().setComposerPrefs(sessionId, prefs ? JSON.stringify(prefs) : null);
+  } catch (error) {
+    console.warn("Failed to save the design composer's choice:", error);
+  }
+}
+
+export function setDesignComposerPrefs(
+  sessionId: string,
+  prefs: { styleId?: string | null; noStyle?: boolean; variants?: number; templateId?: string } | null | undefined,
+) {
+  savePrefs(sessionId, cleanPrefs(prefs));
 }
 export function getDesignComposerPrefs(sessionId: string): DesignComposerPrefs {
-  return composer.get(sessionId) ?? {};
+  return savedPrefs(sessionId) ?? {};
+}
+/**
+ * The style a conversation's message was sent with. The context and the
+ * design tools follow it for that turn, whatever the composer shows by then
+ * (a queued message keeps the style it was queued with).
+ */
+export function setDesignTurnStyle(sessionId: string, style: DesignStyleRef | undefined) {
+  if (style) turnStyle.set(sessionId, style);
+  else turnStyle.delete(sessionId);
+}
+export function getDesignTurnStyle(sessionId: string): DesignStyleRef | undefined {
+  return turnStyle.get(sessionId);
+}
+/** The design a conversation has open, if any. */
+export function openDesignId(sessionId: string): string | undefined {
+  return focus.get(sessionId)?.documentId;
 }
 /** A draft chat became a real session: what it had open and picked moves along. */
 export function moveDesignFocus(from: string, to: string) {
@@ -47,14 +102,30 @@ export function moveDesignFocus(from: string, to: string) {
   const f = focus.get(from);
   if (f) focus.set(to, f);
   focus.delete(from);
-  const c = composer.get(from);
-  if (c) composer.set(to, c);
+  const c = savedPrefs(from);
+  if (c) savePrefs(to, c);
+  else composer.delete(to);
+  if (c) savePrefs(from, null);
   composer.delete(from);
+  const t = turnStyle.get(from);
+  if (t) turnStyle.set(to, t);
+  turnStyle.delete(from);
+}
+/** A deleted conversation: nothing of it stays in memory (its saved choice goes with its designs' links). */
+export function forgetDesignFocus(sessionId: string) {
+  focus.delete(sessionId);
+  composer.delete(sessionId);
+  turnStyle.delete(sessionId);
 }
 
-let styleFor: (sessionId: string) => string | undefined = () => undefined;
-/** The style guide in effect for a session, by name (the style registry sets this). */
-export function setDesignStyleResolver(resolve: (sessionId: string) => string | undefined) {
+/** The style guide in effect, and the system the design's boards load when that is another one. */
+export interface DesignStyleInEffect {
+  name: string;
+  loads?: string;
+}
+let styleFor: (sessionId: string, documentId?: string) => DesignStyleInEffect | undefined = () => undefined;
+/** The style guide in effect for a session's design (the style registry sets this). */
+export function setDesignStyleResolver(resolve: (sessionId: string, documentId?: string) => DesignStyleInEffect | undefined) {
   styleFor = resolve;
 }
 let templateName: (sessionId: string, templateId: string) => string | undefined = () => undefined;
@@ -136,20 +207,23 @@ export function designContextText(sessionId: string, selection?: DesignSelection
   }
   // The designs this conversation works on; the open one may be another of its project's.
   const designs = all.filter((d) => d.member);
-  const prefs = composer.get(sessionId) ?? {};
-  // The project's design system applies by default, but only to design work:
-  // a picked style, or a conversation that already has designs.
-  const style = prefs.styleId || designs.length ? styleFor(sessionId) : undefined;
-  const template = prefs.templateId ? templateName(sessionId, prefs.templateId) : undefined;
-  const asks: string[] = [];
-  if (style) asks.push(`Style guide: ${label(style)}. Read it with design_guide before drawing.`);
-  if (template && prefs.templateId)
-    asks.push(`Template: start new boards from ${label(template)} (design_resources kind "template", name "${prefs.templateId}").`);
-  if (prefs.variants) asks.push(`Variations: make ${prefs.variants} distinct directions for each new board, side by side.`);
+  const prefs = savedPrefs(sessionId) ?? {};
   const f = focus.get(sessionId);
   const open = f && all.find((d) => d.id === f.documentId);
   // Only a design this conversation can use; the list is its access.
   const picked = selection && all.find((d) => d.id === selection.documentId);
+  // A style applies only to design work: one the message was sent with, a
+  // picked one, or a conversation that already has designs (theirs, or the project's).
+  const style = turnStyle.has(sessionId) || prefs.styleId || designs.length ? styleFor(sessionId, picked?.id ?? open?.id) : undefined;
+  const template = prefs.templateId ? templateName(sessionId, prefs.templateId) : undefined;
+  const asks: string[] = [];
+  if (style)
+    asks.push(
+      `Style guide: ${label(style.name)}${style.loads ? ` (this design's boards load ${label(style.loads)})` : ""}. Read it with design_guide before drawing.`,
+    );
+  if (template && prefs.templateId)
+    asks.push(`Template: start new boards from ${label(template)} (design_resources kind "template", name "${prefs.templateId}").`);
+  if (prefs.variants) asks.push(`Variations: make ${prefs.variants} distinct directions for each new board, side by side.`);
   // The project prompt, once, for a chat that works on a design project.
   const instructions = takeDesignInstructions(sessionId, open?.kind === "project" || designs.some((d) => d.kind === "project"));
   if (open?.kind === "project") return instructions + projectContext(open, f!, designs, asks, picked?.id === open.id ? selection : undefined);
@@ -235,19 +309,20 @@ export function designEmbeddedResource(
     all = [];
   }
   const designs = all.filter((d) => d.member);
-  const prefs = composer.get(sessionId) ?? {};
+  const prefs = savedPrefs(sessionId) ?? {};
   const f = focus.get(sessionId);
   const open = f ? all.find((d) => d.id === f.documentId) : undefined;
   const selection = options?.selection;
   const picked = selection ? all.find((d) => d.id === selection.documentId) : undefined;
   const commentRef = options?.comment;
   const commentedSummary = commentRef ? all.find((d) => d.id === commentRef.documentId) : undefined;
-  const activeDesignWork = Boolean(open || picked || commentedSummary || prefs.styleId || prefs.templateId || prefs.variants);
+  const sentWith = turnStyle.get(sessionId);
+  const activeDesignWork = Boolean(open || picked || commentedSummary || sentWith?.id || prefs.styleId || prefs.templateId || prefs.variants);
   if (!activeDesignWork) {
     return null;
   }
 
-  const style = prefs.styleId || open || picked || commentedSummary ? styleFor(sessionId) : undefined;
+  const style = sentWith || prefs.styleId || open || picked || commentedSummary ? styleFor(sessionId, picked?.id ?? open?.id)?.name : undefined;
   const template = prefs.templateId ? templateName(sessionId, prefs.templateId) : undefined;
   const composerChoices: Record<string, unknown> = {
     ...(style ? { style } : {}),

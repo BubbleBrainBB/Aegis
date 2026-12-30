@@ -11,7 +11,8 @@ import { prepareDesignImage } from "./images";
 import { designSlides, isDesignDeck } from "../../shared/design-deck";
 import { designForPage } from "../../shared/design-pages";
 import { setDesignComposerPrefs, setDesignFocus } from "./focus";
-import { listDesignStyles, listProjectTemplates } from "./styles";
+import { designComposerState, listDesignStyles, listProjectTemplates, setDesignDraftRoot } from "./styles";
+import { builtinStyleExamples } from "./system-pack";
 import { cancelQuickEdit, quickEditDesign } from "./quick-edit";
 import { handOffDesign } from "./handoff";
 import { designFrameHtml } from "./html";
@@ -177,6 +178,7 @@ export function registerDesignIpc() {
           ? listDesignStyles(x.sessionId, typeof x.cwd === "string" && isAbsolute(x.cwd) ? x.cwd : undefined)
           : [],
       ),
+    styleExamples: () => Promise.resolve(builtinStyleExamples()),
     templates: (x) =>
       Promise.resolve(
         typeof x?.sessionId === "string"
@@ -211,6 +213,12 @@ export function registerDesignIpc() {
     composer: (x) => {
       if (typeof x?.sessionId === "string") setDesignComposerPrefs(x.sessionId, x);
       return Promise.resolve();
+    },
+    composerChoice: (x) => {
+      const sessionId = String(x?.sessionId ?? "");
+      // A draft has no session yet: its composer says which project it is in, so the project's own style resolves.
+      if (typeof x?.cwd === "string" && isAbsolute(x.cwd)) setDesignDraftRoot(sessionId, x.cwd);
+      return Promise.resolve(designComposerState(sessionId, typeof x?.documentId === "string" ? x.documentId : undefined));
     },
     preview: (x) =>
       previewDesign(x.sessionId, x.documentId, x.boardId, x.revision),
