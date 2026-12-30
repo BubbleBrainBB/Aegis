@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { useState, type ReactElement } from 'react';
+import { useCallback, useState, type ReactElement } from 'react';
 import { Tooltip as TooltipPrimitive } from '@base-ui-components/react/tooltip';
 import { PreviewCard } from '@base-ui-components/react/preview-card';
 import { FolderClosed, Folders, GitBranch, GitFork, Loader2, Monitor } from './icons';
@@ -8,7 +8,7 @@ import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStor
 import { primaryPullRequest } from '../store/useSidebarPullRequests';
 import { PULL_REQUEST_STATUS, pullRequestRepo, pullRequestStatus, type PullRequestStatus } from './pull-request-status';
 import { formatAge, getProjectLabel } from '../utils/sidebar-view';
-import { formatTaskNumber } from '../utils/task-mentions';
+import { formatTaskNumber, taskNumberLabel } from '../utils/task-mentions';
 import type { GitPullRequestSummary } from '../../shared/types';
 import type { SessionView } from '../types';
 
@@ -82,9 +82,11 @@ function pullRequestsLabel(pullRequests: GitPullRequestSummary[]): string {
  */
 function SessionPullRequestsGlyph({
   pullRequests,
+  listRow,
   onOpenChange,
 }: {
   pullRequests: GitPullRequestSummary[];
+  listRow: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const primary = primaryPullRequest(pullRequests)!;
@@ -109,8 +111,9 @@ function SessionPullRequestsGlyph({
         }
       />
       <PreviewCard.Portal>
-        <PreviewCard.Positioner side="right" align="start" sideOffset={8} collisionPadding={12} className="z-[95]">
+        <PreviewCard.Positioner side={listRow ? 'bottom' : 'right'} align={listRow ? 'end' : 'start'} sideOffset={8} collisionPadding={12} className="z-[95]">
           <PreviewCard.Popup
+            style={listRow ? { maxWidth: 'calc(100vw - 24px)', maxHeight: 'min(360px, var(--available-height))' } : undefined}
             className="w-[320px] max-h-[360px] overflow-y-auto rounded-[var(--popover-radius)] border border-[var(--popover-border)] bg-[var(--popover-bg)] p-1 text-left shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0"
             aria-label={label}
           >
@@ -129,7 +132,7 @@ function SessionPullRequestsGlyph({
                     });
                   }}
                 >
-                  <div className="truncate text-[13px] leading-5 text-[var(--text-primary)]">{pr.title}</div>
+                  <div className={`text-[13px] leading-5 text-[var(--text-primary)] ${listRow ? 'break-words' : 'truncate'}`}>{pr.title}</div>
                   <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--text-muted)]">
                     <span className={`flex flex-shrink-0 items-center gap-1 ${status.className}`}>
                       <status.Icon className="h-3 w-3" aria-hidden="true" />
@@ -161,10 +164,12 @@ function SessionPullRequestsGlyph({
  * is said on its hover card.
  */
 export function SessionWorktreeMarks({
+  listRow = false,
   worktreeAction,
   pullRequests,
   onPullRequestsOpenChange,
 }: {
+  listRow?: boolean;
   worktreeAction: keyof typeof WORKTREE_ACTION_LABELS | null;
   pullRequests?: GitPullRequestSummary[] | null;
   onPullRequestsOpenChange: (open: boolean) => void;
@@ -180,7 +185,7 @@ export function SessionWorktreeMarks({
         </span>
       ) : null}
       {pullRequests?.length ? (
-        <SessionPullRequestsGlyph pullRequests={pullRequests} onOpenChange={onPullRequestsOpenChange} />
+        <SessionPullRequestsGlyph listRow={listRow} pullRequests={pullRequests} onOpenChange={onPullRequestsOpenChange} />
       ) : null}
     </>
   );
@@ -256,6 +261,7 @@ export function SessionHoverCard({
   sideOffset,
   trigger,
   detail,
+  listRow = false,
   hoverable = false,
 }: {
   session: SessionView;
@@ -263,6 +269,8 @@ export function SessionHoverCard({
   side: 'bottom' | 'right';
   sideOffset: number;
   trigger: ReactElement<Record<string, unknown>>;
+  /** My Tasks uses a local number and lets truncated list text wrap in the preview. */
+  listRow?: boolean;
   /** What a one-line row has no room for: what the task waits for, or the start of its last answer. */
   detail?: { text: string; tone: 'muted' | 'warning' | 'error' };
   /**
@@ -272,6 +280,16 @@ export function SessionHoverCard({
    */
   hoverable?: boolean;
 }) {
+  // A normal list preview must let clicks through to the rows beneath it.
+  // Only take pointer events when the user needs to scroll a long preview.
+  const [scrollable, setScrollable] = useState(false);
+  const measurePreview = useCallback((popup: HTMLDivElement | null) => {
+    if (!popup) return;
+    const observer = new ResizeObserver(() => setScrollable(popup.scrollHeight > popup.clientHeight));
+    observer.observe(popup);
+    return () => observer.disconnect();
+  }, []);
+  const numberLabel = listRow ? taskNumberLabel(session) : session.number ? formatTaskNumber(session.number) : null;
   // A follow-up or sub-session names the conversation it came from (also when it is listed apart from it).
   const followUpParentId = useFollowUpStore(s => findProposalForChild(s.proposals, session.id)?.parentSessionId ?? null);
   const startedBySession = useFollowUpStore(s => findProposalForChild(s.proposals, session.id)?.kind === 'session');
@@ -332,7 +350,7 @@ export function SessionHoverCard({
   };
 
   return (
-    <TooltipPrimitive.Root disableHoverablePopup={!hoverable} disabled={disabled} onOpenChange={handleOpenChange}>
+    <TooltipPrimitive.Root disableHoverablePopup={!hoverable && !(listRow && scrollable)} disabled={disabled} onOpenChange={handleOpenChange}>
       <TooltipPrimitive.Trigger delay={420} closeDelay={hoverable ? 150 : 80} render={trigger} />
 
       <TooltipPrimitive.Portal>
@@ -343,13 +361,18 @@ export function SessionHoverCard({
           collisionPadding={12}
           className="z-[90]"
         >
-          <TooltipPrimitive.Popup data-session-hover-card={hoverable ? 'hoverable' : ''} className="w-max min-w-[224px] max-w-[min(400px,calc(100vw-24px))] rounded-[var(--popover-radius)] border border-[var(--popover-border)] bg-[var(--popover-bg)] px-3 py-2.5 text-left text-[12px] text-[var(--text-secondary)] shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0">
+          <TooltipPrimitive.Popup
+            ref={listRow ? measurePreview : undefined}
+            style={listRow ? { maxHeight: 'var(--available-height)', overflowY: 'auto', overscrollBehavior: 'contain' } : undefined}
+            data-session-hover-card={hoverable ? 'hoverable' : ''}
+            className="w-max min-w-[224px] max-w-[min(400px,calc(100vw-24px))] rounded-[var(--popover-radius)] border border-[var(--popover-border)] bg-[var(--popover-bg)] px-3 py-2.5 text-left text-[12px] text-[var(--text-secondary)] shadow-[var(--popover-shadow-lg)] outline-none transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0"
+          >
             <div className="flex min-w-0 items-baseline gap-3">
-              <div className="line-clamp-3 min-w-0 flex-1 break-words text-[13px] font-medium leading-5 text-[var(--text-primary)]">
+              <div className={`min-w-0 flex-1 break-words text-[13px] font-medium leading-5 text-[var(--text-primary)] ${listRow ? '' : 'line-clamp-3'}`}>
                 {session.title}
               </div>
               <div className="flex-shrink-0 text-[11px] tabular-nums text-[var(--text-muted)]">
-                {session.number ? <span data-session-task-number>{formatTaskNumber(session.number)} · </span> : null}
+                {numberLabel ? <span data-session-task-number>{numberLabel} · </span> : null}
                 {formatAge(session.updatedAt)}
               </div>
             </div>
@@ -357,7 +380,7 @@ export function SessionHoverCard({
             {detail ? (
               <div
                 data-session-hover-detail={detail.tone}
-                className={`mt-1 line-clamp-3 break-words leading-[18px] ${
+                className={`mt-1 break-words leading-[18px] ${listRow ? '' : 'line-clamp-3'} ${
                   detail.tone === 'error' ? 'text-[var(--error)]' : detail.tone === 'warning' ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'
                 }`}
               >

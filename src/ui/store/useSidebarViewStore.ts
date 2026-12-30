@@ -30,6 +30,9 @@ interface SidebarViewStore extends SidebarViewOptions {
   foldSubSessions: (key: string, waits: readonly string[]) => void;
   /** Which state the page lists. Not persisted: a restart starts from everything. */
   taskFilter: TaskFilter;
+  /** Like the state filter, temporary. Empty means all owners, null means No Bot. */
+  botFilter: (string | null)[];
+  toggleBotFilter: (id: string | null) => void;
   setTaskFilter: (filter: TaskFilter) => void;
   /**
    * Ordered list of project filter pills currently open on My Tasks (single-select;
@@ -78,6 +81,11 @@ export const useSidebarViewStore = create<SidebarViewStore>()(
           dismissedWaits: new Set([...state.dismissedWaits, ...waits]),
         })),
       taskFilter: 'all',
+      botFilter: [],
+      toggleBotFilter: (id) =>
+        set(({ botFilter }) => ({
+          botFilter: botFilter.includes(id) ? botFilter.filter((key) => key !== id) : [...botFilter, id],
+        })),
       setTaskFilter: (taskFilter) => set({ taskFilter }),
       projectTabs: [],
       selectProjectTab: (path) =>

@@ -10,7 +10,6 @@ import {
   Monitor,
   MoreHorizontal,
   Pin,
-  X,
 } from './icons';
 import { confirmDialog } from './ui/confirm-dialog';
 import {
@@ -20,8 +19,9 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import { MainSheet } from './MainSheet';
+import { BotTaskDialog, TaskBotGroup, type BotTaskTarget } from './TaskBotGroup';
 import { TaskDisplayMenu } from './TaskDisplayMenu';
-import { TaskBotAvatar, useTaskListBots } from './TaskBotAvatar';
+import { hasTaskBotAvatar, TaskBotAvatar, useTaskListBots } from './TaskBotAvatar';
 import type { BotInfo } from '../../shared/bots';
 import { PROVIDERS } from '../utils/provider';
 import { groupTasks, type TaskGroup } from '../utils/task-groups';
@@ -37,6 +37,7 @@ import { getSessionProjectPath, SessionHoverCard, SessionWorktreeMarks } from '.
 import {
   boardGroupBy,
   formatTaskDate,
+  getProjectLabel,
   isWithinActivityWindow,
   mostUrgentSidebarState,
   sessionSortTime,
@@ -139,6 +140,8 @@ export function computeTasksFilterModel({
   sources,
   view,
   taskFilter,
+  botFilter = [],
+  botIndex,
   now = Date.now(),
 }: {
   sessions: Record<string, SessionView>;
@@ -149,11 +152,13 @@ export function computeTasksFilterModel({
   sources: TaskStateSources;
   view: ReturnType<typeof useSidebarViewOptions>;
   taskFilter: 'all' | SidebarSessionState;
+  botFilter?: readonly (string | null)[];
+  botIndex?: ReturnType<typeof useTaskListBots>;
   now?: number;
 }) {
   const isBoard = view.layout === 'board';
   const baseGroupBy = isBoard ? boardGroupBy(view.groupBy) : view.groupBy;
-  const hasFilters = taskFilter !== 'all' || Boolean(view.project);
+  const hasFilters = taskFilter !== 'all' || Boolean(view.project) || botFilter.length > 0;
   // In List layout with Display set to "No grouping", an active filter label
   // still presents a single collapsible classification bar above matching tasks.
   // When Display already specifies grouping, keep it as-is to avoid duplicate bars.
@@ -163,15 +168,19 @@ export function computeTasksFilterModel({
         ? 'state'
         : view.project
           ? 'project'
-          : 'none'
+          : botFilter.length ? 'bot' : 'none'
       : baseGroupBy;
   const effectiveSubGroupBy: SidebarGroupBy = baseGroupBy === 'none' ? 'none' : view.subGroupBy;
+  const byBot = groupBy === 'bot' || effectiveSubGroupBy === 'bot';
+  const usesOwners = byBot || botFilter.length > 0;
+  const owner = (session: SessionView) => botIndex?.botOf(session)?.id ?? null;
   const byTime = (left: SessionView, right: SessionView) =>
     sessionSortTime(right, view.sortBy) - sessionSortTime(left, view.sortBy);
   // A chat nothing has been sent from is not a task yet: it shows on screen,
   // not in any list. New Task goes back to it (openDraftSession).
   const allSessions = Object.values(sessions).filter(
-    (session) => !session.hiddenFromThreads && session.id !== mainBotSessionId && session.scope !== 'dm' && !session.isDraft
+    (session) => !session.hiddenFromThreads && session.id !== mainBotSessionId && session.scope !== 'dm' && !session.isDraft &&
+      !(usesOwners && botIndex?.conversations.has(session.id))
   );
   const statusSessions = allSessions.filter((session) => {
     const archived = Boolean(organization.sessions[session.id]?.archived);
@@ -182,15 +191,24 @@ export function computeTasksFilterModel({
   const archivedCount = allSessions.filter((session) => organization.sessions[session.id]?.archived).length;
 
   const nestAndClassify = (input: SessionView[]) => {
+    // A handoff starts a new branch. Keep descendants together only within
+    // the same owner's visible set, even if the original root was filtered out.
+    const nest = !isBoard && groupBy !== 'date';
+    const listedIds = new Set(input.map((task) => task.id));
+    let parents = subSessionParentMap;
+    if (usesOwners && (nest || !view.showSubSessions)) {
+      parents = new Map([...subSessionParentMap].filter(([child, parent]) =>
+        listedIds.has(child) && listedIds.has(parent) && owner(sessions[child]) === owner(sessions[parent])
+      ));
+    }
     const subMap = new Map<string, SessionView[]>();
     let list = input;
-    if (!isBoard && groupBy !== 'date') {
-      const listedIds = new Set(list.map((session) => session.id));
+    if (nest) {
       const nested = new Set<string>();
       for (const session of list) {
-        const root = rootSessionOf(subSessionParentMap, session.id);
-        if (!root || !listedIds.has(root)) continue;
-        if (groupBy === 'project' && getSessionProjectPath(session) !== getSessionProjectPath(sessions[root])) continue;
+        const root = rootSessionOf(parents, session.id);
+        if (!root || root === session.id || !listedIds.has(root)) continue;
+        if ((groupBy === 'project' || (byBot && effectiveSubGroupBy === 'project')) && getSessionProjectPath(session) !== getSessionProjectPath(sessions[root])) continue;
         nested.add(session.id);
         subMap.set(root, [...(subMap.get(root) ?? []), session]);
       }
@@ -200,7 +218,7 @@ export function computeTasksFilterModel({
       list = list.filter((session) => !nested.has(session.id));
     }
     if (!view.showSubSessions) {
-      list = list.filter((session) => !rootSessionOf(subSessionParentMap, session.id));
+      list = list.filter((session) => !rootSessionOf(parents, session.id));
     }
     const rowStates = new Map<string, SidebarSessionState | null>();
     for (const session of list) {
@@ -217,21 +235,25 @@ export function computeTasksFilterModel({
   };
 
   const unfiltered = nestAndClassify(statusSessions);
-  const projectScoped = view.project
-    ? nestAndClassify(statusSessions.filter((session) => getSessionProjectPath(session) === view.project))
+  const selectedBots = new Set(botFilter);
+  const scoped = view.project || selectedBots.size
+    ? nestAndClassify(statusSessions.filter((session) =>
+        (!view.project || getSessionProjectPath(session) === view.project) &&
+        (!selectedBots.size || selectedBots.has(owner(session)))
+      ))
     : unfiltered;
 
   const stateCounts: TaskStateCounts = { 'needs-input': 0, running: 0, review: 0, completed: 0 };
-  for (const session of projectScoped.rows) {
-    const state = projectScoped.rowStates.get(session.id);
+  for (const session of scoped.rows) {
+    const state = scoped.rowStates.get(session.id);
     if (state) stateCounts[state] += 1;
   }
-  const allStateCount = projectScoped.rows.length;
+  const allStateCount = scoped.rows.length;
 
-  const { rowStates, subSessionsByRoot } = projectScoped;
+  const { rowStates, subSessionsByRoot } = scoped;
   const sessionList = taskFilter === 'all'
-    ? projectScoped.rows
-    : projectScoped.rows.filter((session) => rowStates.get(session.id) === taskFilter);
+    ? scoped.rows
+    : scoped.rows.filter((session) => rowStates.get(session.id) === taskFilter);
 
   const stateRank = (session: SessionView, states: Map<string, SidebarSessionState | null>) =>
     SIDEBAR_STATE_ORDER.indexOf(states.get(session.id) as SidebarSessionState);
@@ -239,9 +261,12 @@ export function computeTasksFilterModel({
     view.sortBy === 'state'
       ? (left: SessionView, right: SessionView) => stateRank(left, states) - stateRank(right, states) || byTime(left, right)
       : byTime;
-  const byListOrder = orderWith(rowStates);
+  const sorted = orderWith(rowStates);
+  const byListOrder = byBot
+    ? (a: SessionView, b: SessionView) => Number(!!b.pinned) - Number(!!a.pinned) || sorted(a, b)
+    : sorted;
 
-  const usesSections = !isBoard && (baseGroupBy === 'project' || (baseGroupBy === 'none' && !hasFilters));
+  const usesSections = !isBoard && !byBot && (baseGroupBy === 'project' || (baseGroupBy === 'none' && !hasFilters));
   const sectionGroups = usesSections
     ? organization.sections.map((section) => ({
         ...section,
@@ -268,6 +293,8 @@ export function computeTasksFilterModel({
       const pr = primaryPullRequest(prsBySession[task.id]);
       return pr ? pullRequestStatus(pr) : null;
     },
+    botOf: botIndex?.botOf,
+    includeBots: !hasFilters && view.status === 'active' ? botIndex?.bots : undefined,
     providerLabel: (provider: AgentProvider) => PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider,
     showEmptyGroups: baseGroupBy === 'none' ? false : view.showEmptyGroups,
   });
@@ -295,8 +322,6 @@ export function computeTasksFilterModel({
     }
   }
 
-  const hiddenByFilters = hasFilters ? Math.max(0, unfiltered.rows.length - sessionList.length) : 0;
-
   return {
     effectiveGroupBy: groupBy,
     pinnedSessions,
@@ -308,7 +333,6 @@ export function computeTasksFilterModel({
     stateCounts,
     allStateCount,
     unfilteredGroupTotals,
-    hiddenByFilters,
   };
 }
 
@@ -344,15 +368,21 @@ export function TasksView() {
   const dismissedWaits = useSidebarViewStore((state) => state.dismissedWaits);
   const foldSubSessions = useSidebarViewStore((state) => state.foldSubSessions);
   const isBoard = view.layout === 'board';
-  const activeFilterCount = (taskFilter !== 'all' ? 1 : 0) + (view.project ? 1 : 0);
-  const botForRow = useTaskListBots(!isBoard && view.properties.includes('agent'), followUpProposals, subSessionParentMap);
+  const botFilter = useSidebarViewStore((state) => state.botFilter);
+  const botIndex = useTaskListBots(followUpProposals, subSessionParentMap);
+  const activeFilterCount = botFilter.length + (taskFilter !== 'all' ? 1 : 0) + (view.project ? 1 : 0);
   const hasFilters = activeFilterCount > 0;
+  const currentProject = useAppStore((state) => state.projectCwd);
+  const [draftTarget, setDraftTarget] = useState<BotTaskTarget | null>(null);
+  // Only the visible project group or filter scopes a Bot task. The composer
+  // can still point at a previous project after the filter has been cleared.
+  const projectForBot = (group: TaskGroup, parent?: TaskGroup) => {
+    if (parent?.key === 'no-project') return null;
+    // No Bot still opens the regular composer.
+    return parent?.path ?? view.project ?? (group.bot === null ? currentProject ?? null : null);
+  };
   const [headerFilterOpen, setHeaderFilterOpen] = useState(false);
   const [inlineFilterOpen, setInlineFilterOpen] = useState(false);
-
-  useEffect(() => {
-    if (!hasFilters && inlineFilterOpen) setInlineFilterOpen(false);
-  }, [hasFilters, inlineFilterOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -391,7 +421,6 @@ export function TasksView() {
     stateCounts,
     allStateCount,
     unfilteredGroupTotals,
-    hiddenByFilters,
   } = useMemo(
     () =>
       computeTasksFilterModel({
@@ -403,6 +432,8 @@ export function TasksView() {
         sources,
         view,
         taskFilter,
+        botIndex,
+        botFilter,
       }),
     [
       subSessionParentMap,
@@ -412,6 +443,8 @@ export function TasksView() {
       prsBySession,
       sources,
       taskFilter,
+      botIndex,
+      botFilter,
       view,
     ]
   );
@@ -471,12 +504,13 @@ export function TasksView() {
     );
   };
   // Grouped by project, or inside one, its name would only repeat.
-  const showProject = !view.project && groupBy !== 'project' && view.subGroupBy !== 'project' && view.properties.includes('project');
+  const projectSubgroups = (isBoard || view.groupBy !== 'none') && view.subGroupBy === 'project';
+  const showProject = !view.project && groupBy !== 'project' && !projectSubgroups && view.properties.includes('project');
   const renderSession = (session: SessionView, key = session.id) =>
     withSubSessions(session, 0, key, (row, rowDepth, nest) => (
       <SessionItem
         session={row}
-        bot={botForRow?.(row)}
+        bot={botIndex.botOf(row)}
         state={taskStateOf(row, sources)}
         naturalState={naturalTaskStateOf(row, sources)}
         depth={rowDepth}
@@ -502,7 +536,7 @@ export function TasksView() {
       variant="card"
     />
   );
-  const plainHeaderClass = 'mb-1 flex h-7 w-full items-center gap-1.5 px-3 text-left text-[13px] font-normal text-[var(--text-muted)]';
+  const plainHeaderClass = 'mb-1 flex h-8 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--text-secondary)]';
   const editSection = async (id: string, name: string, remove = false) => {
     try {
       if (remove) {
@@ -516,10 +550,17 @@ export function TasksView() {
     } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
   };
 
-  const listEmpty = listed === 0 && !groups.some((group) => group.state);
+  const listEmpty = listed === 0 && !groups.some((group) => group.state || group.bot);
   // Filters that match nothing leave one line, in the list and on the board:
   // no groups, sections or columns over nothing, and no Archived entry under it.
   const filteredEmpty = hasFilters && listed === 0;
+
+  const boardHeading = (group: TaskGroup, total?: number, parent?: TaskGroup) => {
+    const count = <TaskGroupCount count={group.tasks.length} total={total} />;
+    return group.bot !== undefined
+      ? <TaskBotGroup group={group} count={count} project={projectForBot(group, parent)} onNew={setDraftTarget} />
+      : <><TaskGroupMark group={group} /><span className="min-w-0 truncate">{group.label}</span>{count}</>;
+  };
 
   const renderListGroup = (group: TaskGroup) => {
     if (groupBy === 'none') return group.tasks.length ? <section key={group.key} className="mb-4">{group.tasks.map((task) => renderSession(task, `flat:${task.id}`))}</section> : null;
@@ -527,7 +568,10 @@ export function TasksView() {
     const totalCount = hasFilters ? unfilteredGroupTotals.get(group.key) : undefined;
     return (
       <section key={group.key} className="mb-3" data-sidebar-state={group.state} data-task-group={group.key}>
-        <TaskGroupHeader group={group} totalCount={totalCount} expanded={expanded} onToggle={() => toggleGroupExpanded(group.key)} />
+        <TaskGroupHeader
+          group={group} totalCount={totalCount} expanded={expanded} onToggle={() => toggleGroupExpanded(group.key)}
+          project={projectForBot(group)} onNew={setDraftTarget}
+        />
         {expanded
           ? group.subgroups
             ? group.subgroups.map((subgroup) => {
@@ -536,7 +580,10 @@ export function TasksView() {
                 const subTotalCount = hasFilters ? unfilteredGroupTotals.get(subKey) : undefined;
                 return (
                   <div key={subKey} data-task-subgroup={subKey}>
-                    <TaskGroupHeader group={subgroup} totalCount={subTotalCount} expanded={subExpanded} onToggle={() => toggleGroupExpanded(subKey)} nested />
+                    <TaskGroupHeader
+                      group={subgroup} totalCount={subTotalCount} expanded={subExpanded} onToggle={() => toggleGroupExpanded(subKey)}
+                      project={projectForBot(subgroup, group)} onNew={setDraftTarget} nested
+                    />
                     {subExpanded ? subgroup.tasks.map((task) => renderSession(task, `${subKey}:${task.id}`)) : null}
                   </div>
                 );
@@ -581,6 +628,7 @@ export function TasksView() {
     >
       {/* A list to pick from, as the sidebar is: dragging across it or ⌘A selects no text. */}
       <div className="flex min-h-0 flex-1 select-none flex-col" data-tasks-view>
+        {draftTarget && <BotTaskDialog target={draftTarget} onClose={() => setDraftTarget(null)} />}
         <TaskActiveFilterBar
           inlineAddOpen={inlineFilterOpen}
           onInlineAddOpenChange={(next) => {
@@ -604,9 +652,7 @@ export function TasksView() {
                   data-task-column={group.key}
                 >
                   <h2 className="flex h-9 flex-shrink-0 items-center gap-2 px-2 text-[13px] font-normal text-[var(--text-primary)]" title={group.path}>
-                    <TaskGroupMark group={group} />
-                    <span className="min-w-0 truncate">{group.label}</span>
-                    <TaskGroupCount count={group.tasks.length} total={totalCount} />
+                    {boardHeading(group, totalCount)}
                   </h2>
                   <div className="sidebar-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
                     {group.subgroups
@@ -616,9 +662,7 @@ export function TasksView() {
                           return (
                             <Fragment key={subgroup.key}>
                               <div className="flex h-7 flex-shrink-0 items-center gap-1.5 px-2 text-[12px] text-[var(--text-muted)]" data-task-subgroup={subKey}>
-                                <TaskGroupMark group={subgroup} />
-                                <span className="min-w-0 truncate">{subgroup.label}</span>
-                                <TaskGroupCount count={subgroup.tasks.length} total={subTotalCount} />
+                                {boardHeading(subgroup, subTotalCount, group)}
                               </div>
                               {subgroup.tasks.map(renderCard)}
                             </Fragment>
@@ -631,17 +675,20 @@ export function TasksView() {
             })}
           </div>
         ) : (
-          <div className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-6 pt-2" data-task-list>
+          <div className="sidebar-scrollbar @container/tasks min-h-0 flex-1 scroll-pt-10 overflow-y-auto px-2 pb-6 pt-2" data-task-list>
             {pinnedSessions.length > 0 && (
               <section className="mb-4">
-                <div className={plainHeaderClass}>Pinned</div>
+                <div className={plainHeaderClass}>Pinned <TaskGroupCount list count={pinnedSessions.length} /></div>
                 {pinnedSessions.map((session) => renderSession(session, `pinned:${session.id}`))}
               </section>
             )}
             {(filteredEmpty ? [] : sectionGroups).filter(group => taskFilter === 'all' || group.sessions.length > 0).map(group => (
               <section key={group.id} className="mb-4">
-                <div className="group/section mb-1 flex items-center px-3 text-[13px] text-[var(--text-muted)]">
-                  <button className="min-w-0 flex-1 truncate text-left" aria-expanded={isExpanded(group.id)} onClick={() => toggleGroupExpanded(group.id)}>{group.name}</button>
+                <div className={`group/section ${plainHeaderClass}`}>
+                  <button className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={isExpanded(group.id)} onClick={() => toggleGroupExpanded(group.id)}>
+                    <span className="truncate">{group.name}</span>
+                    <TaskGroupCount list count={group.sessions.length} />
+                  </button>
                   <DropdownMenu>
                     <DropdownMenuTrigger render={<button aria-label={`Manage ${group.name}`} className="flex h-6 w-6 items-center justify-center opacity-0 group-hover/section:opacity-100 focus:opacity-100"><MoreHorizontal className="h-3.5 w-3.5" /></button>} />
                     <DropdownMenuContent align="end">
@@ -667,23 +714,6 @@ export function TasksView() {
               )
             ) : null}
 
-            {hasFilters && listed > 0 && hiddenByFilters > 0 ? (
-              <div className="mt-4 flex items-center justify-center gap-2.5 py-1 text-[12px] text-[var(--text-muted)]" data-task-hidden-footer>
-                <span className="tabular-nums">
-                  {hiddenByFilters === 1 ? '1 task hidden by filters' : `${hiddenByFilters} tasks hidden by filters`}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleClearFilters}
-                  className="no-drag inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)]"
-                  data-task-hidden-clear
-                >
-                  <span>Clear filters</span>
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ) : null}
-
             {/* 归档入口留在列表底部：点一下就是 Status → Archived，不必先找到视图菜单 */}
             {view.status === 'archived' || (view.status === 'active' && archivedCount > 0 && !filteredEmpty) ? (
               <button
@@ -701,16 +731,17 @@ export function TasksView() {
   );
 }
 
-export function TaskGroupCount({ count, total }: { count: number; total?: number }) {
+export function TaskGroupCount({ count, total, list = false }: { count: number; total?: number; list?: boolean }) {
+  const style = list ? 'shrink-0 text-[13px] text-[var(--text-secondary)]' : 'shrink-0 text-[12px] text-[var(--text-muted)]';
   if (total !== undefined && total !== count) {
     return (
-      <span className="text-[12px] tabular-nums" data-group-count-ratio>
+      <span className={`tabular-nums ${style}`} data-group-count-ratio>
         <span className="font-medium text-[var(--text-primary)]">{count}</span>
         <span className="text-[var(--text-muted)]"> / {total}</span>
       </span>
     );
   }
-  return <span className="text-[12px] tabular-nums text-[var(--text-muted)]">{count}</span>;
+  return <span className={`tabular-nums ${style}`}>{count}</span>;
 }
 
 function TaskGroupMark({ group }: { group: TaskGroup }) {
@@ -725,29 +756,42 @@ function TaskGroupMark({ group }: { group: TaskGroup }) {
 }
 
 /** A group's bar, folding what is under it; a subgroup's is a quieter line. */
-function TaskGroupHeader({ group, totalCount, expanded, onToggle, nested = false }: {
+function TaskGroupHeader({ group, totalCount, expanded, onToggle, nested = false, project, onNew }: {
+  project: string | null;
+  onNew: (target: BotTaskTarget) => void;
   group: TaskGroup;
   totalCount?: number;
   expanded: boolean;
   onToggle: () => void;
   nested?: boolean;
 }) {
+  const className = `flex w-full items-center gap-2 text-left text-[13px] transition-colors ${
+    nested
+      ? 'mt-1 h-8 px-3 text-[var(--text-secondary)]'
+      : 'sticky -top-2 z-10 mb-1 h-9 rounded-lg bg-[color-mix(in_srgb,var(--text-primary)_5%,var(--bg-primary))] px-3 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,var(--bg-primary))]'
+  }`;
+  if (group.bot !== undefined) {
+    return (
+      <div className={className}>
+        <TaskBotGroup
+          group={group} project={project} onNew={onNew} expanded={expanded} onToggle={onToggle}
+          count={<TaskGroupCount list count={group.tasks.length} total={totalCount} />}
+        />
+      </div>
+    );
+  }
   return (
     <button
       type="button"
-      className={`flex w-full items-center gap-2 text-left text-[13px] ${
-        nested
-          ? 'mt-1 h-8 px-3 text-[var(--text-secondary)]'
-          : 'mb-1 h-9 rounded-lg bg-[var(--sidebar-item-hover)] px-2.5 text-[var(--text-primary)]'
-      }`}
+      className={className}
       aria-expanded={expanded}
       onClick={onToggle}
       title={group.path}
     >
       <ChevronRight className={`h-3.5 w-3.5 flex-shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
       <TaskGroupMark group={group} />
-      <span className="min-w-0 truncate">{group.label}</span>
-      <TaskGroupCount count={group.tasks.length} total={totalCount} />
+      <span className="min-w-0 truncate font-medium">{group.label}</span>
+      <TaskGroupCount list count={group.tasks.length} total={totalCount} />
     </button>
   );
 }
@@ -847,15 +891,25 @@ const SessionItem = memo(function SessionItem({
   ) : null;
   const worktreeMarks = (
     <SessionWorktreeMarks
+      listRow={!isCard}
       worktreeAction={worktreeAction}
       pullRequests={pullRequests}
       onPullRequestsOpenChange={setPullRequestsOpen}
     />
   );
-  // Only cards name the project; a list row leaves it to the hover card.
-  const projectPill = isCard && showProject && projectPath && !session.isChat ? <ProjectChip path={projectPath} /> : null;
+  const projectPill = showProject && projectPath && !session.isChat ? (
+    isCard ? <ProjectChip path={projectPath} /> : (
+      <span
+        data-task-project
+        className="hidden h-6 max-w-[clamp(76px,16cqi,180px)] shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] px-2 text-[12px] text-[var(--text-secondary)] @min-[440px]/tasks:inline-flex"
+      >
+        <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate">{getProjectLabel(projectPath)}</span>
+      </span>
+    )
+  ) : null;
   const agent = bot && PROVIDERS.find((entry) => entry.id === session.provider);
-  const providerMark = !properties.includes('agent') ? null : bot && agent ? (
+  const providerMark = !properties.includes('agent') ? null : hasTaskBotAvatar(bot) && agent ? (
     <TaskBotAvatar
       bot={bot}
       agent={agent}
@@ -880,6 +934,8 @@ const SessionItem = memo(function SessionItem({
     <SessionHoverCard
       session={session}
       disabled={menuOpen || pullRequestsOpen || avatarHovered}
+      listRow={!isCard}
+      detail={!isCard && attention ? attention : undefined}
       side={isCard ? 'right' : 'bottom'}
       sideOffset={isCard ? 8 : 2}
       trigger={
@@ -903,17 +959,17 @@ const SessionItem = memo(function SessionItem({
             }
           }}
           tabIndex={0}
-          className={`group/session relative cursor-pointer rounded-lg text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)] focus-visible:outline-none ${
+          className={`group/session relative cursor-pointer rounded-lg text-[var(--text-primary)] transition-colors duration-150 focus-visible:outline-none ${
             isCard
-              ? 'flex w-full flex-shrink-0 flex-col gap-2 border border-[var(--border)] p-3'
-              : 'flex h-11 items-center gap-3 px-3'
+              ? 'flex w-full flex-shrink-0 flex-col gap-2 border border-[var(--border)] p-3 hover:bg-[var(--sidebar-item-hover)] focus-visible:bg-[var(--sidebar-item-hover)]'
+              : 'flex h-11 items-center gap-1.5 px-3 hover:bg-[color-mix(in_srgb,var(--text-primary)_5%,transparent)] focus-visible:bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] @min-[520px]/tasks:gap-2.5'
           }`}
           style={isCard ? undefined : { marginLeft: `${depth * ROW_INDENT}px` }}
           onClick={() => openTask(session.id)}
         >
           {isCard ? (
             <>
-              <span className="flex items-start gap-2">
+              <span className="flex items-start gap-2 pr-5">
                 <span className="flex h-5 flex-shrink-0 items-center">
                   <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={attention?.tone === 'error'} />
                 </span>
@@ -939,52 +995,54 @@ const SessionItem = memo(function SessionItem({
           ) : (
             <>
               <TaskStatusMenu session={session} state={state} naturalState={naturalState} failed={attention?.tone === 'error'} />
-              <span className={`flex min-w-0 items-center gap-2 ${summary ? 'max-w-[60%] flex-shrink-0' : 'flex-1'}`}>
-                {session.titlePending ? (
-                  <TaskTitleLoading />
-                ) : (
-                  <ScrollingTitle title={session.title} className={`min-w-0 text-[13px] font-normal leading-[1.3] ${titleReveal}`} />
-                )}
-                {numberLabel && (
-                  // As the sidebar draws it (all its text is 13px): 4px after the title, which gives way so the number stays whole.
-                  <span data-task-row-number className="-ml-1 shrink-0 text-[13px] font-normal tabular-nums text-[var(--text-muted)]">
-                    {numberLabel}
-                  </span>
-                )}
-                {nest ? (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      nest.onToggle();
-                    }}
-                    className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
-                    aria-label={nest.expanded ? 'Hide sub-sessions' : 'Show sub-sessions'}
-                    aria-expanded={nest.expanded}
-                    title={nest.expanded ? 'Hide sub-sessions' : 'Show sub-sessions'}
-                  >
-                    <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${nest.expanded ? 'rotate-90' : ''}`} />
-                  </button>
-                ) : null}
-                {nest && !nest.expanded ? <SubSessionSummary nest={nest} /> : null}
-                {deviceMark}
-                {unreadDot}
+              {/* Keep a slot even when this device has no local task number. */}
+              <span className="w-[7ch] shrink-0 text-[12px] tabular-nums text-[var(--text-secondary)]" data-task-number-slot>
+                {numberLabel && <span data-task-row-number className="block truncate">{numberLabel}</span>}
               </span>
-              {summary ? (
-                <span className={`min-w-0 flex-1 truncate text-[13px] ${summaryClass}`} data-task-attention>
-                  {summary.text}
+              {/* Use the space left after metadata and nesting, not the window width. */}
+              <span className="@container/task-text min-w-0 flex-1">
+                <span className="flex flex-col @min-[500px]/task-text:flex-row @min-[500px]/task-text:items-center @min-[500px]/task-text:gap-3">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {session.titlePending ? (
+                      <TaskTitleLoading />
+                    ) : (
+                      <ScrollingTitle title={session.title} className={`min-w-0 text-[13px] font-medium leading-[18px] ${titleReveal}`} />
+                    )}
+                    {nest ? (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          nest.onToggle();
+                        }}
+                        className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+                        aria-label={nest.expanded ? 'Hide sub-sessions' : 'Show sub-sessions'}
+                        aria-expanded={nest.expanded}
+                        title={nest.expanded ? 'Hide sub-sessions' : 'Show sub-sessions'}
+                      >
+                        <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${nest.expanded ? 'rotate-90' : ''}`} />
+                      </button>
+                    ) : null}
+                    {nest && !nest.expanded ? <SubSessionSummary nest={nest} /> : null}
+                    {deviceMark}
+                    {unreadDot}
+                  </span>
+                  {summary ? (
+                    <span className={`shrink-0 truncate text-[12px] leading-4 @min-[500px]/task-text:max-w-[45%] ${summaryClass}`} data-task-attention>
+                      {summary.text}
+                    </span>
+                  ) : null}
                 </span>
-              ) : null}
-              <span className="flex flex-shrink-0 items-center gap-3">
-                {pin}
-                {worktreeMarks}
-                {providerMark}
-                {date ? (
-                  <span className="w-14 flex-shrink-0 whitespace-nowrap text-right text-[13px] tabular-nums text-[var(--text-secondary)]" data-task-date>
-                    {date}
-                  </span>
-                ) : null}
               </span>
+              {pin}
+              {projectPill}
+              {worktreeMarks}
+              {providerMark}
+              {date && (
+                <span className="hidden w-14 shrink-0 whitespace-nowrap text-right text-[12px] tabular-nums text-[var(--text-secondary)] @min-[500px]/tasks:block" data-task-date>
+                  {date}
+                </span>
+              )}
             </>
           )}
         </div>
