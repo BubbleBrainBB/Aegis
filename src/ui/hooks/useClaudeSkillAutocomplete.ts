@@ -118,6 +118,7 @@ export function useComposerCapabilityMenu({
   );
   const kimiSlashSkills = provider === 'kimi' ? providerSlashSkills : EMPTY_SKILLS;
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
     if (!enabled || !enableSkills || provider !== 'claude') {
@@ -265,6 +266,7 @@ export function useComposerCapabilityMenu({
 
   useEffect(() => {
     setSelectedIndex(0);
+    setDismissed(false);
   }, [query, triggerKind]);
 
   useEffect(() => {
@@ -282,6 +284,7 @@ export function useComposerCapabilityMenu({
   // failure ("/rewind" typed in full showed nothing at all).
   const hasSlashQuery =
     enabled &&
+    !dismissed &&
     composerTrigger !== null &&
     !selectedSkillState &&
     (!selectedCommandState || composerTrigger.kind === 'slash-command');
@@ -379,6 +382,7 @@ export function useComposerCapabilityMenu({
 
   return {
     hasSlashQuery,
+    dismiss: () => setDismissed(true),
     composerTrigger,
     composerTriggerKind: triggerKind,
     menuTitle:

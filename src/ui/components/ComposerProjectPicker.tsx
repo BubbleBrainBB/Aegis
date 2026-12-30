@@ -7,13 +7,14 @@ import { useRemoteHosts } from '../hooks/useRemoteHosts';
 import { parseRemoteProjectPath } from '../../shared/remote/remote-path';
 import { ChevronDown, Folder, Plus, Search, X } from './icons';
 
-export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabled = false, projectName: label }: {
+export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabled = false, projectName: label, side = 'top' }: {
   cwd: string;
   onSelect: (cwd: string) => void;
   /** Offers "No project": the conversation becomes a chat with a folder of its own. */
   onSelectNoProject?: () => void;
   disabled?: boolean;
   projectName?: string;
+  side?: 'top' | 'bottom';
 }) {
   const sessions = useAppStore((state) => state.sessions);
   const [open, setOpen] = useState(false);
@@ -81,7 +82,7 @@ export function ComposerProjectPicker({ cwd, onSelect, onSelectNoProject, disabl
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Positioner side="top" align="start" sideOffset={8} className="z-[9999]">
+          <Popover.Positioner side={side} align="start" sideOffset={8} className="z-[9999]">
             <Popover.Popup initialFocus={searchRef} aria-label="Switch project" className="popover-surface aegis-composer-project-menu w-[264px] max-w-[calc(100vw-32px)] p-1 text-left font-normal tracking-normal">
               <Command shouldFilter={false} label="Projects" defaultValue={noProject ? '__no_project__' : undefined}>
                 <div className="flex items-center gap-2 border-b border-[var(--border)] px-2.5 pb-2 pt-1.5">
