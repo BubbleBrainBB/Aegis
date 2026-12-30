@@ -1,5 +1,4 @@
-import { useCallback, useState, type RefObject } from "react";
-import { DockSnapTargets, useDockDrag, type DockCorner as Corner } from "./DesignChrome";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { PromptInput } from "../PromptInput";
 import { ChatPane } from "../ChatPane";
 import { DockEnvironmentHub } from "../environment/EnvironmentHub";
@@ -14,7 +13,12 @@ import { DesignChatSwitcher } from "./DesignChatSwitcher";
 import type { CodexModelConfig } from "../../types";
 
 type DockMode = "composer" | "chat" | "pill";
+type Corner = "br" | "bl" | "tr" | "tl";
 const PREFS_KEY = "aegis.design.dock";
+const INSET = 16;
+/** Top corners sit below the canvas toolbars. */
+const TOP_INSET = 72;
+
 function loadPrefs(): { mode: DockMode; corner: Corner } {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
@@ -31,6 +35,11 @@ function savePrefs(prefs: { mode: DockMode; corner: Corner }) {
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch {}
 }
+const cornerStyle = (corner: Corner) => ({
+  ...(corner[0] === "b" ? { bottom: INSET } : { top: TOP_INSET }),
+  ...(corner[1] === "r" ? { right: INSET } : { left: INSET }),
+});
+
 /**
  * The design's conversation, floating over the canvas. By default only the
  * composer shows, with a status line for the run; "Show chat" lifts the
@@ -67,7 +76,42 @@ export function DesignAgentDock({
   // A new design has no chat to show yet.
   const shownMode: DockMode = waiting ? "chat" : isDraft && mode === "chat" ? "composer" : mode;
 
-  const { dock, drag, dragHandlers, position } = useDockDrag(stage, corner, (next) => update({ corner: next }));
+  const dock = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const startDrag = (event: ReactPointerEvent) => {
+    if (event.button !== 0 || !dock.current || !stage.current) return;
+    // The header's controls keep their clicks.
+    if ((event.target as Element).closest("button")) return;
+    const box = dock.current.getBoundingClientRect();
+    const host = stage.current.getBoundingClientRect();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({ x: box.left - host.left, y: box.top - host.top, dx: event.clientX - box.left, dy: event.clientY - box.top });
+    event.preventDefault();
+  };
+  const moveDrag = (event: ReactPointerEvent) => {
+    if (!drag || !stage.current) return;
+    const host = stage.current.getBoundingClientRect();
+    setDrag({ ...drag, x: event.clientX - host.left - drag.dx, y: event.clientY - host.top - drag.dy });
+  };
+  const endDrag = (event: ReactPointerEvent) => {
+    if (!drag || !stage.current || !dock.current) return;
+    const host = stage.current.getBoundingClientRect();
+    const box = dock.current.getBoundingClientRect();
+    const cx = box.left + box.width / 2 - host.left;
+    const cy = box.top + box.height / 2 - host.top;
+    update({ corner: `${cy > host.height / 2 ? "b" : "t"}${cx > host.width / 2 ? "r" : "l"}` as Corner });
+    setDrag(null);
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+  };
+  const dragHandlers = { onPointerDown: startDrag, onPointerMove: moveDrag, onPointerUp: endDrag, onPointerCancel: endDrag };
+  useEffect(() => {
+    if (!drag) return;
+    const cancel = (e: KeyboardEvent) => e.key === "Escape" && setDrag(null);
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [drag]);
+
+  const position = drag ? { left: drag.x, top: drag.y } : cornerStyle(corner);
   const openAsChat = () => {
     if (documentId) openDesign({ sessionId, documentId, where: "pane" });
   };
@@ -178,6 +222,17 @@ export function DesignAgentDock({
           </>
         )}
       </div>
+    </>
+  );
+}
+
+/** Where the dock can land: one dashed target per corner while dragging. */
+function DockSnapTargets() {
+  return (
+    <>
+      {(["tl", "tr", "bl", "br"] as Corner[]).map((corner) => (
+        <div key={corner} aria-hidden="true" className="design-dock-snap pointer-events-none absolute z-20" style={cornerStyle(corner)} />
+      ))}
     </>
   );
 }
