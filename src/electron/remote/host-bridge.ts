@@ -70,7 +70,7 @@ const PLAN_APPROVE = "Approve and execute";
 function received(message: RemoteMessage, id: string, device: string): StreamMessage {
   const raw = toMessage(message);
   // Never forward routing metadata asserted by another peer.
-  const { reportPictures: _, remotePictures: __, reportSources: ___, ...clean } = raw;
+  const { reportPictures: _, remotePictures: __, reportSources: ___, reportTasks: ____, ...clean } = raw;
   if (clean.type === "user_prompt" && clean.attachments?.length) {
     clean.attachments = clean.attachments.map(item => ({ ...item, remoteTaskId: id }));
   }

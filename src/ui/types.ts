@@ -209,6 +209,8 @@ export interface SessionStreamingState {
   isStreaming: boolean;
   text: string;
   thinking: string;
+  /** Last text block while its committed assistant message is in flight. */
+  pendingText?: string;
   /** Freeze this attempt until the provider resumes or the turn ends. */
   retry?: Extract<import('../shared/types').StreamMessage, { subtype: 'api_retry' }>;
 }
@@ -346,7 +348,7 @@ export type SessionRightPanelSnapshot = {
   tabs: ProjectUtilityPanelTarget[];
   activeTab: ProjectUtilityPanelTarget | null;
   hidden: boolean;
-  fullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'launcher' | null;
+  fullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'task' | 'launcher' | null;
   fileTabsByUtilityTab: Record<string, SessionRightPanelFileState>;
   reviewDiffSelection: ReviewDiffSelection | null;
 };
@@ -355,7 +357,7 @@ export type SessionRightPanelLiveFields = {
   rightUtilityTabs: ProjectUtilityPanelTarget[];
   activeRightUtilityTab: ProjectUtilityPanelTarget | null;
   rightUtilityPanelHidden: boolean;
-  rightPanelFullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'launcher' | null;
+  rightPanelFullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'task' | 'launcher' | null;
   projectTreeCollapsed: boolean;
   projectPanelView: ProjectPanelView;
   browserPanelOpen: boolean;
@@ -366,6 +368,7 @@ export type SessionRightPanelLiveFields = {
 export interface SessionView {
   /** Identity at hydration, before the sidebar loads. Only a bot's own conversation has one. */
   botConversationId?: string;
+  replyBot?: import('../shared/types').SessionInfo['replyBot'];
   id: string;
   /** The short number the task is named by (#128); only tasks on this Mac have one. */
   number?: number;
@@ -529,7 +532,7 @@ export interface AppState {
   clearRightUtilityInstantReveal: () => void;
   reviewDiffSelection: ReviewDiffSelection | null;
   browserPanelOpen: boolean;
-  rightPanelFullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'launcher' | null;
+  rightPanelFullscreen: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'task' | 'launcher' | null;
   /**
    * While the right panel is fullscreen, the main session is its first tab:
    * true when that tab is the one showing. Any panel tab taking focus clears it.
@@ -715,7 +718,7 @@ export interface AppActions {
     fileState: SessionRightPanelFileState
   ) => void;
   setBrowserPanelOpen: (open: boolean) => void;
-  setRightPanelFullscreen: (target: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'launcher' | null) => void;
+  setRightPanelFullscreen: (target: 'browser' | 'files' | 'review' | 'images' | 'design' | 'terminal' | 'task' | 'launcher' | null) => void;
   setRightPanelFullscreenChat: (active: boolean) => void;
   applyUiResumeState: (state: import('../shared/types').UiResumeState | null) => void;
   clearGlobalError: () => void;

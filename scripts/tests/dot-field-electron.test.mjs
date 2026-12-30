@@ -98,23 +98,7 @@ app.whenReady().then(async()=>{
   await js('qa.app.setState({mainBotSessionId:"s1"})');await delay(200);
   assert.equal(await js('!!document.querySelector("[data-session-tasks-crumb]")'),false,'the main bot is not a task in a list');
   assert.equal(await rowLine(),false,'nor has the main bot');
-  assert.equal(await js('('+function mainBotTitleLayout(){
-    const row=document.querySelector('[data-main-titlebar]');
-    const sheet=row.nextElementSibling.getBoundingClientRect();
-    const anchor=row.querySelector('[data-main-bot-title]');
-    const faces=row.querySelectorAll('[data-bot-avatar]');
-    const names=row.querySelectorAll('button[aria-label^="Rename conversation"]');
-    if(!anchor||faces.length!==1||names.length!==1)return false;
-    // Measure resting layout geometry before any hover translate so a stray physical cursor cannot skew centering.
-    const box=anchor.getBoundingClientRect();
-    const face={left:box.left+faces[0].offsetLeft,width:faces[0].offsetWidth,bottom:box.top+faces[0].offsetTop+faces[0].offsetHeight};
-    const name=names[0].getBoundingClientRect();
-    const centered=rect=>Math.abs(rect.left+rect.width/2-(sheet.left+sheet.width/2))<1;
-    return centered(face)&&centered(name)&&face.bottom<=name.top&&name.bottom<=sheet.top;
-  }+')()'),true,'one avatar above the editable name, centered on the chat');
-  await click('[data-main-bot-title] button');
-  assert.equal(await js('document.activeElement.matches(\'[data-main-bot-title] input\')'),true,'clicking the centered name starts renaming');
-  await key('Escape');
+  assert.equal(await js('!!document.querySelector("[data-main-titlebar] [data-bot-avatar], [data-main-titlebar] [data-main-bot-title]")'),false,'manager signs replies instead of the title bar');
   await home(true);
   await until('!!document.querySelector(".aegis-sheet .aegis-new-thread-landing")','plain home landing');
   assert.equal(await rowLine(),false,'nor the new-task page');

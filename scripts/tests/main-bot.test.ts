@@ -76,7 +76,7 @@ function setup(prepare?: (db: MainBotDb) => void) {
     workflowRuns: [] as Array<{ id: string; revision?: number }>,
     /** Where a run stands now, when a test cares: a decision for another revision is refused. */
     workflowRevisions: new Map<string, number>(),
-    told: [] as Array<{ label: string; text: string }>,
+    told: [] as Array<{ label: string; text: string; tasks?: import('../../src/shared/types').ReportTask[] }>,
     /** What happens while the bot is being told, before its turn has begun. */
     whileTelling: null as null | (() => Promise<void>),
     replies: new Map<string, { asked: string | null; reply: string }>(),
@@ -209,9 +209,9 @@ function setup(prepare?: (db: MainBotDb) => void) {
         ofTask: (taskId: string) => world.assigned.find(([, task]) => task === taskId)?.[0] ?? null,
       };
     },
-    tellMain: async (label, text) => {
+    tellMain: async (label, text, _pictures, tasks) => {
       if (world.tellFails) return false;
-      world.told.push({ label, text });
+      world.told.push({ label, text, tasks });
       // Starting the bot's turn takes a moment, in which more can happen.
       await world.whileTelling?.();
       return true;
@@ -327,6 +327,7 @@ async function main() {
     world.replies.set(stopped.id, { asked: 'Fix the failing check', reply: 'gpt-5.2-codex hit its usage limit.' });
     await bot.onTaskTurnEnded(stopped.id, 'error', 'Usage limit reached.');
     assert.match(world.told.at(-1)!.text, /Report from "Fix the check"/);
+    assert.deepEqual(world.told.at(-1)?.tasks, [{sessionId: stopped.id, title: 'Fix the check', botId: 'bot-ada'}]);
     // Moved to another model after it reported: what that turn ran on is what counts.
     stopped.model = 'gpt-6';
     world.main.turn = { startedAt: now(), typed: false };
@@ -378,6 +379,8 @@ async function main() {
     assert.ok(await bot.deliver());
     world.main.turn = { startedAt: now(), typed: false };
     const count = world.starts.length;
+    assert.deepEqual(world.told.at(-1)?.tasks?.map(({ sessionId, botId }) => [sessionId, botId]),
+      [[docs, 'bot-cleo'], [notes, 'bot-rel'], [twin, 'bot-rel']], 'duplicate titles retain distinct report bindings');
     // Which one it follows is said, so another's report does not let the work move; a title two of them have is no answer.
     assert.match(error(await bot.startTask({ title: 'Retry docs', prompt: 'x', project: '/code/coworker', bot: 'Release' })), /reports from several tasks .*name the one this work follows in "follows", by its id/);
     assert.match(error(await bot.startTask({ title: 'Retry docs', prompt: 'x', project: '/code/coworker', bot: 'Release', follows: 'Docs' })), /The tasks that reported this turn/);

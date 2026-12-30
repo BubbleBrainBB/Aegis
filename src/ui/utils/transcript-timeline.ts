@@ -386,6 +386,7 @@ function turnHasUnresolvedToolUse(
 interface CollapseTurnOptions {
   activeTurnStartIndex?: number;
   sessionRunning?: boolean;
+  liveBotProse?: 'draft' | 'message';
   /** Timestamp of the user prompt that opened this turn, when available. */
   turnStartedAt?: number;
   /** This stretch of work starts at a prompt steered into the running turn. */
@@ -453,10 +454,24 @@ function collapseTurnWorkBeforeAnswer(
     !interruptedTurn &&
     (!activeRunningTurn || hasTurnResult(turnItems) || hasExplicitFinalAnswer);
 
+  // Show provisional Bot prose in the answer column without declaring a
+  // provider stop. A subsequent tool can still move it into the work trace.
+  const liveProse = options.trailingTurn && activeRunningTurn ? options.liveBotProse : undefined;
+  const inlineWork = answerItem?.type === 'message' ? answerItem.inlineWorkGroup : undefined;
+  const showAnswer = hasTerminalAnswer || (
+    liveProse === 'message' &&
+    answerSourceIndex === turnItems.length - 1 &&
+    answerItem?.type === 'message' &&
+    !inlineWork?.messages.some((message, i) =>
+      inlineWork.originalIndices[i] >= answerItem.originalIndex &&
+      hasWorkToolUseBlock(getMessageContentBlocks(message))
+    )
+  );
+
   // An answer the agent wrote before a bookkeeping call (report_status after
   // the reply, then a closing line) is still the answer: the texts read as one.
   let answerStartIndex = answerSourceIndex;
-  if (hasTerminalAnswer) {
+  if (showAnswer) {
     while (answerStartIndex > (options.previousPhaseItemCount ?? 0)) {
       const item = turnItems[answerStartIndex];
       const previous = turnItems[answerStartIndex - 1];
@@ -507,7 +522,7 @@ function collapseTurnWorkBeforeAnswer(
       continue;
     }
 
-    const answerHead = hasTerminalAnswer && index === answerStartIndex;
+    const answerHead = showAnswer && index === answerStartIndex;
     if (item.message.type === 'assistant' && !answerHead) {
       if (item.inlineWorkGroup) {
         workGroups.push(item.inlineWorkGroup);
@@ -547,7 +562,7 @@ function collapseTurnWorkBeforeAnswer(
       ? { ...combinedWorkGroup, durationMs: durationMs + (options.previousPhaseDurationMs ?? 0) }
       : combinedWorkGroup;
 
-  const activeWork = isActiveWorkGroup(completedWorkGroup, options) && !hasTerminalAnswer;
+  const activeWork = isActiveWorkGroup(completedWorkGroup, options) && !showAnswer && liveProse !== 'draft';
   const workItem: TranscriptTimelineItem = {
     type: 'work',
     group: completedWorkGroup,
@@ -558,7 +573,7 @@ function collapseTurnWorkBeforeAnswer(
     defaultExpanded: activeWork || interruptedTurn,
     canCollapse:
       !interruptedTurn &&
-      (hasTerminalAnswer || hasTurnResult(turnItems) || continued || options.unmarkedWokenTurn === true),
+      (showAnswer || liveProse === 'draft' || hasTurnResult(turnItems) || continued || options.unmarkedWokenTurn === true),
     disclosureResetKey: combinedWorkGroup.id,
   };
 
@@ -855,6 +870,8 @@ export function deriveTranscriptTimelineItems(
   options: {
     activeTurnStartIndex?: number;
     sessionRunning?: boolean;
+    /** Presentation only. A draft is below the timeline; a snapshot is already in it. */
+    liveBotProse?: 'draft' | 'message';
     /** The async question currently occupying the composer, if any. */
     displayedQuestionId?: string;
     /**

@@ -9,6 +9,7 @@ import { parseMainBotTaskResult } from '../../../shared/main-bot';
 import { isRemoteSessionId } from '../../../shared/session-links';
 import { useTaskStanding } from '../../hooks/useTaskStanding';
 import { useAppStore } from '../../store/useAppStore';
+import { useSessionOrganizationStore } from '../../store/useSessionOrganizationStore';
 import { useBotStore } from '../../store/useBotStore';
 import { BotAvatar } from '../bots/BotAvatar';
 import { cn } from '../../utils/cn';
@@ -129,7 +130,7 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
   // Waiting on the person: said in words on the chip, where the agent's name would be.
   const needsYou = state === 'needs-input' && !failed;
   const showing = useAppStore(
-    (state) => Boolean(sessionId) && !state.rightUtilityPanelHidden && state.activeRightUtilityTab === taskTab(sessionId)
+    (state) => Boolean(sessionId) && !state.rightUtilityPanelHidden && !state.rightPanelFullscreenChat && state.activeRightUtilityTab === taskTab(sessionId)
   );
   // The bot the task was given to: as Aegis keeps it, or by the name the call named until that is read.
   const bot = useBotStore((state) => {
@@ -141,6 +142,7 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
   const title = session?.title || result.title || field(input, 'title') || 'a task';
   const number = taskNumberLabel(session);
   const starting = !sessionId;
+  const unread = useSessionOrganizationStore(s => s.sessions[sessionId]?.unread);
   const standing = starting ? 'Starting' : label;
   const facts = [number, standing, bot?.name, result.agent, result.project, result.device].filter(Boolean).join(' · ');
   return (
@@ -174,6 +176,7 @@ export function MainBotTaskChip({ input, resultText }: { input: unknown; resultT
       ) : result.agent ? (
         <span className="flex-shrink-0 text-[var(--text-muted)]" data-main-bot-task-agent>{result.agent}</span>
       ) : null}
+      {unread && <span data-task-unread aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]" />}
     </button>
   );
 }
