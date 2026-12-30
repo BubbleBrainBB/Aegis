@@ -611,6 +611,24 @@ app.whenReady().then(async()=>{
     await until('qa.app.getState().rightPanelFullscreen===null',tab+' back from fullscreen');
   }
 
+  // Two designs of one conversation open as tabs, nothing picked: the composer goes by the design in front.
+  // A tab kept mounted behind another must not leave its own style on the conversation.
+  {
+    const focus=require(path.join(root,'dist-electron/electron/design/focus.js'));
+    const repo=require(path.join(root,'dist-electron/electron/design/service.js')).getDesignRepository();
+    focus.setDesignComposerPrefs('s1',{});
+    repo.update('s1',{documentId:atlas.id,operationId:'tab-style-a',operations:[{type:'system',system:'warm-paper',expectedRevision:repo.read('s1',atlas.id).revision}]});
+    const second=repo.create('s1','Second look','','tab-style-b',undefined,undefined,{system:'mint-fresh'});
+    const front=async(id,style,label)=>{
+      await js('qa.app.getState().setActiveRightUtilityTab('+JSON.stringify('design:'+id)+')');
+      await until('qa.design.getState().composer.s1?.styleId==='+JSON.stringify(style)+'&&qa.design.getState().composer.s1?.inherited===true',label);
+    };
+    await front(atlas.id,'warm-paper','the first design in front: its own style');
+    await front(second.id,'mint-fresh','the second design in front: its own style');
+    await front(atlas.id,'warm-paper','back on the first design: its style again, not the one of the tab behind it');
+    assert.equal(focus.getDesignComposerPrefs('s1').styleId,undefined,'none of this is saved as a pick');
+  }
+
   console.log(JSON.stringify({ok:true,errors:errors.filter(e=>!/No handler registered|Failed to load resource|Blocked script execution in 'about:srcdoc'/.test(e)).slice(0,6)}));app.exit(0);
  }catch(e){console.error(e);await shot('failure').catch(()=>{});console.log(JSON.stringify({errors:errors.slice(0,10)}));app.exit(1)}
 });

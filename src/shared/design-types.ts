@@ -479,7 +479,10 @@ export interface DesignAPI {
    * `styleId: null` says the user cleared the style; leaving it out says nothing was picked (the design's own applies).
    */
   composer(input: { sessionId: string; styleId?: string | null; variants?: number; templateId?: string }): Promise<void>;
-  /** The picks saved for a conversation, with the style that applies when none was picked (the design's own, or the project's). */
-  composerChoice?(input: { sessionId: string; documentId?: string }): Promise<DesignComposerState>;
+  /**
+   * The picks saved for a conversation, with the style that applies when none was picked (the design's own, or the project's).
+   * `cwd` is the project folder of a conversation that has not started yet.
+   */
+  composerChoice?(input: { sessionId: string; documentId?: string; cwd?: string }): Promise<DesignComposerState>;
   onChanged(callback: (event: DesignEvent) => void): () => void;
 }

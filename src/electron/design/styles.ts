@@ -1,3 +1,4 @@
+import { isAbsolute } from "path";
 import { getDesignComposerPrefs, getDesignTurnStyle, openDesignId, setDesignStyleResolver, setDesignTemplateNamer, setDesignTurnStyle } from "./focus";
 import { getDesignRepository } from "./service";
 import type { DesignStyleRef } from "../../shared/design-style-ref";
@@ -29,9 +30,20 @@ export function designProjectRoot(sessionId: string): string | null {
   return projectRoot(sessionId) || null;
 }
 
+/**
+ * Where a conversation that has no session yet (a draft) is going to work, as
+ * its composer or its first message says. Its project's design system has to
+ * resolve before the session exists: the first message can be sent with it.
+ */
+const draftRoots = new Map<string, string>();
+export function setDesignDraftRoot(sessionId: string, cwd: string | null | undefined) {
+  if (cwd && isAbsolute(cwd) && !projectRoot(sessionId)) draftRoots.set(sessionId, cwd);
+  else draftRoots.delete(sessionId);
+}
+
 /** The project's design system for a session (its folder, or a DESIGN.md). */
 function projectSystem(sessionId: string, cwdHint?: string): ProjectDesignSystem | null {
-  return readProjectDesignSystem(projectRoot(sessionId) || cwdHint);
+  return readProjectDesignSystem(projectRoot(sessionId) || cwdHint || draftRoots.get(sessionId));
 }
 
 /** How a built-in style differs on the web and on a phone, with the name of its example for each. */

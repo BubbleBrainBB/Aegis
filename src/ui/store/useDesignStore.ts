@@ -47,6 +47,8 @@ export const DEFAULT_COMPOSER_CHOICE: DesignComposerChoice = { variants: 1 };
 
 // Counts a conversation's local changes, so a saved choice read meanwhile never undoes a newer pick.
 const composerEdits = new Map<string, number>();
+/** The latest read of a conversation's saved choice: an older one that answers later is dropped. */
+const composerLoads = new Map<string, number>();
 
 /**
  * The style a message sent now goes with: what the design composer shows.
@@ -69,7 +71,7 @@ export const useDesignStore = create<{
    * or a restart what the agent gets. With nothing picked, the style is the
    * design's own.
    */
-  loadComposerChoice: (sessionId: string, documentId?: string) => Promise<void>;
+  loadComposerChoice: (sessionId: string, documentId?: string, cwd?: string | null) => Promise<void>;
   /** Every design, newest first (the Design section's library); null until loaded. */
   library: DesignSummary[] | null;
   refreshLibrary: () => Promise<void>;
@@ -100,12 +102,15 @@ export const useDesignStore = create<{
       ?.composer({ sessionId, styleId, variants: choice.variants, templateId: choice.templateId })
       .catch(() => {});
   },
-  loadComposerChoice: async (sessionId, documentId) => {
+  loadComposerChoice: async (sessionId, documentId, cwd) => {
     const read = window.electron.design?.composerChoice;
     if (!read) return;
     const edits = composerEdits.get(sessionId) ?? 0;
-    const saved = await read({ sessionId, ...(documentId ? { documentId } : {}) }).catch(() => null);
-    if (!saved || (composerEdits.get(sessionId) ?? 0) !== edits) return;
+    const load = (composerLoads.get(sessionId) ?? 0) + 1;
+    composerLoads.set(sessionId, load);
+    const saved = await read({ sessionId, ...(documentId ? { documentId } : {}), ...(cwd ? { cwd } : {}) }).catch(() => null);
+    // The user's own edit meanwhile, or a later read (another design came to the front), wins.
+    if (!saved || (composerEdits.get(sessionId) ?? 0) !== edits || composerLoads.get(sessionId) !== load) return;
     set((s) => ({ composer: { ...s.composer, [sessionId]: { ...saved, variants: saved.variants > 1 ? saved.variants : 1 } } }));
   },
   library: null,

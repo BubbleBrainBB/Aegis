@@ -357,11 +357,13 @@ function DesignPanelBody({ sessionId, documentId, hidden, chrome = "pane", toolb
   );
   const composerChoice = useDesignStore((s) => (sessionId ? s.composer[sessionId] : undefined));
   // With no style picked, the composer's style is the design's own: read it when the design, or the system it loads, changes.
+  // Only the design in front speaks for the conversation: a tab kept mounted behind another leaves the choice alone,
+  // and reads it again when it comes back to the front.
   const loadedSystem = doc?.id ? doc.system ?? null : undefined;
   useEffect(() => {
-    if (sessionId && loadedSystem !== undefined) void useDesignStore.getState().loadComposerChoice(sessionId, doc?.id);
+    if (sessionId && !hidden && loadedSystem !== undefined) void useDesignStore.getState().loadComposerChoice(sessionId, doc?.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, doc?.id, loadedSystem]);
+  }, [sessionId, hidden, doc?.id, loadedSystem]);
   const [compare, setCompare] = useState<{
     boardId: string;
     from: number;

@@ -221,6 +221,66 @@ try {
   assert.match(designContextText(inline.id), /<design_context>\nStyle guide: "Warm Paper"\. Read it with design_guide before drawing\.\n<\/design_context>/, 'the context of that turn names the style it was sent with');
   assert.equal((await composer(inline.id)).styleName, 'Lavender Haze');
 
+  // ── 10. A message that never reaches the agent leaves the turn's style as it was. ──
+  const { getDesignTurnStyle } = require(path.join(root, 'dist-electron/electron/design/focus.js'));
+  const { effectiveDesignStyle, designStyleGuideFor } = require(path.join(root, 'dist-electron/electron/design/styles.js'));
+  const mint = { id: 'mint-fresh', name: 'Mint Fresh' };
+  assert.deepEqual(getDesignTurnStyle(other.id), mint, 'the turn in that conversation runs as Mint Fresh');
+  // Refused: steering is locked while a delegated agent works under a running turn.
+  const delegate = require(path.join(root, 'dist-electron/electron/libs/delegate-service.js'));
+  const delegating = delegate.hasActiveDelegationForParent;
+  delegate.hasActiveDelegationForParent = (id) => id === other.id;
+  store.updateSessionStatus(other.id, 'running');
+  const refusedFrom = events.length;
+  const agentHad = sentToAgent().length;
+  try {
+    await send({ type: 'session.continue', payload: { sessionId: other.id, prompt: 'Use this style instead', provider: 'antigravity', designStyle: lavender } });
+    await until(() => events.slice(refusedFrom).some((event) => event.type === 'runner.error' && /Steering is locked/.test(event.payload.message)), 'the message was refused');
+  } finally {
+    delegate.hasActiveDelegationForParent = delegating;
+    store.updateSessionStatus(other.id, 'completed');
+  }
+  assert.equal(sentToAgent().length, agentHad, 'the agent never got it');
+  assert.deepEqual(getDesignTurnStyle(other.id), mint, 'a refused message does not change the style of the turn that is running');
+  assert.equal(effectiveDesignStyle(other.id)?.id, 'mint-fresh', 'so design_guide and new designs still go by it');
+  assert.equal(records(other.id).length, 2, 'and nothing was recorded for it');
+  // Answered by the app itself (/cost): the same holds.
+  const localFrom = events.length;
+  await send({ type: 'session.continue', payload: { sessionId: other.id, prompt: '/cost', provider: 'antigravity', designStyle: lavender } });
+  await until(() => events.slice(localFrom).some((event) => event.type === 'stream.user_prompt' && event.payload.prompt === '/cost'), 'the app answered /cost itself');
+  assert.equal(sentToAgent().length, agentHad);
+  assert.deepEqual(getDesignTurnStyle(other.id), mint);
+
+  // ── 11. A new design in a project with its own design system: "This project" holds from the first message. ──
+  const styled = path.join(tmp, 'styled-project');
+  mkdirSync(styled, { recursive: true });
+  writeFileSync(path.join(styled, 'DESIGN.md'), '# Harbor\n\nInk on fog. Headlines in a slab serif, one teal accent.\n');
+  // A draft has no session yet: its composer names the folder, and the project's own style is what applies.
+  const draft2 = 'draft-design-2';
+  const inherited = await invoke('design:composerChoice', { sessionId: draft2, cwd: styled });
+  assert.equal(inherited.styleId, 'project', "the project's own style applies to a new design there");
+  assert.equal(inherited.inherited, true);
+  await pick(draft2, 'project');
+  const pickedOwn = await composer(draft2);
+  assert.equal(pickedOwn.styleId, 'project', 'picked, it still shows');
+  assert.equal(pickedOwn.inherited, undefined);
+  const own = { id: 'project', name: pickedOwn.styleName };
+  // Sent from a draft whose folder only the message names (nothing asked about it before).
+  const draft3 = 'draft-design-3';
+  await pick(draft3, 'project');
+  await send({
+    type: 'session.start',
+    payload: { title: 'Harbor', prompt: 'Design the Harbor home page', cwd: styled, provider: 'antigravity', startId: 'start-2', draftSessionId: draft3, skipTitleGeneration: true, designStyle: own, antigravityPermissionMode: 'accept-edits', antigravityThoughtLevel: 'low' },
+  });
+  const harbor = await until(() => store.listSessions().find((row) => row.cwd === styled), 'the Harbor task exists');
+  await until(() => sentToAgent().length === agentHad + 1, 'agy got the Harbor message');
+  await idle(harbor.id);
+  assert.deepEqual(records(harbor.id), [own], "the first message is recorded with the project's style, not as sent with none");
+  assert.match(agentStyle() ?? '', /^This project/, 'the agent is told it');
+  assert.equal(effectiveDesignStyle(harbor.id)?.id, 'project', 'the turn runs with it');
+  assert.match(designStyleGuideFor(harbor.id)?.text ?? '', /Ink on fog/, "and design_guide hands over the project's written guide");
+  assert.equal((await composer(harbor.id)).styleId, 'project', "the draft's pick is the conversation's now");
+
   passed = true;
   console.log('design-style-turn: ok');
 } catch (failure) {
