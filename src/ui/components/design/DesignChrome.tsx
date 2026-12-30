@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Rect } from "./canvas-geometry";
 
@@ -94,11 +94,11 @@ export function DesignToolButton({ title, children, className = "", ...props }: 
       <span className="design-button-paint" aria-hidden="true" />
       <span className="design-button-content">{children}</span>
     </button>
-    {position && title && <DesignTooltip id={id} anchor={position}>{title}</DesignTooltip>}
+    {position && title && <DesignTooltip id={id} anchor={position} container={host.current?.closest("dialog")}>{title}</DesignTooltip>}
   </span>;
 }
 
-function DesignTooltip({ id, anchor, children }: { id: string; anchor: DOMRect; children: ReactNode }) {
+function DesignTooltip({ id, anchor, children, container }: { id: string; anchor: DOMRect; children: ReactNode; container?: Element | null }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number }>();
   useLayoutEffect(() => {
@@ -112,7 +112,7 @@ function DesignTooltip({ id, anchor, children }: { id: string; anchor: DOMRect; 
     });
   }, [anchor, children]);
   return createPortal(<div ref={ref} id={id} role="tooltip" className="design-surface design-tooltip"
-    style={position ?? { left: 0, top: 0, visibility: "hidden" }}>{children}</div>, document.body);
+    style={position ?? { left: 0, top: 0, visibility: "hidden" }}>{children}</div>, container ?? document.body);
 }
 
 /** Measured, screen-space strip: stays inside the canvas even at its edges. */
@@ -152,4 +152,65 @@ export function DesignLayersSection({ children }: { children: ReactNode }) {
       onDoubleClick={() => setHeight(168)}
       onKeyDown={e => { if (["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) { e.preventDefault(); setHeight(e.key === "Home" ? 72 : e.key === "End" ? 480 : Math.min(480, Math.max(72, height + (e.key === "ArrowDown" ? 16 : -16)))); } }} />
   </>;
+}
+
+export type DockCorner = "br" | "bl" | "tr" | "tl";
+const INSET = 16;
+/** Top corners sit below the canvas toolbars. */
+const TOP_INSET = 72;
+
+const cornerStyle = (corner: DockCorner) => ({
+  ...(corner[0] === "b" ? { bottom: INSET } : { top: TOP_INSET }),
+  ...(corner[1] === "r" ? { right: INSET } : { left: INSET }),
+});
+
+export function useDockDrag(stage: RefObject<HTMLDivElement | null>, corner: DockCorner, move: (next: DockCorner) => void) {
+  const dock = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const startDrag = (event: ReactPointerEvent) => {
+    if (event.button !== 0 || !dock.current || !stage.current) return;
+    // The header's controls keep their clicks.
+    if ((event.target as Element).closest("button")) return;
+    const box = dock.current.getBoundingClientRect();
+    const host = stage.current.getBoundingClientRect();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({ x: box.left - host.left, y: box.top - host.top, dx: event.clientX - box.left, dy: event.clientY - box.top });
+    event.preventDefault();
+  };
+  const moveDrag = (event: ReactPointerEvent) => {
+    if (!drag || !stage.current) return;
+    const host = stage.current.getBoundingClientRect();
+    setDrag({ ...drag, x: event.clientX - host.left - drag.dx, y: event.clientY - host.top - drag.dy });
+  };
+  const endDrag = (event: ReactPointerEvent) => {
+    if (!drag || !stage.current || !dock.current) return;
+    const host = stage.current.getBoundingClientRect();
+    const box = dock.current.getBoundingClientRect();
+    const cx = box.left + box.width / 2 - host.left;
+    const cy = box.top + box.height / 2 - host.top;
+    move(`${cy > host.height / 2 ? "b" : "t"}${cx > host.width / 2 ? "r" : "l"}` as DockCorner);
+    setDrag(null);
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+  };
+  const dragHandlers = { onPointerDown: startDrag, onPointerMove: moveDrag, onPointerUp: endDrag, onPointerCancel: endDrag };
+  useEffect(() => {
+    if (!drag) return;
+    const cancel = (e: KeyboardEvent) => e.key === "Escape" && setDrag(null);
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [drag]);
+
+  const position = drag ? { left: drag.x, top: drag.y } : cornerStyle(corner);
+  return { dock, drag, dragHandlers, position };
+}
+
+/** Where the dock can land: one dashed target per corner while dragging. */
+export function DockSnapTargets() {
+  return (
+    <>
+      {(["tl", "tr", "bl", "br"] as DockCorner[]).map((corner) => (
+        <div key={corner} aria-hidden="true" className="design-dock-snap pointer-events-none absolute z-20" style={cornerStyle(corner)} />
+      ))}
+    </>
+  );
 }
