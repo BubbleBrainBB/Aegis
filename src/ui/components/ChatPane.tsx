@@ -1050,7 +1050,7 @@ export function ChatPane({
   const computerUsePreviewSessionId = useAppStore((s) => s.computerUsePreviewSessionId);
   const scrollPositionKey = sessionId ? getChatScrollPositionKey(paneId, sessionId) : null;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const scrollUpdateStateRef = useRef<{ key: string; messageCount: number } | null>(null);
+  const scrollUpdateStateRef = useRef<{ key: string; messageCount: number; bottom: number } | null>(null);
   const shouldStickToBottomRef = useRef(true);
   const scrollHeightBeforeLoadRef = useRef<number>(0);
   const historyHighlightTimerRef = useRef<number | null>(null);
@@ -1902,7 +1902,11 @@ export function ChatPane({
       }
       scrollHeightBeforeLoadRef.current = 0;
     } else if (shouldStickToBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
+      // A tool event can commit before the browser dispatches the reader's
+      // scroll event. Measure against the previous bottom so a tall incoming
+      // reply alone never looks like the reader scrolled up.
+      const movedAway = author && previous.bottom - container.scrollTop >= CHAT_SCROLL_BOTTOM_THRESHOLD_PX;
+      if (!movedAway) container.scrollTop = container.scrollHeight;
     }
 
     rememberChatScrollPosition(scrollPositionKey, container);
@@ -1911,7 +1915,11 @@ export function ChatPane({
     // invalidated it: this effect also re-runs on streaming deltas, and an
     // unconditional clear here wiped a pending anchor while its page load
     // was still in flight (the compensation then never ran).
-    scrollUpdateStateRef.current = { key: scrollPositionKey, messageCount: count };
+    scrollUpdateStateRef.current = {
+      key: scrollPositionKey,
+      messageCount: count,
+      bottom: container.scrollHeight - container.clientHeight,
+    };
   }, [
     scrollPositionKey,
     session?.messages.length,

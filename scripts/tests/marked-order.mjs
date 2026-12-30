@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 // Replay the two set_task_status calls through the renderer only. Exercise
 // providers that send deltas separately and those updating an assistant UUID.
 export async function checkMarkedOrder(page) {
-  for (const mode of ['bottom', 'away', 'snapshot']) {
+  for (const mode of ['bottom', 'away', 'away-immediate', 'snapshot']) {
+    const away = mode.startsWith('away');
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('[data-reply-author=Aegis]').first().waitFor();
     await page.evaluate((mode) => {
@@ -74,17 +75,21 @@ export async function checkMarkedOrder(page) {
     await page.locator('.trace-text > .workstream-activity-label:visible').first().waitFor();
     const header = page.locator('[data-reply-author=Aegis]').last();
     await header.waitFor();
-    const start = await header.evaluate((h, away) => {
+    const start = await header.evaluate((h, mode) => {
       const q = window.qa;
       const scroll = h.closest('[data-chat-scroll-container]');
       scroll.scrollTop = scroll.scrollHeight;
-      if (away) scroll.scrollTop -= 170;
+      if (mode.startsWith('away')) scroll.scrollTop -= 170;
       q.marked.scroll = scroll;
       q.marked.header = h;
-      return scroll.scrollTop;
-    }, mode === 'away');
+      const top = scroll.scrollTop;
+      // Deliver the first tool in the same frame, before the browser can
+      // notify React of the upward scroll.
+      if (mode === 'away-immediate') q.marked.call(359);
+      return top;
+    }, mode);
     await page.waitForTimeout(120);
-    if (mode === 'away') {
+    if (away) {
       assert.ok(
         await page.evaluate(() => {
           const s = window.qa.marked.scroll;
@@ -94,7 +99,7 @@ export async function checkMarkedOrder(page) {
       );
     }
     for (const n of [359, 348]) {
-      await step('call', n);
+      if (n !== 359 || mode !== 'away-immediate') await step('call', n);
       assert.equal(await page.locator('.turn-status-line:visible').count(), 1);
       await step('finish', n);
     }
@@ -161,7 +166,7 @@ export async function checkMarkedOrder(page) {
       }));
       assert.deepEqual(errors, [], mode);
       assert.ok(pos, 'visible answer and receipts');
-      if (mode === 'away') assert.equal(pos.top, start);
+      if (away) assert.equal(pos.top, start);
       else assert.ok(Math.abs(pos.gap) <= 1);
       return pos;
     };
