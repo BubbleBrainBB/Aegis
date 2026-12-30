@@ -616,6 +616,49 @@ try {
     assert.match(c.revisionSummary ?? repo.history("component-qa", c.id)[0].summary, /logic|props|Edited/);
     console.log("Design components: add with js/props, logic_patch, props, validation, conflicts and removal passed.");
   }
+  {
+    const { builtins } = require("../../dist-electron/shared/publishing.js");
+    const publishingFile = join(root, "publishing.db");
+    let designs = new DesignRepository(publishingFile, undefined, () => "/unrelated");
+    const input = {
+      platform: "wechat", pageId: "pg_1", ratio: "3:4", index: 0, template: builtins.wechat[0],
+      source: { title: "First", content: "Draft", images: [["one.png", "data:image/png;base64,AAAA"]] },
+    };
+    designs.savePublishing(input);
+    designs.savePublishing(input);
+    const [original] = designs.listAll();
+    assert.equal(designs.listAll().length, 1);
+    assert.equal(original.revision, 1);
+    assert.equal(original.project, null);
+    assert.deepEqual(original.chats, []);
+    assert.deepEqual(designs.list("a-chat"), []);
+    const copy = { ...input, template: { ...input.template, id: "copy-one", name: "Black & Red Copy" } };
+    designs.savePublishing(copy);
+    const [saved] = designs.listAll().filter((d) => d.id !== original.id);
+    const edit = {
+      ...copy, expected: { documentId: saved.id, revision: 1 },
+      template: { ...copy.template, style: { ...copy.template.style, size: 19 } },
+    };
+    designs.savePublishing(edit);
+    assert.throws(() => designs.savePublishing(edit), /changed/);
+    designs.savePublishing({ ...input, pageId: "pg_2" });
+    designs.savePublishing({ ...input, platform: "rednote", template: builtins.rednote[0], index: 3 });
+    assert.throws(() => designs.savePublishing({ ...input, platform: "rednote" }), /Invalid/);
+    assert.throws(() => designs.savePublishing({ ...input, cover: "file:///not-a-cover" }), /Invalid/);
+    designs.close();
+    designs = new DesignRepository(publishingFile);
+    assert.equal(designs.listAll().length, 4);
+    assert.deepEqual(designs.readPublishing(original.id, 1), input);
+    const reopened = designs.readPublishing(saved.id, 2);
+    assert.deepEqual(reopened.source, input.source);
+    assert.equal(reopened.template.style.size, 19);
+    assert.equal(designs.readPublishing(designs.listAll().find((d) => d.title.startsWith("Minimal")).id, 1).index, 3);
+    assert.ok(designs.deleteDocument(saved.id));
+    assert.throws(() => designs.readPublishing(saved.id, 2), /changed/);
+    assert.deepEqual(designs.readPublishing(original.id, 1), input);
+    designs.close();
+    console.log("Publishing designs: save, retry, snapshot isolation, stale editor, restart and removal passed.");
+  }
   console.log(
     "Design repository: persistence, atomicity, idempotency, ownership, conflict, cancellation, threads, history metadata, board restore, migration, HTML isolation and session lifecycle passed.",
   );

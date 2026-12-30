@@ -25,6 +25,7 @@ import {
 } from './icons';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
+import { useDesignStore } from '../store/useDesignStore';
 import { openTask } from '../utils/task-state';
 import { toggleSidebar, useSidebarCollapsed } from '../store/sidebar-collapse';
 import { SearchPalette } from './search/SearchPalette';
@@ -479,6 +480,11 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
 
 
   const goToWorkspace = (workspace: RailWorkspace | 'tasks') => {
+    // Re-selecting the current section goes home without dropping its draft.
+    if (workspace === 'design' && activeWorkspace === 'design' && !showSettings) {
+      useDesignStore.getState().setSection(null);
+      return;
+    }
     setActiveWorkspace(workspace);
     setChatSidebarView('threads');
     setShowSettings(false);

@@ -15,6 +15,7 @@ import { ComputerUseSettings } from './ComputerUseSettings';
 import { MCP_RUNTIMES, McpSettingsContent } from './McpSettings';
 import { ProviderIcon } from '../AgentModelPicker';
 import { BridgeSettingsContent } from './BridgeSettings';
+import { PublishingSettings } from '../publishing/Publishing';
 import { ThemeEditorCard } from './ThemeEditorCard';
 import { SettingsGroup, SettingsRow } from './SettingsPrimitives';
 import { GeneralSettingsContent, PreferenceSelect } from './GeneralSettingsContent';
@@ -55,6 +56,7 @@ const SETTINGS_TABS = {
     description: '',
     icon: <Server className="w-4 h-4" />,
   },
+  publishing: { label: 'Publishing', title: 'Publishing', description: '', icon: <Globe className="w-4 h-4" /> },
   providers: {
     label: 'Providers',
     title: 'Providers',
@@ -80,7 +82,7 @@ type SettingsTabKey = keyof typeof SETTINGS_TABS;
 
 const SETTINGS_NAV_GROUPS: { label: string; tabs: SettingsTabKey[] }[] = [
   { label: 'Personal', tabs: ['general', 'bots', 'appearance', 'shortcuts', 'profile', 'usage'] },
-  { label: 'Integrations', tabs: ['connections', 'browser', 'computer-use', 'mcp', 'providers', 'bridge'] },
+  { label: 'Integrations', tabs: ['connections', 'browser', 'computer-use', 'mcp', 'providers', 'publishing', 'bridge'] },
 ];
 
 function isSettingsTabKey(value: string): value is SettingsTabKey {
@@ -327,6 +329,7 @@ export function Settings() {
               <BrowserUseSettings />
             </div>
           )}
+          {resolvedActiveSettingsTab === 'publishing' && <PublishingSettings />}
           {resolvedActiveSettingsTab === 'computer-use' && <ComputerUseSettings />}
           {resolvedActiveSettingsTab === 'mcp' && (
             <div className="space-y-5">

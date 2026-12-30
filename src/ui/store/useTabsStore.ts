@@ -8,6 +8,7 @@ import {
 } from '../utils/session-history';
 import { useAppStore } from './useAppStore';
 import { usePageStore } from './usePageStore';
+import { useDesignStore, type DesignSectionTarget } from './useDesignStore';
 
 /**
  * Navigation history for the main window. The window no longer shows a tab
@@ -30,7 +31,7 @@ export type TabView =
   | { kind: 'chat'; sessionId: string | null }
   | { kind: 'tasks' }
   | { kind: 'pages'; pageId: string | null }
-  | { kind: 'design' }
+  | { kind: 'design'; section?: DesignSectionTarget | null }
   | { kind: 'automations' }
   | { kind: 'prs' }
   | { kind: 'skills' };
@@ -47,6 +48,8 @@ export function sameTabView(a: TabView, b: TabView): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'chat' && b.kind === 'chat') return a.sessionId === b.sessionId;
   if (a.kind === 'pages' && b.kind === 'pages') return a.pageId === b.pageId;
+  if (a.kind === 'design' && b.kind === 'design')
+    return a.section?.sessionId === b.section?.sessionId && a.section?.documentId === b.section?.documentId;
   return true;
 }
 
@@ -56,6 +59,11 @@ export function sameTabView(a: TabView, b: TabView): boolean {
  */
 export function isTabViewVisitable(view: TabView, sessions: Record<string, unknown>): boolean {
   if (view.kind === 'chat') return view.sessionId === null || Boolean(sessions[view.sessionId]);
+  if (view.kind === 'design' && view.section) {
+    // The library holds only the 200 most recent designs. Only a deletion
+    // event can remove a document from history, not a missing library row.
+    return Boolean(sessions[view.section.sessionId]);
+  }
   return true;
 }
 
@@ -71,6 +79,11 @@ function applyTabView(view: TabView): void {
       app.setShowNewSession(true);
     }
     return;
+  }
+  if (view.kind === 'design') {
+    // Legacy history only recorded the workspace. It lands on the list.
+    useDesignStore.getState().setSection(view.section ?? null);
+    if (app.activeWorkspace === 'design') return;
   }
   // A page that is gone since shows the Pages view with none open.
   if (view.kind === 'pages') usePageStore.getState().open(view.pageId);
@@ -106,6 +119,7 @@ interface TabsStore {
   /** Step the active tab's history and replay the landing view. */
   goBack: () => void;
   goForward: () => void;
+  forgetDesign: (documentId: string) => void;
 }
 
 export const useTabsStore = create<TabsStore>()(
@@ -187,6 +201,16 @@ export const useTabsStore = create<TabsStore>()(
             return;
           }
           if (sameTabView(active.view, view)) return;
+          // "All designs" and clicking the active rail icon are a return to
+          // the list. Reuse it so Forward can still recover the unsent draft.
+          const previous = active.history[active.historyIndex - 1];
+          if (
+            active.view.kind === 'design' && view.kind === 'design' && !view.section &&
+            previous?.kind === 'design' && !previous.section
+          ) {
+            navigateHistory(-1);
+            return;
+          }
           const history = pushSessionHistory(
             active.history,
             active.historyIndex,
@@ -202,6 +226,26 @@ export const useTabsStore = create<TabsStore>()(
           });
         },
 
+        forgetDesign: (id) => {
+          const deleted = (view: TabView) => view.kind === 'design' && view.section?.documentId === id;
+          if (!get().tabs.some((tab) => tab.history.some(deleted))) return;
+          set(({ tabs }) => ({
+            tabs: tabs.map((tab) => {
+              const history: TabView[] = [];
+              let historyIndex = 0;
+              tab.history.forEach((entry, i) => {
+                // An open deleted canvas lands at home. Other visits disappear.
+                if (deleted(entry)) {
+                  if (i !== tab.historyIndex) return;
+                  entry = { kind: 'design', section: null };
+                }
+                if (!history.length || !sameTabView(history[history.length - 1], entry)) history.push(entry);
+                if (i === tab.historyIndex) historyIndex = history.length - 1;
+              });
+              return { ...tab, history, historyIndex, view: history[historyIndex] };
+            }),
+          }));
+        },
         goBack: () => navigateHistory(-1),
         goForward: () => navigateHistory(1),
       };
