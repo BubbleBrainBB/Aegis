@@ -1338,6 +1338,7 @@ export function App() {
             if (kind === 'review') return toggleReviewPanelFullscreen;
             if (kind === 'browser') return toggleBrowserPanelFullscreen;
             if (kind === 'terminal') return () => setRightPanelFullscreen(rightPanelFullscreen === 'terminal' ? null : 'terminal');
+            if (kind === 'task') return () => setRightPanelFullscreen(rightPanelFullscreen ? null : 'task');
             if (kind === 'launcher') return () => setRightPanelFullscreen(rightPanelFullscreen ? null : 'launcher');
             // Kinds without a fullscreen view of their own can still leave it.
             if (rightPanelFullscreen) return () => setRightPanelFullscreen(null);
@@ -1519,7 +1520,7 @@ export function App() {
           })}
           {rightUtilityTabs.filter((tab) => tab.startsWith('task:')).map((tabId) => {
             const taskSessionId = getTaskTabSessionId(tabId) ?? '';
-            const visible = activeRightUtilityTab === tabId;
+            const visible = activeUtilityPanel === 'task' && activeRightUtilityTab === tabId;
             // A task the main bot handed out, beside the bot's conversation:
             // the whole task, with its composer and its approvals.
             return (

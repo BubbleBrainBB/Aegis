@@ -43,7 +43,7 @@ export interface MainBotDeps {
    * error (`startTaskSession`).
    */
   start(payload: SessionStartPayload): Promise<string | null>;
-  continue(payload: SessionContinuePayload, options?: { silentHandoff?: boolean }): Promise<boolean>;
+  continue(payload: SessionContinuePayload, options?: { silentHandoff?: boolean; reportTasks?: import('../../../shared/types').ReportTask[] }): Promise<boolean>;
   stop(sessionId: string, options?: { silentHandoff?: boolean }): void;
   /** Whether the session currently owns an initialized agent thread or live runner. */
   hasAgentThread?(sessionId: string): boolean;
@@ -704,11 +704,11 @@ export function setupMainBot(needs: MainBotDeps): MainBotService {
     },
     conversation,
     ...(needs.bots ? { bots: needs.bots } : {}),
-    tellMain: (label, text, reportPictures) => {
+    tellMain: (label, text, reportPictures, reportTasks) => {
       const row = mainBotSession();
       // Held while the bot is handed over: it goes to the new agent (mainBotHandoffDone).
       if (!row || handingOff) return Promise.resolve(false);
-      return needs.continue({ sessionId: row.id, prompt: label, effectivePrompt: text, workflowPrompt: 'follow-up', reportPictures } as SessionContinuePayload);
+      return needs.continue({ sessionId: row.id, prompt: label, effectivePrompt: text, workflowPrompt: 'follow-up', reportPictures } as SessionContinuePayload, { reportTasks });
     },
   };
   // Beside the bot's own folder, so the person can open and correct what it noted.

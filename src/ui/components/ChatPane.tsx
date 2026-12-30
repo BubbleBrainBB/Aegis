@@ -71,10 +71,14 @@ import { MainBotWaitsRefresh, foldMainBotWaitCards } from './main-bot/MainBotWai
 import { DayDivider } from './main-bot/DayDivider';
 import { MainBotAgentSetup, MainBotSwitchAgentButton } from './main-bot/MainBotAgent';
 import { subscribeAppPreferences, useAppPreferences, useAppPreferencesLoaded } from '../store/useAppPreferences';
-import { useBotStore } from '../store/useBotStore';
+import { ensureBotsLoaded, useBotOfSession, useBotOfTask, useBotStore } from '../store/useBotStore';
+import { botReplies } from '../utils/bot-replies';
+import { manager, ReplyActionSpace, ReplyAuthor, ReplyBody, ReplySources } from './bots/BotReply';
+import { useWindowInFront } from '../utils/window-focus';
+import { changeSessionOrganization, useSessionOrganizationStore } from '../store/useSessionOrganizationStore';
 import { BotTaskGiverLine } from './bots/BotTaskGiverLine';
 import { timeStarts } from '../utils/conversation-days';
-import { mainBotToolKind } from '../../shared/main-bot';
+import { MAIN_BOT_ROLE, mainBotToolKind } from '../../shared/main-bot';
 import { TaskCardsAfterAnswerProvider } from './AssistantWorkstream';
 import { findProposalForChild, useFollowUpStore } from '../store/useFollowUpStore';
 import { workDisclosureScope, type WorkDisclosureScope } from '../utils/work-disclosure-scope';
@@ -1050,7 +1054,7 @@ export function ChatPane({
   const computerUsePreviewSessionId = useAppStore((s) => s.computerUsePreviewSessionId);
   const scrollPositionKey = sessionId ? getChatScrollPositionKey(paneId, sessionId) : null;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const scrollUpdateStateRef = useRef<{ key: string; messageCount: number } | null>(null);
+  const scrollUpdateStateRef = useRef<{ key: string; messageCount: number; bottom: number } | null>(null);
   const shouldStickToBottomRef = useRef(true);
   const scrollHeightBeforeLoadRef = useRef<number>(0);
   const historyHighlightTimerRef = useRef<number | null>(null);
@@ -1096,17 +1100,27 @@ export function ChatPane({
     return null;
   }, [session?.messages, session?.provider, session?.status, session?.activeCodexTurnId]);
 
+  useEffect(ensureBotsLoaded, []);
+  const bot = useBotOfSession(sessionId);
+  const owner = useBotOfTask(sessionId);
+  const loadingBots = useBotStore(state => !state.loaded);
+  const isMainBotChat = useAppStore(state => Boolean(sessionId) && state.mainBotSessionId === sessionId)
+    || session?.botConversationId === MAIN_BOT_ROLE;
+  const isBotChat = Boolean(bot || (loadingBots && session?.botConversationId && !isMainBotChat));
+  const author = isMainBotChat ? manager : bot ?? owner ?? (loadingBots ? session?.replyBot : undefined);
+  const pendingText = author && session?.status === 'running' ? session.streaming.pendingText : undefined;
+
   const { partialMessage, partialThinking, isStreaming: showPartialMessage } = useMemo(() => {
     if (!session) {
       return { partialMessage: '', partialThinking: '', isStreaming: false };
     }
 
     return {
-      partialMessage: session.streaming.text,
+      partialMessage: session.streaming.text || pendingText || '',
       partialThinking: session.streaming.thinking,
-      isStreaming: session.streaming.isStreaming,
+      isStreaming: session.streaming.isStreaming || Boolean(pendingText),
     };
-  }, [session?.streaming.text, session?.streaming.thinking, session?.streaming.isStreaming]);
+  }, [session?.streaming.text, session?.streaming.thinking, session?.streaming.isStreaming, pendingText]);
 
   const streamingAssistantText = useMemo(() => {
     if (!session) return '';
@@ -1340,17 +1354,25 @@ export function ChatPane({
     return typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : undefined;
   }, [activeTurnStartIndex, session?.messages]);
 
+  // Keep delta text outside the expensive history projection. Once a
+  // snapshot arrives, render it in the same column until the provider
+  // reports a tool, explicit commentary or the end of this turn.
+  const liveBotProse = author && session?.status === 'running' && !hasRunningTool &&
+    !partialThinking && !apiRetry && !permissionQueue.length && !hasStartedFinalAnswer
+    ? partialMessage.trim() ? 'draft' : 'message'
+    : undefined;
   const timelineItems = useMemo(
     () =>
       session
         ? deriveTranscriptTimelineItems(session.messages, {
             activeTurnStartIndex,
+            liveBotProse,
             displayedQuestionId,
             sessionRunning: session.status === 'running',
             groupAntigravityContinuations: session.provider === 'antigravity',
           })
         : [],
-    [activeTurnStartIndex, displayedQuestionId, session?.messages, session?.provider, session?.status]
+    [activeTurnStartIndex, liveBotProse, displayedQuestionId, session?.messages, session?.provider, session?.status]
   );
   // Each work group's disclosure names, recomputed only when the transcript changes.
   const disclosureScopes = useMemo(() => {
@@ -1384,7 +1406,6 @@ export function ChatPane({
     [activeTimelineWorkId]
   );
 
-  const isMainBotChat = useAppStore((state) => Boolean(sessionId) && state.mainBotSessionId === sessionId);
   const pictureScope = useMemo(() => pictureScopes(session?.messages ?? [], isMainBotChat), [session?.messages, isMainBotChat]);
   const sessionHasGeneratedMedia = useMemo(
     () => (session ? extractGeneratedMediaFromMessages(session.messages).length > 0 : false),
@@ -1463,18 +1484,29 @@ export function ChatPane({
   // and so is a bot's own: they run on for days, and a divider names the day
   // and the time above the first thing drawn on each day, and again where the
   // conversation picks up after a quiet hour. Rows that draw nothing name none.
-  const isBotChat = useBotStore((state) => Boolean(sessionId) && state.bots.some((bot) => bot.sessionId === sessionId));
+  const replies = useMemo(
+    () => author && session ? botReplies(session.messages, timelineItems, isMainBotChat, session.status === 'running', session.updatedAt) : null,
+    [author, session?.messages, session?.status, session?.updatedAt, timelineItems, isMainBotChat]
+  );
+
+  // Reading a utility tab does not activate its session in the main workspace.
+  const inFront = useWindowInFront();
+  const unread = useSessionOrganizationStore(s => sessionId && s.sessions[sessionId]?.unread);
+  useEffect(() => {
+    if (!paneId.startsWith('task:') || !sessionId || !isActive || !inFront || !session?.hydrated || !unread) return;
+    void changeSessionOrganization({ kind: 'unread', sessionId, unread: false }).catch(error => toast.error(String(error)));
+  }, [paneId, sessionId, isActive, inFront, session?.hydrated, unread]);
   const dayByTimelineIndex = useMemo(() => {
     if (!isMainBotChat && !isBotChat) return new Map<number, number>();
-    return timeStarts(timelineItems.map((item) => {
+    return timeStarts(timelineItems.map((item, index) => {
       if (item.type === 'work') return quietWork.has(item.group.id) && !item.active ? undefined : item.group.messages[0]?.createdAt;
       const message = item.message;
       if (message.type === 'assistant') return message.createdAt;
       if (message.type === 'system') return message.subtype === 'context_refreshed' ? message.createdAt : undefined;
       if (message.type !== 'user_prompt' || message.workflowPrompt === 'event') return undefined;
-      return message.workflowPrompt === 'follow-up' && isDeliveredResultLabel(message.prompt) ? undefined : message.createdAt;
+      return message.workflowPrompt === 'follow-up' && isDeliveredResultLabel(message.prompt) && !replies?.after.has(index) ? undefined : message.createdAt;
     }));
-  }, [isMainBotChat, isBotChat, timelineItems, quietWork]);
+  }, [isMainBotChat, isBotChat, timelineItems, quietWork, replies]);
   const firstDayIndex = dayByTimelineIndex.keys().next().value;
   // The first message of a task: when a bot does the task, the line above it says who gave it.
   const firstPromptIndex = useMemo(() => {
@@ -1603,6 +1635,35 @@ export function ChatPane({
     }
     return map;
   }, [turnEndByTimelineIndex, session?.messages, toolResultsMap]);
+  // A delta is drawn after the timeline, then becomes a message inside it.
+  // Keep the latest turn's status receipts in one slot after both, even when
+  // a result advances the timeline end again. Keep mixed actions in order.
+  const lastIndex = timelineItems.length - 1;
+  const trailingStatusIndex = isMainBotChat &&
+    turnEndByTimelineIndex.get(lastIndex)?.lastMessageIndex === (session?.messages.length ?? 0) - 1 &&
+    taskCardsByTimelineIndex.get(lastIndex)?.some(call => mainBotToolKind(call.toolName) === 'status')
+    ? lastIndex : -1;
+
+  function renderTurnActions(index: number) {
+    const calls = taskCardsByTimelineIndex.get(index);
+    const followUps = followUpCardsByTimelineIndex.get(index);
+    if (!calls && !followUps) return null;
+    return (
+      <>
+        {calls && foldMainBotWaitCards(calls, (call) =>
+          isStartSessionToolName(call.toolName) ? (
+            <SubSessionCard key={call.toolUseId} toolUseId={call.toolUseId} input={call.input}
+              resultText={call.resultText} failed={call.failed} />
+          ) : (
+            <MainBotTaskLine key={call.toolUseId} toolName={call.toolName} input={call.input}
+              resultText={call.resultText} failed={call.failed} pending={call.resultText === null && !call.failed} />
+          )
+        )}
+        {followUps?.map((call) => <FollowUpCard key={call.toolUseId} {...call} />)}
+      </>
+    );
+  }
+
   const finishedTurns = useMemo(() => [...turnEndByTimelineIndex.values()], [turnEndByTimelineIndex]);
   /** The finished turns that have such rows, by where each ends in the timeline. */
   const taskCardTurns = useMemo(
@@ -1782,7 +1843,9 @@ export function ChatPane({
         return null;
       }
       return createStreamingWorkstreamModel({
-        partialText: partialMessage,
+        // Plain Bot deltas share the answer column. Tool and thinking
+        // traces still own their native status line.
+        partialText: liveBotProse ? '' : partialMessage,
         partialThinking,
         retrying: Boolean(apiRetry),
         phase: turnPhase,
@@ -1791,6 +1854,7 @@ export function ChatPane({
       });
     },
     [
+      liveBotProse,
       activeTurnStartedAt,
       hasActiveTimelineWork,
       hasStartedFinalAnswer,
@@ -1815,7 +1879,7 @@ export function ChatPane({
     !hasActiveTimelineWork &&
     !streamingWorkstreamModel &&
     showPartialMessage &&
-    partialMessage.length > 0;
+    (author ? Boolean(partialMessage.trim()) : partialMessage.length > 0);
 
   useEffect(() => {
     if (!sessionId || !session) {
@@ -1850,7 +1914,11 @@ export function ChatPane({
       }
       scrollHeightBeforeLoadRef.current = 0;
     } else if (shouldStickToBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
+      // A tool event can commit before the browser dispatches the reader's
+      // scroll event. Measure against the previous bottom so a tall incoming
+      // reply alone never looks like the reader scrolled up.
+      const movedAway = author && previous.bottom - container.scrollTop >= CHAT_SCROLL_BOTTOM_THRESHOLD_PX;
+      if (!movedAway) container.scrollTop = container.scrollHeight;
     }
 
     rememberChatScrollPosition(scrollPositionKey, container);
@@ -1859,11 +1927,18 @@ export function ChatPane({
     // invalidated it: this effect also re-runs on streaming deltas, and an
     // unconditional clear here wiped a pending anchor while its page load
     // was still in flight (the compensation then never ran).
-    scrollUpdateStateRef.current = { key: scrollPositionKey, messageCount: count };
+    scrollUpdateStateRef.current = {
+      key: scrollPositionKey,
+      messageCount: count,
+      bottom: container.scrollHeight - container.clientHeight,
+    };
   }, [
     scrollPositionKey,
     session?.messages.length,
     session?.pendingPrompts?.length,
+    // A status event can mount the signature and Working after the prompt.
+    // Follow it only when this reader was already following the bottom.
+    author ? session?.status : undefined,
     session?.streaming.isStreaming,
     partialMessage,
     partialThinking,
@@ -2405,22 +2480,10 @@ export function ChatPane({
                         )),
                       ]
                     : null;
-                  const followUpCalls = followUpCardsByTimelineIndex.get(idx);
-                  const followUpCards = followUpCalls
-                    ? followUpCalls.map((call) => <FollowUpCard key={call.toolUseId} {...call} />)
-                    : null;
+                  const before = replies?.before.get(idx);
+                  const after = replies?.after.get(idx);
                   const day = dayByTimelineIndex.get(idx);
                   const dayDivider = day === undefined ? null : <DayDivider at={day} first={idx === firstDayIndex} />;
-                  const taskCalls = taskCardsByTimelineIndex.get(idx);
-                  // (Three or more waits the main bot set in a row fold into one line.)
-                  const taskCards = taskCalls
-                    ? foldMainBotWaitCards(taskCalls, (call) =>
-                        isStartSessionToolName(call.toolName) ? (
-                          <SubSessionCard key={call.toolUseId} toolUseId={call.toolUseId} input={call.input} resultText={call.resultText} failed={call.failed} />
-                        ) : (
-                          <MainBotTaskLine key={call.toolUseId} toolName={call.toolName} input={call.input} resultText={call.resultText} failed={call.failed} pending={call.resultText === null && !call.failed} />
-                        ))
-                    : null;
                   if (item.type === 'work') {
                     // A finished turn's task rows are drawn at its end (taskCards), not in its trace.
                     const firstMessage = item.group.originalIndices[0];
@@ -2434,9 +2497,10 @@ export function ChatPane({
                     return (
                       <div key={item.group.id} className={copyActionText ? 'group' : undefined}>
                         {dayDivider}
+                        {author && before && <ReplyAuthor author={author} reply={before} />}
                         <div
                           data-message-index={item.group.originalIndices[0]}
-                          className={highlighted ? 'rounded-2xl transition-colors duration-300' : undefined}
+                          className={[highlighted && 'rounded-2xl transition-colors duration-300', replies?.work.has(idx) && 'ml-[30px]'].filter(Boolean).join(' ')}
                           style={
                             highlighted
                               ? {
@@ -2450,6 +2514,9 @@ export function ChatPane({
                           <ReportPictures.Provider value={pictureScope.get(reportIndex) ?? null}>
                           <TaskCardsAfterAnswerProvider value={cardsAfterAnswer}>
                           <ToolExecutionBatch
+                            // Mount the folded trace at its settled height before the first
+                            // word. Manual toggles keep their normal collapse animation.
+                            key={author && item.active ? 'live' : undefined}
                             messages={item.group.messages}
                             toolStatusMap={toolStatusMap}
                             toolResultsMap={toolResultsMap}
@@ -2477,8 +2544,7 @@ export function ChatPane({
                           )}
                         </div>
                         {designCards}
-                        {taskCards}
-                        {followUpCards}
+                        {idx !== trailingStatusIndex && renderTurnActions(idx)}
                         {copyActionText ? <AssistantCopyAction text={copyActionText} /> : null}
                       </div>
                     );
@@ -2500,6 +2566,7 @@ export function ChatPane({
                   const hideAssistantCopyBar = copyPlacementByTimelineIndex.hiddenMessageIndices.has(idx);
                   const showTurnChangesCard = Boolean(turnCard) && !item.inlineWorkGroup;
                   // The design row leads the answer, which links the boards it names.
+                  const reply = replies?.rows.get(idx);
                   const answerFollowsDesign = item.assistantPresentation === 'answer';
                   const designBoardLinks = answerFollowsDesign && designChanges?.length
                     ? JSON.stringify(designBoardLinksOf(designChanges))
@@ -2529,6 +2596,8 @@ export function ChatPane({
                           <EarlierReportPictures key={source.sessionId + source.before} source={source} />)}
                         {item.message.remotePictures?.length
                           ? <RemotePictures items={item.message.remotePictures.filter(p => p.attachmentId?.startsWith('pic:'))} /> : null}
+                        {author && before && <ReplyAuthor author={author} reply={before} />}
+                        <ReplyBody signed={Boolean(reply)}>
                         {turnMediaGallery}
                         <DesignBoardLinksContext.Provider value={designBoardLinks}>
                         <MessageCard
@@ -2538,6 +2607,9 @@ export function ChatPane({
                           toolResultsMap={toolResultsMap}
                           subagentMessagesByParent={subagentMessagesByParent}
                           assistantPresentation={item.assistantPresentation}
+                          assistantFooter={reply?.showSources ? <ReplySources tasks={reply.sources} /> :
+                            reply && item.message.type === 'assistant' && item.message.streaming ?
+                              <ReplyActionSpace sources={reply.sources} hideCopy={hideAssistantCopyBar} /> : null}
                           hideAssistantCopyBar={hideAssistantCopyBar}
                           completedGoals={item.completedGoals}
                           userPromptFooter={chipsUnderPrompt ? taskChips : undefined}
@@ -2612,6 +2684,7 @@ export function ChatPane({
                           }
                         />
                         </DesignBoardLinksContext.Provider>
+                        </ReplyBody>
                         {item.message.type === 'user_prompt' && !item.message.steer && item.message.reportPictures?.length
                           ? <RemotePictures items={item.message.reportPictures} /> : null}
                         {taskChips && !chipsUnderPrompt ? (
@@ -2637,17 +2710,18 @@ export function ChatPane({
                       </div>
                       {answerFollowsDesign ? null : designCards}
                       {showTurnChangesCard && turnCard ? <TurnChangesCard summary={turnCard} /> : null}
-                      {taskCards}
-                      {followUpCards}
+                      {idx !== trailingStatusIndex && renderTurnActions(idx)}
                       {copyActionText ? <AssistantCopyAction text={copyActionText} /> : null}
+                      {author && after && <ReplyAuthor author={author} reply={after} />}
                     </div>
                   );
                 })}
               </TurnDiffContext.Provider>
 
+              {author && replies?.pending && <ReplyAuthor author={author} reply={replies.pending} />}
               {(streamingWorkstreamModel || shouldRenderStandalonePartial) && (
                 <ReportPictures.Provider value={pictureScope.get(session.messages.length - 1) ?? null}>
-                <div className="my-2 min-w-0 overflow-x-auto streaming-content">
+                <div className={author ? 'my-2 ml-[30px] min-w-0' : 'my-2 min-w-0 overflow-x-auto streaming-content'}>
                   {streamingWorkstreamModel ? (
                     <WorkstreamDisclosure
                       model={streamingWorkstreamModel}
@@ -2668,12 +2742,18 @@ export function ChatPane({
                         </div>
                       }
                     >
-                      <StructuredResponse content={partialMessage} streaming />
+                      {author ? (
+                        <div className="mt-2 mb-3 min-w-0">
+                          <div className="overflow-x-auto"><StructuredResponse content={partialMessage} streaming /></div>
+                          <ReplyActionSpace sources={replies?.sources} hideCopy={trailingStatusIndex >= 0} />
+                        </div>
+                      ) : <StructuredResponse content={partialMessage} streaming />}
                     </ErrorBoundary>
                   ) : null}
                 </div>
                 </ReportPictures.Provider>
               )}
+              {trailingStatusIndex >= 0 && renderTurnActions(trailingStatusIndex)}
               {/* A widget being written before anything else in the turn. */}
               {session.status === 'running' && !hasActiveTimelineWork && !streamingWorkstreamModel ? <LiveWidgetDrafts /> : null}
               {/* The live turn too: its widgets need the session they belong to. */}
@@ -2698,8 +2778,14 @@ export function ChatPane({
                 if (hasActiveTimelineWork) return null;
                 if (turnPhase === 'complete') return null;
                 if (hasStartedFinalAnswer) return null;
+                if (replies && (replies.ended || replies.activeAnswer || shouldRenderStandalonePartial)) return null;
+                if (!author) return <WorkingFooter label={workingLabel} />;
                 return (
-                  <WorkingFooter label={workingLabel} />
+                  <div className="ml-[30px] mt-2 mb-3">
+                    {/* Match one markdown line and its paragraph margins. */}
+                    <div className="flow-root h-[calc(1.5em+0.84rem)]"><WorkingFooter label={workingLabel} /></div>
+                    <ReplyActionSpace sources={replies?.sources} />
+                  </div>
                 );
               })()}
 

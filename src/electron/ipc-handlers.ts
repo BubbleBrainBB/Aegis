@@ -5510,7 +5510,7 @@ function setupMainBotEntry(mainWindow: BrowserWindow): void {
       handleSessionContinue(
         mainWindow,
         payload,
-        options?.silentHandoff ? { silentHandoff: true } : undefined,
+        options,
       ),
     stop: (sessionId, options) => handleSessionStop(mainWindow, sessionId, options?.silentHandoff === true),
     hasAgentThread: (sessionId) => {
@@ -5612,13 +5612,16 @@ function filterMainBotHistoryPage(
       sessions.getSessionHistory(session.id).filter((message) => message.type !== 'stream_event');
     if (renderableCache) renderableCache.value = renderable;
     let sawRemoteLookup = false;
+    let turnEnded = false;
     for (let index = Math.min(cursorOffset, renderable.length) - 1; index >= 0; index -= 1) {
       const candidate = renderable[index];
       if (opensTurn(candidate)) {
         preceding = sawRemoteLookup && candidate.reportPictures == null ? { ...candidate, reportPictures: [] } : candidate;
+        if (turnEnded) preceding = { ...preceding, reportTasks: [] };
         startsInHandoff = isMainBotHandoffPromptMessage(candidate);
         break;
       }
+      if (!candidate.parentToolUseId && candidate.type === 'result') turnEnded = true;
       sawRemoteLookup ||= remoteLookupEvidence(candidate);
       if (candidate.type === 'system' && candidate.subtype === 'context_refreshed') {
         break;
@@ -10680,14 +10683,23 @@ async function handleClientEvent(
 function buildSessionInfoFromRow(
   row: ReturnType<typeof sessions.listSessions>[number],
   latestClaudeModelUsage?: ReturnType<typeof sessions.getLatestClaudeModelUsageBySession>[string],
-  botIds?: ReadonlyMap<string, string>
+  speakers?: ReadonlyMap<string, BotInfo>
 ): SessionInfo {
+  const speaker = speakers ? speakers.get(row.id) : bots()?.ofSession(row.id) ?? bots()?.ofTask(row.id);
   const botConversationId = row.session_role === MAIN_BOT_ROLE
     ? MAIN_BOT_ROLE
-    : botIds ? botIds.get(row.id) : bots()?.ofSession(row.id)?.id;
+    : speaker?.sessionId === row.id ? speaker.id : undefined;
   return {
     id: row.id,
     ...(botConversationId ? { botConversationId } : {}),
+    ...(speaker ? {
+      replyBot: {
+        id: speaker.id,
+        name: speaker.name,
+        avatarColor: speaker.avatarColor,
+        avatarShape: speaker.avatarShape,
+      },
+    } : {}),
     title: row.title,
     ...(titlePendingSessions.has(row.id) ? { titlePending: true } : {}),
     status: row.status as SessionInfo['status'],
@@ -10854,9 +10866,15 @@ function handleSessionList(mainWindow: BrowserWindow, replyOnly = false): void {
   const emit = replyOnly ? sendSessionReply : broadcast;
   const rows = sessions.listSessions();
   const latestClaudeModelUsageBySession = sessions.getLatestClaudeModelUsageBySession();
-  const botIds = new Map((bots()?.list() ?? []).map((bot) => [bot.sessionId, bot.id]));
+  const directory = bots()?.list() ?? [];
+  const speakers = new Map(directory.map(bot => [bot.sessionId, bot]));
+  const byId = new Map(directory.map(bot => [bot.id, bot]));
+  for (const task of bots()?.tasks() ?? []) {
+    const bot = byId.get(task.botId);
+    if (bot && !speakers.has(task.sessionId)) speakers.set(task.sessionId, bot);
+  }
   const sessionInfos: SessionInfo[] = rows.map((row) =>
-    buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id], botIds)
+    buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id], speakers)
   );
 
   emit(mainWindow, {
@@ -11566,6 +11584,8 @@ const sessionDispatchLeases = new Set<string>();
  */
 const stoppedDispatches = new Set<string>();
 interface ContinueOptions {
+  /** Only the internal dispatch service can bind a report to a task. */
+  reportTasks?: import('../shared/types').ReportTask[];
   hideGoalPrompt?: boolean;
   silentHandoff?: boolean;
   /** A reply to a finished question may start a turn but never steer. */
@@ -12174,8 +12194,13 @@ async function handleSessionContinueImpl(
     const createdAt = Date.now();
     // Ordinary replies can quote a report from context without any lookup.
     // Only a trusted delivery or a bound tool result can add picture references.
-    const pictureOrigin = workflowPrompt
-      ? { workflowPrompt, ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}) }
+    const delivery = workflowPrompt
+      ? {
+          workflowPrompt,
+          ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}),
+          ...(session.session_role === 'main' && workflowPrompt === 'follow-up' && internal?.reportTasks?.length
+            ? { reportTasks: internal.reportTasks } : {}),
+        }
       : session.session_role === 'main' && !claudeSteer && sessions.mainBotHasRemoteContext(sessionId, createdAt)
         ? { reportPictures: [] } : {};
     broadcast(mainWindow, {
@@ -12186,7 +12211,7 @@ async function handleSessionContinueImpl(
         attachments: outgoingAttachments,
         directoryReferences: payload.directoryReferences,
         createdAt,
-        ...pictureOrigin,
+        ...delivery,
         ...(design ? { design } : {}),
         ...(designSelection ? { designSelection } : {}),
         ...(designStyle ? { designStyle } : {}),
@@ -12203,7 +12228,7 @@ async function handleSessionContinueImpl(
       attachments: outgoingAttachments,
       directoryReferences: payload.directoryReferences,
       createdAt,
-      ...pictureOrigin,
+      ...delivery,
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
       ...(designStyle ? { designStyle } : {}),
@@ -13190,8 +13215,10 @@ function startRunner(
             type: 'stream.message', payload: { sessionId: session.id, message: resolved },
           });
         }
+        // Some providers omit timestamps. Give the live reply and its stored copy the same clock.
         const attributedMessage = withAgentAttribution(
-          tracked.message,
+          tracked.message.type === 'assistant' && tracked.message.createdAt == null
+            ? { ...tracked.message, createdAt: Date.now() } : tracked.message,
           turnAgentId,
           turnAgentRunId
         );

@@ -1096,7 +1096,7 @@ export type ServerEvent =
   | { type: 'stream.task_pictures'; payload: { sessionId: string; createdAt: number; reportPictures: import('./remote/pictures').TaskPicture[] } }
   | {
       type: 'stream.user_prompt';
-      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; reportPictures?: import('./remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; designStyle?: DesignStyleRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
+      payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: DirectoryReference[]; createdAt?: number; reportTasks?: ReportTask[]; reportPictures?: import('./remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: DesignPromptRef; designSelection?: DesignSelectionRef; designStyle?: DesignStyleRef; reviewComments?: ReviewComment[]; steer?: boolean; promptId?: string;
         /** Sent into a busy runner: not stored until the CLI takes it (stream.prompt_started), or withdrawn. */
         deferred?: boolean };
     }
@@ -1390,6 +1390,14 @@ export interface DesignSelectionRef {
   screenLabel?: string;
   tag?: string;
   text?: string;
+}
+
+/** Bound at delivery or recovered from the legacy dispatch journal, never from reply text. */
+export interface ReportTask {
+  sessionId: string;
+  title: string;
+  /** null for an unassigned task or a system notification. */
+  botId: string | null;
 }
 
 export interface SessionContinuePayload {
@@ -1703,6 +1711,8 @@ export type SessionTeamMode = 'channel_default' | 'solo' | 'team' | 'manual';
 export interface SessionInfo {
   /** Identity at hydration, before the sidebar loads. Only a bot's own conversation has one. */
   botConversationId?: string;
+  /** Display-only snapshot while the bot directory is loading. Includes assigned tasks. */
+  replyBot?: Pick<import('./bots').BotInfo, 'id' | 'name' | 'avatarColor' | 'avatarShape'>;
   id: string;
   /** The short number the task is named by (#128). Counted on the Mac that runs it, so only its own tasks have one here. */
   number?: number;
@@ -2122,6 +2132,7 @@ export interface WithdrawnPrompt {
 }
 
 export type StreamMessageBase = {
+  reportTasks?: ReportTask[];
   reportSources?: { sessionId: string; device: string; before: number }[];
   remotePictures?: import('./remote/pictures').TaskPicture[];
   /** reportPictures uses null for a known local delivery, [] for a remote turn

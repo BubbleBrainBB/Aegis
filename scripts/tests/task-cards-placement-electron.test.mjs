@@ -158,7 +158,21 @@ app.whenReady().then(async()=>{
   assert.ok(Math.abs(asked.right-seen.bubble.right)<=2,'flush with the right edge of the message: '+JSON.stringify(seen));
   assert.ok(asked.bottom<=seen.out.top&&seen.out.top<seen.back.top,'the chip, the answer, then what came back: '+JSON.stringify(seen));
   // A turn nobody typed: its chip is on the left, between the answer before it and its own.
-  assert.ok(own.top>seen.back.bottom&&own.bottom<=seen.on.top&&Math.abs(own.left-seen.on.left)<=24,'the chip of a task the bot started on its own: '+JSON.stringify(seen));
+  const signature=await js('('+(() => {
+    const header=document.querySelectorAll('#real-chat [data-reply-author=Aegis]')[2];
+    const avatar=header.querySelector('[data-bot-avatar]');
+    const rect=avatar.getBoundingClientRect();
+    const chip=document.querySelectorAll('#real-chat button[data-main-bot-task]')[1];
+    return {
+      left:rect.left, top:rect.top, bottom:rect.bottom,
+      name:avatar.nextElementSibling.getBoundingClientRect().left,
+      icon:chip.querySelector('[role=img]').getBoundingClientRect().left,
+    };
+  }).toString()+')()');
+  const positions=JSON.stringify({own,signature,answer:seen.on});
+  assert.ok(own.top>seen.back.bottom&&own.bottom<=signature.top&&signature.bottom<=seen.on.top,'the started task precedes its signed answer: '+positions);
+  assert.ok(Math.abs(signature.icon-signature.left)<=2,'chip content aligns with the avatar: '+positions);
+  assert.ok(Math.abs(signature.name-seen.on.left)<=2,'reply text aligns with the author name: '+positions);
   assert.equal(await js('document.querySelectorAll("#real-chat [data-follow-up-prompt]").length'),0,'the result adds no row');
   assert.equal(await js('[...document.querySelectorAll("#real-chat *")].some(e=>e.children.length===0&&/^Task report/.test(e.textContent))'),false,'the report label is not shown');
   // What the bot does on the way to an answer (handing work out, thinking, looking up, keeping a note) shows no trace row ("Worked for 8s").
@@ -237,7 +251,7 @@ try {
  const env={...process.env,QA_URL:new URL(path.relative(root,dir)+'/index.html',server.resolvedUrls.local[0]).href};
  delete env.ELECTRON_RUN_AS_NODE;
  await new Promise((resolve,reject)=>{
-  const child=spawn(path.join(root,'node_modules/.bin/electron'),[path.join(dir,'main.cjs')],{env,stdio:'inherit'});
+  const child=spawn(path.join(root,'node_modules/.bin/electron'),['--user-data-dir='+path.join(dir,'profile'),path.join(dir,'main.cjs')],{env,stdio:'inherit'});
   const timeout=setTimeout(()=>{child.kill();reject(Error('Electron test timed out'))},120000);
   child.on('error',reject);child.on('exit',code=>{clearTimeout(timeout);code===0?resolve():reject(Error('Electron test failed: '+code))});
  });

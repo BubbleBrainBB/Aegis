@@ -65,6 +65,7 @@ interface MessageCardProps {
   /** Subagent messages keyed by Task tool_use id — nests them under Task rows. */
   subagentMessagesByParent?: Map<string, StreamMessage[]>;
   assistantPresentation?: 'answer' | 'progress';
+  assistantFooter?: ReactNode;
   hideAssistantCopyBar?: boolean;
   completedGoals?: ThreadGoal[];
   userPromptActions?: {
@@ -86,6 +87,7 @@ export function MessageCard({
   toolResultsMap,
   subagentMessagesByParent,
   assistantPresentation = 'answer',
+  assistantFooter,
   hideAssistantCopyBar = false,
   completedGoals,
   userPromptActions,
@@ -161,6 +163,7 @@ export function MessageCard({
           toolResultsMap={toolResultsMap}
           subagentMessagesByParent={subagentMessagesByParent}
           presentation={assistantPresentation}
+          footer={assistantFooter}
           hideCopyBar={hideAssistantCopyBar}
           completedGoals={completedGoals}
         />
@@ -754,6 +757,7 @@ function AssistantCard({
   toolResultsMap,
   subagentMessagesByParent,
   presentation,
+  footer,
   hideCopyBar,
   completedGoals,
 }: {
@@ -762,6 +766,7 @@ function AssistantCard({
   toolResultsMap: Map<string, ToolResultBlock>;
   subagentMessagesByParent?: Map<string, StreamMessage[]>;
   presentation: 'answer' | 'progress';
+  footer?: ReactNode;
   hideCopyBar?: boolean;
   completedGoals?: ThreadGoal[];
 }) {
@@ -845,6 +850,7 @@ function AssistantCard({
       {!isProgress && memoryCitationBlocks.map((block, idx) => (
         <MemoryCitationsBlock key={`memory-citations-${idx}`} block={block} />
       ))}
+      {footer}
       {showCopyBar ? <AssistantCopyAction text={markdownToCopy} completedGoals={completedGoals} /> : null}
     </div>
   );

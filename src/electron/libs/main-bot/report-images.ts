@@ -67,12 +67,54 @@ export function guardLegacyLookups(messages: StreamMessage[]) {
   return page;
 }
 
+// Older deliveries have no bound task ids. Only match a unique journal
+// interval for every title. Read the dispatches at most once per page.
+function legacyTaskResolver(db: MainBotDb) {
+  type Delivery = {
+    task_id: string; title: string; report_status: string; report_at: number;
+    created_at: number; report_read_at: number; bot_id: string | null; assigned_at: number | null;
+  };
+  let journal: Delivery[] | undefined;
+  return (message: StreamMessage): StreamMessage => {
+    if (message.type !== 'user_prompt' || message.workflowPrompt !== 'follow-up' || message.reportTasks || message.steer) return message;
+    const at = message.createdAt;
+    const titles = mainBotReportTitles(message.prompt);
+    if (!at || !titles?.length) return message;
+    if (!journal) {
+      const bots = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_tasks'").get();
+      journal = db.prepare(`SELECT d.task_id, d.title, d.created_at, d.report_at, d.report_read_at, d.report_status,
+          ${bots ? 'b.bot_id, b.created_at' : 'NULL AS bot_id, NULL'} AS assigned_at
+        FROM main_bot_dispatches d ${bots ? 'LEFT JOIN bot_tasks b ON d.task_id = b.session_id' : ''}
+        WHERE d.report_read_at IS NOT NULL AND d.report_at IS NOT NULL`).all() as Delivery[];
+    }
+    const rows = journal.filter(row => row.created_at <= at && row.report_at <= at &&
+      row.report_read_at >= at && row.report_read_at <= at + 60000);
+    if (rows.length !== titles.length || new Set(titles).size !== titles.length) return message;
+    const byTitle = new Map(rows.map(row => [row.title, row]));
+    const ordered: Delivery[] = [];
+    for (const title of titles) {
+      const row = byTitle.get(title);
+      if (!row) return message;
+      ordered.push(row);
+    }
+    const reportTasks = ordered.map(row => ({
+      sessionId: row.task_id,
+      title: row.title,
+      botId: row.report_status !== 'note' && row.assigned_at != null && row.assigned_at <= at ? row.bot_id : null,
+    }));
+    return { ...message, reportTasks };
+  };
+}
+
 /** Pagination can split the reply from its hidden report prompt. Carry the
  * scope until the opener is loaded, without adding another gallery row. */
 export function scopeReportPage(db: MainBotDb, messages: StreamMessage[], preceding?: StreamMessage, priorRemote = false) {
-  const page = guardLegacyLookups(recoverReportSources(db, messages));
+  const recoverTaskLinks = legacyTaskResolver(db);
+  const page = guardLegacyLookups(recoverReportSources(db, messages)).map(recoverTaskLinks);
   if (preceding && page.length && !opensTurn(page[0])) {
     const [opener] = recoverReportSources(db, [preceding]);
+    const { reportTasks } = recoverTaskLinks(opener);
+    if (reportTasks?.length) page[0] = { ...page[0], reportTasks };
     if (opener.reportPictures || opener.reportSources) {
       page[0] = { ...page[0], reportPictures: opener.reportPictures ?? [] };
     } else if (priorRemote && opener.reportPictures !== null) {

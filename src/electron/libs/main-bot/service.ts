@@ -243,7 +243,7 @@ export interface MainBotHost {
   /** Everything said in the bot's conversation, oldest first. Read when its context starts afresh and when it looks something up. */
   conversation(): MainBotChatLine[];
   /** A message from Aegis to the bot. False when it could not be sent. */
-  tellMain(label: string, text: string, pictures?: TaskPicture[] | null): Promise<boolean>;
+  tellMain(label: string, text: string, pictures?: TaskPicture[] | null, tasks?: import('../../../shared/types').ReportTask[]): Promise<boolean>;
   /** The person's bots, when this Mac has them. */
   bots?: MainBotBots;
 }
@@ -1947,7 +1947,12 @@ export class MainBotService {
         [...watch.earlier, ...(watch.report ? [watch.report] : [])].flatMap(report =>
           (report.pictures ?? []).filter(image => image.sessionId === watch.taskId))));
       sent = await this.host.tellMain(mainBotReportLabel(ready.map(watch => watch.title)), this.reportText(ready),
-        remote ? pictures : null);
+        remote ? pictures : null, ready.map(watch => ({
+          sessionId: watch.taskId,
+          title: watch.title,
+          botId: reported.tasks.some(task => task.id === watch.taskId)
+            ? this.host.bots?.ofTask?.(watch.taskId) ?? null : null,
+        })));
     } catch (failure) {
       console.error('[main-bot] could not deliver a report:', failure);
     } finally {

@@ -163,7 +163,7 @@ const runtimeNoticeClearTimers = new Map<string, number>();
 let projectFileOpenRequestCounter = 0;
 
 type RightPanelFullscreen = Store['rightPanelFullscreen'];
-const FULLSCREEN_TAB_KINDS = new Set<string>(['browser', 'files', 'review', 'images', 'design', 'terminal']);
+const FULLSCREEN_TAB_KINDS = new Set<string>(['browser', 'files', 'review', 'images', 'design', 'terminal', 'task']);
 
 /**
  * Fullscreen belongs to the right panel, not to one tab: opening or switching
@@ -577,6 +577,7 @@ function freshSessionViewFromInfo(info: import('../../shared/types').SessionInfo
     projectCwd: info.projectCwd ?? info.cwd ?? null,
     isChat: info.isChat,
     botConversationId: info.botConversationId,
+    replyBot: info.replyBot,
     envMode: info.envMode ?? (info.worktreePath ? 'worktree' : 'local'),
     worktreePath: info.worktreePath ?? null,
     associatedWorktreePath: info.associatedWorktreePath ?? null,
@@ -2503,7 +2504,7 @@ export const useAppStore = create<Store>()(
 
   setRightPanelFullscreen: (target) => {
     // These just take the whole window; the panel stays shown.
-    if (target === 'images' || target === 'design' || target === 'review' || target === 'terminal' || target === 'launcher') {
+    if (target === 'images' || target === 'design' || target === 'review' || target === 'terminal' || target === 'task' || target === 'launcher') {
       set({
         rightPanelFullscreen: target,
         rightPanelFullscreenChat: false,
@@ -3292,6 +3293,7 @@ function handleSessionList(
       projectCwd: session.projectCwd ?? session.cwd ?? null,
       isChat: session.isChat,
       botConversationId: session.botConversationId,
+      replyBot: session.replyBot,
       envMode: session.envMode ?? (session.worktreePath ? 'worktree' : 'local'),
       worktreePath: session.worktreePath ?? null,
       associatedWorktreePath: session.associatedWorktreePath ?? null,
@@ -3863,7 +3865,7 @@ function handleSessionDeleted(
 
 // 处理用户 prompt
 function handleUserPrompt(
-  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; reportPictures?: import('../../shared/remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; designStyle?: import('../../shared/types').DesignStyleRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
+  payload: { sessionId: string; prompt: string; attachments?: Attachment[]; directoryReferences?: import('../../shared/directory-references').DirectoryReference[]; createdAt?: number; reportTasks?: import('../../shared/types').ReportTask[]; reportPictures?: import('../../shared/remote/pictures').TaskPicture[] | null; workflowPrompt?: WorkflowPromptKind; design?: import('../../shared/types').DesignPromptRef; designSelection?: import('../../shared/types').DesignSelectionRef; designStyle?: import('../../shared/types').DesignStyleRef; reviewComments?: import('../../shared/review-comments').ReviewComment[]; steer?: boolean; promptId?: string; deferred?: boolean },
   set: SetState
 ) {
   const { sessionId, prompt, attachments, createdAt, workflowPrompt, design, designSelection, designStyle, reviewComments, steer, promptId, deferred } = payload;
@@ -3879,6 +3881,7 @@ function handleUserPrompt(
       directoryReferences: payload.directoryReferences,
       createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
       ...(workflowPrompt ? { workflowPrompt } : {}),
+      ...(payload.reportTasks ? { reportTasks: payload.reportTasks } : {}),
       ...(payload.reportPictures !== undefined ? { reportPictures: payload.reportPictures } : {}),
       ...(design ? { design } : {}),
       ...(designSelection ? { designSelection } : {}),
@@ -4116,44 +4119,21 @@ function handleStreamMessage(
       const currentStreaming = currentSession.streaming || createEmptyStreamingState();
 
       if (event.type === 'content_block_delta' && event.delta) {
-        if (event.delta.type === 'text_delta') {
-          const nextText = currentStreaming.text + (typeof event.delta.text === 'string' ? event.delta.text : '');
-          if (nextText === currentStreaming.text && currentStreaming.isStreaming) {
-            return state;
-          }
+        const delta = event.delta;
+        if (delta.type === 'text_delta' || delta.type === 'thinking_delta') {
+          const key = delta.type === 'text_delta' ? 'text' : 'thinking';
+          const value = delta.type === 'text_delta' ? delta.text : delta.thinking;
+          const next = currentStreaming[key] + (typeof value === 'string' ? value : '');
+          if (next === currentStreaming[key] && currentStreaming.isStreaming) return state;
+          const streaming = { ...currentStreaming, isStreaming: true, [key]: next };
+          delete streaming.pendingText;
           return {
             ...state,
             sessions: {
-            ...state.sessions,
-            [sessionId]: {
-              ...currentSession,
-              streaming: {
-                ...currentStreaming,
-                isStreaming: true,
-                  text: nextText,
-                },
-              },
-            },
-          };
-        }
-
-        if (event.delta.type === 'thinking_delta') {
-          const nextThinking =
-            currentStreaming.thinking + (typeof event.delta.thinking === 'string' ? event.delta.thinking : '');
-          if (nextThinking === currentStreaming.thinking && currentStreaming.isStreaming) {
-            return state;
-          }
-          return {
-            ...state,
-            sessions: {
-            ...state.sessions,
-            [sessionId]: {
-              ...currentSession,
-              streaming: {
-                ...currentStreaming,
-                isStreaming: true,
-                  thinking: nextThinking,
-                },
+              ...state.sessions,
+              [sessionId]: {
+                ...currentSession,
+                streaming,
               },
             },
           };
@@ -4161,13 +4141,18 @@ function handleStreamMessage(
       }
 
       if (event.type === 'content_block_stop' && currentStreaming.isStreaming) {
+        // Reset the accumulator, but let Bot views bridge the gap to the
+        // assistant snapshot. The next block, commit or status clears it.
         return {
           ...state,
           sessions: {
             ...state.sessions,
             [sessionId]: {
               ...currentSession,
-              streaming: createEmptyStreamingState(),
+              streaming: {
+                ...createEmptyStreamingState(),
+                ...(currentStreaming.text ? { pendingText: currentStreaming.text } : {}),
+              },
             },
           },
         };
