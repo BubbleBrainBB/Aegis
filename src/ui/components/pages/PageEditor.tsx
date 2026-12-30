@@ -27,7 +27,7 @@ import { askAgentAboutPage, copyPageLink, removePageWithConfirm } from '../../ut
 import { describePageEdited } from '../../utils/page-tree';
 import { loadPreferredProvider } from '../../utils/provider';
 import { PROVIDERS } from '../../utils/provider-catalog';
-import { Download, History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
+import { ChevronDown, ChevronUp, Download, History, Link, MessageCircle, MoreHorizontal, Pin, Redo2, Trash2, Undo2 } from '../icons';
 import { ProjectMarkdownEditor, type MarkdownEditorNoteLink } from '../ProjectMarkdownEditor';
 import { ProjectMarkdownPreview } from '../ProjectMarkdownPreview';
 import {
@@ -48,7 +48,7 @@ import { usePageEditorMenus, type PagePassage } from './page-editor-menus';
 import { pageBlockDrag } from './page-block-drag-extension';
 import { pagePlaceholder } from './page-placeholder-extension';
 import { PageTitleControl } from './PageTitleControl';
-import { acceptAllPageReview, pageReview, pageReviewCount, pageReviewOf, rejectAllPageReview, setPageReview } from './page-review-extension';
+import { acceptAllPageReview, jumpPageReview, pageReview, pageReviewCount, pageReviewOf, rejectAllPageReview, setPageReview } from './page-review-extension';
 import './pages.css';
 
 /** How long after the last keystroke a page is saved. */
@@ -176,7 +176,9 @@ export function PageEditor({
   /** The review as it stands: the editor's while it is there, else the stored one. */
   const reviewBase = useCallback((): string | null => {
     const view = viewRef.current;
-    return view ? (pageReviewOf(view.state)?.base ?? null) : (storedRef.current?.review?.content ?? null);
+    if (!view) return storedRef.current?.review?.content ?? null;
+    const base = pageReviewOf(view.state)?.base;
+    return base === undefined ? null : base.replace(/\n/g, view.state.lineBreak);
   }, []);
 
   const adopt = useCallback((doc: PageDocument) => {
@@ -219,10 +221,12 @@ export function PageEditor({
     let settled = false;
     try {
       const base = reviewBase();
+      const restored = !stored.review && base !== null && viewRef.current ? pageReviewOf(viewRef.current.state) : null;
       const result = await window.electron.pages.update(pageId, {
         ...(textRef.current !== stored.content ? { content: textRef.current } : {}),
         ...(pageTitleOf(titleRef.current) !== stored.title ? { title: titleRef.current } : {}),
-        ...(stored.review ? { review: base } : {}),
+        ...(stored.review || restored ? { review: base } : {}),
+        ...(restored ? { undoReviewBy: restored.by } : {}),
         expectedRevision: stored.revision,
       });
       if (result.ok) {
@@ -675,6 +679,14 @@ export function PageEditor({
           <span className="mr-0.5 whitespace-nowrap text-[12px] text-[var(--text-secondary)]" data-page-review-count>
             {changes === 1 ? '1 change' : `${changes} changes`}
           </span>
+          <div className={TOOL_GROUP}>
+            <button type="button" className={TOOL_BUTTON} aria-label="Previous change" title="Previous change" onClick={() => viewRef.current && jumpPageReview(viewRef.current, -1)}>
+              <ChevronUp className="h-4 w-4" />
+            </button>
+            <button type="button" className={TOOL_BUTTON} aria-label="Next change" title="Next change" onClick={() => viewRef.current && jumpPageReview(viewRef.current, 1)}>
+              <ChevronDown className="h-4 w-4" />
+            </button>
+          </div>
           <button type="button" className={SMALL_BUTTON} data-page-reject-all onClick={() => viewRef.current && rejectAllPageReview(viewRef.current)}>
             Reject all
           </button>

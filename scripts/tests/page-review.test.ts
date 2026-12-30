@@ -3,10 +3,11 @@
 // edits out of what is to review.
 // Run: npx tsx scripts/tests/page-review.test.ts
 import assert from 'node:assert/strict';
-import { acceptReviewHunk, pageReviewHunks, rebaseReview, rejectReviewHunk } from '../../src/shared/page-review';
+import { acceptReviewHunk, hasPageReview, pageInlineChanges, pageReviewHunks, rebaseReview, rejectReviewHunk } from '../../src/shared/page-review';
 
 const text = (...lines: string[]) => lines.join('\n');
 const shape = (base: string, current: string) => pageReviewHunks(base, current).map((h) => [h.removed.join('|'), h.added.join('|')]);
+const inline = (a: string, b: string) => pageInlineChanges(a, b)?.map((r) => [a.slice(r.fromA, r.toA), b.slice(r.fromB, r.toB)]);
 
 /** Applying every hunk to the base must give the page: the hunks are a whole account of the difference. */
 function assertAccounts(base: string, current: string) {
@@ -22,6 +23,64 @@ const tests: Array<[string, () => void]> = [
   ['nothing differs, nothing to review', () => {
     assert.deepEqual(pageReviewHunks('a\nb', 'a\nb'), []);
     assert.deepEqual(pageReviewHunks('', ''), []);
+  }],
+  ['a single trailing space in prose needs no decision in either direction', () => {
+    for (const [a, b] of [['窗外正在下雨。 ', '窗外正在下雨。'], ['a\nb ', 'a \nb'], ['**bold** \r\n', '**bold**\r\n']]) {
+      assert.deepEqual(shape(a, b), []);
+      assert.equal(hasPageReview(a, b), false);
+      assert.equal(hasPageReview(b, a), false);
+    }
+  }],
+  ['hard breaks, indentation, code, blank lines and non-ASCII spaces stay reviewable', () => {
+    for (const [a, b] of [
+      ['a  \nb', 'a\nb'], ['a  \nb', 'a \nb'], ['a\\ \nb', 'a\\\nb'],
+      ['x\ny', 'x\n y'], ['a\n \nb', 'a\n\nb'], ['x\t', 'x'], ['x\u00a0', 'x'],
+      ['    code ', '    code'], ['\tcode ', '\tcode'], ['`a \nb`', '`a\nb`'],
+      ['```ts\nx \n```', '```ts\nx\n```'], ['~~~\nx ', '~~~\nx'],
+      ['> ~~~\n> x \n> ~~~', '> ~~~\n> x\n> ~~~'], ['<pre>\nx \n</pre>', '<pre>\nx\n</pre>'],
+    ]) {
+      assert.equal(hasPageReview(a, b), true, JSON.stringify(a));
+      assert.equal(hasPageReview(b, a), true);
+      assertAccounts(a, b);
+      assertAccounts(b, a);
+    }
+  }],
+  ['a cosmetic line between edits is an anchor, and manual edits there are kept', () => {
+    const base = 'one \nprose \nthree';
+    const page = 'ONE\nprose\nTHREE';
+    const [first, second] = pageReviewHunks(base, page);
+    assert.deepEqual(shape(base, page), [['one ', 'ONE'], ['three', 'THREE']]);
+    const accepted = acceptReviewHunk(base, first);
+    const rejected = rejectReviewHunk(page, second);
+    assert.equal(accepted, 'ONE\nprose \nthree');
+    assert.equal(rejected, 'ONE\nprose\nthree');
+    assert.equal(hasPageReview(accepted, rejected), false);
+    assert.equal(rebaseReview(base, page, 'ONE\nmine\nTHREE'), 'one \nmine\nthree');
+  }],
+  ['prose example: nine raw edits become six decisions with the original lines intact', () => {
+    const a = ['窗外正在下雨。 ', '”深蓝，浅蓝“， ', '用PDF预览吗？ ', '下载A4文件', '纸张A4横向', '画布？ ', '色颜色 ', '铅笔。 ', '纸张。 '];
+    const b = ['窗外正在下雨。', '“深蓝，浅蓝”，', '用 PDF 预览吗？', '下载 A4 文件', '纸张 A4 横向', '画布？', '颜色', '铅笔。', '纸张。\n\n新增'];
+    const base = a.join('\n\n');
+    const current = b.join('\n\n');
+    assert.equal(a.filter((line, i) => line !== b[i]).length, 9);
+    const hunks = pageReviewHunks(base, current);
+    assert.equal(hunks.length, 6);
+    assert.deepEqual(hunks[0].removed, [a[1]]);
+    assert.deepEqual(hunks[1].added, [b[2]]);
+    assert.deepEqual(inline(a[1], b[1]), [['”', '“'], ['“', '”'], [' ', '']]);
+    assert.deepEqual(inline(a[2], b[2]), [['', ' '], ['', ' '], [' ', '']]);
+    assert.deepEqual(inline(b[2], a[2]), [[' ', ''], [' ', ''], ['', ' ']]);
+    assert.deepEqual(inline('我👩‍💻，来了', '我👨‍💻，来啦'), [['👩‍💻', '👨‍💻'], ['了', '啦']]);
+    assert.deepEqual(hunks.at(-1)?.removed, []);
+    assert.deepEqual(hunks.at(-1)?.added, ['', '新增']);
+    let accepted = base;
+    let rejected = current;
+    for (const h of hunks.reverse()) {
+      accepted = acceptReviewHunk(accepted, h);
+      rejected = rejectReviewHunk(rejected, h);
+    }
+    assert.deepEqual(shape(accepted, current), []);
+    assert.deepEqual(shape(base, rejected), []);
   }],
   ['a replaced line, added lines and removed lines are each one change', () => {
     const base = text('# Plan', '', 'Old sentence.', '', '- one', '- two', '', 'End.');
