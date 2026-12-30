@@ -18,10 +18,12 @@ export function DesignComposerControls({ sessionId, documentId }: { sessionId: s
   const setChoice = useDesignStore((s) => s.setComposerChoice);
   const cwd = useAppStore((s) => s.sessions[sessionId]?.projectCwd ?? s.sessions[sessionId]?.cwd ?? null);
   // What was saved for this conversation, or the open design's own style when nothing was picked.
-  // A conversation that has not started names its project folder, so the project's own style resolves.
+  // Only a conversation that has not started names its project folder, so the project's own style resolves;
+  // a started one is on record with its project.
+  const draftCwd = useAppStore((s) => (s.sessions[sessionId]?.isDraft ? cwd : null));
   useEffect(() => {
-    void useDesignStore.getState().loadComposerChoice(sessionId, documentId, cwd);
-  }, [sessionId, documentId, cwd]);
+    void useDesignStore.getState().loadComposerChoice(sessionId, documentId, draftCwd);
+  }, [sessionId, documentId, draftCwd]);
   const [picking, setPicking] = useState(false);
   // The name gives way when the row is tight (design.css); hovering says it in full.
   const chosen = [choice.styleName ? `Style: ${choice.styleName}` : "", choice.templateName ? `Template: ${choice.templateName}` : ""].filter(Boolean).join(" · ");
