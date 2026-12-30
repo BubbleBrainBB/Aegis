@@ -111,10 +111,10 @@ function ok(label) {
   assert.match(chatPane, /requestSessionHydration\(sessionId\)/, 'ChatPane must hydrate via the store action');
   // Anchor hardening: the layout effect must NOT unconditionally zero the
   // prepend anchor (streaming re-runs wiped in-flight anchors).
-  const layoutEffect = chatPane.slice(
-    chatPane.indexOf('const previous = scrollUpdateStateRef.current;'),
-    chatPane.indexOf('scrollUpdateStateRef.current = { key: scrollPositionKey, messageCount: count };')
-  );
+  const start = chatPane.indexOf('const previous = scrollUpdateStateRef.current;');
+  const end = chatPane.indexOf('scrollUpdateStateRef.current = {', start);
+  assert.ok(start >= 0 && end > start, 'locate both boundaries of the scroll update');
+  const layoutEffect = chatPane.slice(start, end);
   assert.equal(
     (layoutEffect.match(/scrollHeightBeforeLoadRef\.current = 0;/g) || []).length,
     2,
