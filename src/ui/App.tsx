@@ -1301,15 +1301,16 @@ export function App() {
       )}
       </div>
 
-      <SessionRightPanelPresence sessionId={activeSessionId}>
-      {(sessionChanged) => !showSettings &&
-      activeWorkspace === 'chat' &&
-      !remoteSession &&
+      <SessionRightPanelPresence
+        sessionId={activeSessionId}
+        active={!showSettings && activeWorkspace === 'chat' && !remoteSession}
+      >
+      {(ownerChanged) =>
       (openUtilityPanel !== null || (rightUtilityPanelHidden && rightUtilityTabs.length > 0)) ? (
         <RightUtilityWorkspace
           key="right-utility-workspace"
           hidden={activeUtilityPanel === null}
-          instantReveal={rightUtilityInstantRevealPending || sessionChanged}
+          instantReveal={rightUtilityInstantRevealPending || ownerChanged}
           activePanel={activeUtilityPanel}
           tabs={rightUtilityTabDescriptors}
           activeTab={

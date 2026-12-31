@@ -68,7 +68,9 @@ export function ResizableRightPane({
   }, [width, maximumWidth, fullscreen, hidden, resizable, isPresent, paneWidth]);
 
   useLayoutEffect(() => {
-    const immediate = instantReveal || fullscreen || wasFullscreenRef.current || reducedMotion;
+    // AnimatePresence retains the last props on exit. An instant restore
+    // must not also skip a subsequent manual close.
+    const immediate = (instantReveal && isPresent) || fullscreen || wasFullscreenRef.current || reducedMotion;
     wasFullscreenRef.current = fullscreen;
     const controls = animate(progress, hidden || !isPresent ? 0 : 1, {
       ...(immediate ? { duration: 0 } : { type: 'spring' as const, duration: 0.3, bounce: 0 }),
