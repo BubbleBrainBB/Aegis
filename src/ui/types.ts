@@ -470,6 +470,7 @@ export interface SessionView {
   activeCodexTurnId?: string | null;
   streaming: SessionStreamingState;
   runtimeNotice?: 'completed' | 'error';
+  codexAttention?: import('../shared/types').SessionInfo['codexAttention'];
   /** How the agent says its latest turn ended; null when it did not say (shared/turn-report.ts). */
   turnReport?: import('../shared/turn-report').TurnReport | null;
   /** Compact plain-text snippet of the latest top-level assistant reply, for sidebar previews. */
@@ -498,6 +499,7 @@ export interface AppState {
   chatLayoutMode: ChatLayoutMode;
   savedSplitVisible: boolean;
   activePaneId: ChatPaneId;
+  attentionTarget?: { sessionId: string; messageId: string };
   chatPanes: Record<ChatPaneId, ChatPaneState>;
   chatSplitRatio: number;
   showNewSession: boolean;
@@ -550,6 +552,7 @@ export interface AppState {
   historyNavigationTarget: {
     sessionId: string;
     /** The message to land on; a target naming a tool call may lack it (live messages are not always stamped). */
+    messageId?: string;
     messageCreatedAt?: number;
     nonce: number;
     /** Set false to scroll without the locate-flash highlight (outline rail). */

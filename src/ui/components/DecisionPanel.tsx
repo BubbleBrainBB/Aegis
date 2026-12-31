@@ -45,10 +45,11 @@ export function DecisionPanel({ input, onSubmit, agentName = 'The agent', pendin
   };
   const isSelected = (label: string) => (selections[key] || []).includes(label);
 
-  // Reclaim focus after a higher-priority request or a failed send.
+  // A nonblocking request can arrive while the composer is in use.
   const typingAnswer = otherOpen[key] || (!!asyncQuestion && !options.length);
   useEffect(() => {
     if (asyncQuestion?.hidden || asyncQuestion?.sending) return;
+    if (asyncQuestion && document.activeElement !== document.body && !root.current?.contains(document.activeElement)) return;
     if (typingAnswer) otherField.current?.focus();
     else root.current?.focus({ preventScroll: true });
   }, [step, key, otherOpen, typingAnswer, asyncQuestion?.hidden, asyncQuestion?.sending]);

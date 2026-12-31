@@ -1447,6 +1447,7 @@ contextBridge.exposeInMainWorld('electron', {
 
 
 
+  setCodexChatVisibility: (pane: string, id: string | null) => ipcRenderer.send('codex-chat-visibility', pane, id),
   replyToCodexQuestion: (reply: import('../shared/codex-async-questions').CodexQuestionReply) =>
     ipcRenderer.invoke('reply-to-codex-question', reply),
   getSessionGoal: (sessionId: string) => ipcRenderer.invoke('get-session-goal', sessionId),

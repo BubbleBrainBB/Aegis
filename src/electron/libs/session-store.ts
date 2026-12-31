@@ -1,3 +1,4 @@
+import { codexAttention, type CodexAttention } from '../../shared/codex-async-questions';
 import { uniquePictures, type TaskPicture } from '../../shared/remote/pictures';
 import { opensTurn } from '../../shared/turn-boundary';
 import { copyComputerUseFrames } from './codex-computer-use';
@@ -458,6 +459,10 @@ export function initialize(): void {
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS codex_attention (
+      message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS agent_profiles (
       id TEXT PRIMARY KEY,
       data TEXT NOT NULL,
@@ -738,6 +743,22 @@ export function initialize(): void {
   runStoredRowPassOnce('message-metadata', backfillMessageMetadata);
   runStoredRowPassOnce('externalized-message-payloads', backfillExternalizedMessagePayloads);
   runStoredRowPassOnce('search-index-text', rebalanceSearchIndexText);
+  // Existing Question Cards predate the pending index. Restrict this one-time
+  // pass to candidate Codex rows, including large externalized replies.
+  runStoredRowPassOnce('codex-attention', () => {
+    const candidates = getDb().prepare(`
+      SELECT m.id, m.session_id, m.data, m.created_at FROM messages m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE s.provider = 'codex' AND m.message_type = 'assistant'
+        AND (instr(m.data, '"codexQuestion"') OR instr(m.data, '"__aegisStorage"'))
+    `);
+    const insert = getDb().prepare('INSERT OR IGNORE INTO codex_attention(message_id) VALUES (?)');
+    const pending: string[] = [];
+    for (const row of candidates.iterate() as Iterable<StoredAttentionRow>) {
+      if (readStoredAttention(row)) pending.push(row.id);
+    }
+    getDb().transaction(() => { for (const id of pending) insert.run(id); })();
+  });
   // Records kept for tasks that are gone, or in a layout this version does not read.
   getDb().prepare(`
     DELETE FROM devin_request_cache
@@ -2796,9 +2817,46 @@ export function getStoredMessage(sessionId: string, id: string): StreamMessage |
   return row ? readStoredMessagePayload(row.data, row.created_at) : null;
 }
 
+type StoredAttentionRow = { id: string; session_id: string; data: string; created_at: number };
+
+function readStoredAttention(row: StoredAttentionRow): CodexAttention | undefined {
+  try {
+    const message = readStoredMessagePayload(row.data, row.created_at);
+    const item = codexAttention(message, row.session_id);
+    return item?.uuid === row.id ? item : undefined;
+  } catch {
+    // An unavailable artifact must not prevent opening any of the other tasks.
+    return undefined;
+  }
+}
+
+// Session lists contain no transcript. Look up only outstanding items,
+// including those outside the most recent history page.
+export function pendingCodexAttention(): Map<string, CodexAttention[]> {
+  const items = new Map<string, CodexAttention[]>();
+  const rows = getDb().prepare(`SELECT m.id, m.session_id, m.data, m.created_at, s.codex_session_id
+    FROM codex_attention a CROSS JOIN messages m ON m.id = a.message_id
+    CROSS JOIN sessions s ON s.id = m.session_id
+    WHERE s.provider = 'codex'
+    ORDER BY m.sort_key, m.rowid`).all() as (StoredAttentionRow & { codex_session_id: string | null })[];
+  for (const row of rows) {
+    const item = readStoredAttention(row);
+    if (!item || item.question.threadId !== row.codex_session_id) continue;
+    const list = items.get(row.session_id) ?? [];
+    list.push(item);
+    items.set(row.session_id, list);
+  }
+  return items;
+}
+
+function indexCodexAttention(sessionId: string, message: StreamMessage): void {
+  if (message.type === 'assistant' && message.codexQuestion && codexAttention(message, sessionId))
+    getDb().prepare('INSERT OR IGNORE INTO codex_attention(message_id) VALUES (?)').run(message.uuid);
+}
+
 // Mutate only the payload. Re-inserting an older assistant message would
 // replace the sidebar preview and could move it past the user's answer.
-export function resolveCodexQuestion(sessionId: string, messageId: string, resolution: 'answered' | 'skipped'): void {
+export function resolveCodexQuestion(sessionId: string, messageId: string, resolution: 'answered' | 'skipped' | 'read'): void {
   const message = getStoredMessage(sessionId, messageId);
   if (message?.type !== 'assistant' || !message.codexQuestion || message.codexQuestion.resolution) return;
   message.codexQuestion.resolution = resolution;
@@ -2806,6 +2864,7 @@ export function resolveCodexQuestion(sessionId: string, messageId: string, resol
   getDb().prepare('UPDATE messages SET data = ? WHERE session_id = ? AND id = ?')
     .run(record.data, sessionId, messageId);
   if (record.artifact) upsertMessagePayloadArtifact(sessionId, messageId, record.artifact);
+  getDb().prepare('DELETE FROM codex_attention WHERE message_id = ?').run(messageId);
 }
 
 /** Only the stored command referenced by this preview can be read, never a path supplied by the renderer. */
@@ -2926,6 +2985,7 @@ export function addMessage(sessionId: string, message: StreamMessage, options?: 
   } else {
     deleteMessagePayloadArtifactForMessage(sessionId, record.id);
   }
+  indexCodexAttention(sessionId, message);
   searchIndexStmt.run(
     record.id,
     record.sessionId,
@@ -3001,6 +3061,7 @@ export function replaceSessionHistory(sessionId: string, messages: StreamMessage
         upsertMessagePayloadArtifact(sessionId, record.id, record.artifact);
         nextArtifactPaths.add(record.artifact.filePath);
       }
+      indexCodexAttention(sessionId, message);
       insertSearchIndexStmt.run(
         record.id,
         record.sessionId,

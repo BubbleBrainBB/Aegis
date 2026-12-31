@@ -115,6 +115,7 @@ import type {
 
 declare global {
   interface ElectronAPI {
+    setCodexChatVisibility: (pane: string, id: string | null) => void;
     replyToCodexQuestion: (reply: import('./shared/codex-async-questions').CodexQuestionReply) => Promise<void>;
     getSessionGoal: (sessionId: string) => Promise<import('./shared/session-goal').SessionGoalSnapshot>;
     changeSessionGoal: (sessionId: string, action: import('./shared/session-goal').GoalAction, settings?: import('./shared/session-goal').GoalSettings) => Promise<import('./shared/session-goal').SessionGoalSnapshot>;

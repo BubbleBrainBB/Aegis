@@ -51,7 +51,7 @@ import { isPinnableRailSection, useRailPinsStore, type PinnableRailSection } fro
 import { useSessionOrganization } from '../store/useSessionOrganizationStore';
 import { useSidebarViewStore } from '../store/useSidebarViewStore';
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../store/useWorkflowStore';
-import { deriveSidebarSessionState } from '../utils/sidebar-view';
+import { deriveSidebarSessionState, hasUnreadCodexMessage } from '../utils/sidebar-view';
 
 const SIDEBAR_NAV_ICON_CLASS = 'h-[15px] w-[15px]';
 const SIDEBAR_TRIGGER_CLASS =
@@ -561,6 +561,7 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
                   label="My Tasks"
                   active={activeWorkspace === 'tasks'}
                   badge={needsInputCount}
+                  unread={visibleSessions.some(s => !organization.sessions[s.id]?.archived && hasUnreadCodexMessage(s))}
                   onClick={() => goToWorkspace('tasks')}
                 />
               </div>
@@ -755,6 +756,7 @@ function SidebarNavRow({
   title,
   active,
   badge,
+  unread,
   onClick,
 }: {
   icon: ReactNode;
@@ -763,6 +765,7 @@ function SidebarNavRow({
   active?: boolean;
   /** Small trailing count (hidden when 0): tasks waiting on you. */
   badge?: number;
+  unread?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -784,6 +787,7 @@ function SidebarNavRow({
         {icon}
       </span>
       <span className="min-w-0 flex-1 truncate text-[13px] font-normal">{label}</span>
+      {unread && <span title="Unread agent message" data-async-unread className="size-2 rounded-full bg-[var(--accent)]" />}
       {badge ? (
         <span className="text-[12px] tabular-nums text-[var(--warning)]" data-nav-badge>
           {badge}

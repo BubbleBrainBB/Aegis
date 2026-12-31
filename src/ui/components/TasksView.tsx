@@ -1,3 +1,4 @@
+import { hasUnreadCodexMessage } from '../utils/sidebar-view';
 import { toast } from 'sonner';
 import { useSessionOrganization, useSessionOrganizationStore, changeSessionOrganization } from '../store/useSessionOrganizationStore';
 import { textInputDialog } from './ui/text-input-dialog';
@@ -881,7 +882,9 @@ const SessionItem = memo(function SessionItem({
       <Pin className="h-3.5 w-3.5" fill={session.pinned ? 'currentColor' : 'none'} />
     </button>
   );
-  const unreadDot = unread ? <span aria-label="Unread conversation" title="Unread conversation" className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" /> : null;
+  const unreadDot = hasUnreadCodexMessage(session)
+    ? <span aria-label="Unread agent message" title="Unread agent message" data-async-unread className="size-2 shrink-0 rounded-full bg-[var(--accent)]" />
+    : unread ? <span aria-label="Unread conversation" title="Unread conversation" className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" /> : null;
   const deviceMark = session.device ? (
     <Monitor
       data-session-device

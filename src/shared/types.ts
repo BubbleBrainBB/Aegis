@@ -1111,7 +1111,7 @@ export type ServerEvent =
   // Incremental stdout/stderr from a tool that is still running (codex
   // commandExecution). Transient display data — never persisted.
   | { type: 'stream.tool_output_delta'; payload: { sessionId: string; toolUseId: string; delta: string } }
-  | { type: 'codex.question.resolved'; payload: { sessionId: string; messageId: string; resolution: 'answered' | 'skipped' } }
+  | { type: 'codex.question.resolved'; payload: { sessionId: string; messageId: string; resolution: 'answered' | 'skipped' | 'read' } }
   | { type: 'permission.request'; payload: PermissionRequestPayload }
   // The provider resolved/abandoned a pending permission request (process
   // death, stop, server-side resolution) — the card must be dropped.
@@ -1187,7 +1187,7 @@ export type ServerEvent =
   | { type: 'session.teamChanged'; payload: { sessionId: string; teamMode: SessionTeamMode; teamId: string | null } }
   | { type: 'automation.changed'; payload: AutomationSnapshot }
   // 系统通知点击后的回位事件（主进程 → 聚焦窗口后广播）
-  | { type: 'app.focusSession'; payload: { sessionId: string } }
+  | { type: 'app.focusSession'; payload: { sessionId: string; messageId?: string } }
   | { type: 'browser.open-panel'; payload: { sessionId: string; tab?: string } }
   // An agent booted or launched an app on a simulator: show its pane.
   | { type: 'ios-simulator.open-panel'; payload: { sessionId: string; udid: string } };
@@ -1782,6 +1782,7 @@ export interface SessionInfo {
   channelId?: string;
   teamMode?: SessionTeamMode;
   teamId?: string | null;
+  codexAttention?: import('./codex-async-questions').CodexAttention[];
   /** Set when this session was created by handing off from another agent. */
   /** How the agent says its latest turn ended (shared/turn-report.ts); null when it did not say. */
   turnReport?: import('./turn-report').TurnReport | null;

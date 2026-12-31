@@ -1,3 +1,4 @@
+import { hasUnreadCodexMessage } from '../../utils/sidebar-view';
 import { memo, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import type { BotAvatarColor, BotAvatarShape, BotInfo, BotTaskInfo } from '../../../shared/bots';
@@ -312,6 +313,7 @@ export function SidebarBots() {
                   bot={bot}
                   session={session}
                   state={state}
+                  unread={hasUnreadCodexMessage(session) || work.some(child => hasUnreadCodexMessage(child.session))}
                   running={activities[index].running}
                   waiting={activities[index].waiting}
                   order={index + 1}
@@ -414,6 +416,7 @@ export const MainBotRow = memo(function MainBotRow({ running, waiting, unread = 
     if (!sessionId || !unread || !reading) return;
     void changeSessionOrganization({ kind: 'unread', sessionId, unread: false }).catch(error => toast.error(String(error)));
   }, [sessionId, unread, reading]);
+  const asyncUnread = useAppStore(s => hasUnreadCodexMessage(sessionId ? s.sessions[sessionId] : undefined));
   const showUnread = unread && !reading && !running && !waiting;
   return (
     <div
@@ -439,7 +442,8 @@ export const MainBotRow = memo(function MainBotRow({ running, waiting, unread = 
           <span className={`${SECOND_LINE} text-[var(--text-muted)]`} data-bot-role>{MAIN_BOT_TEAM_ROLE}</span>
         )}
       </span>
-      {!waiting && (running > 0 || showUnread) ? (
+      {asyncUnread && <span title="Unread agent message" data-async-unread className="size-2 shrink-0 rounded-full bg-[var(--accent)]" />}
+      {!waiting && (running > 0 || (showUnread && !asyncUnread)) ? (
         <span className="flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden="true"
           data-main-bot-status={running ? 'working' : 'unread'} title={running ? 'Working' : 'Unread reply'}>
           {running ? (
@@ -457,6 +461,7 @@ export const BotRow = memo(function BotRow({
   bot,
   session,
   state,
+  unread,
   running,
   waiting,
   order,
@@ -468,6 +473,7 @@ export const BotRow = memo(function BotRow({
   session: SessionView;
   /** Where the bot's own conversation stands. */
   state: SidebarSessionState | null;
+  unread?: boolean;
   /** How many of its conversation and tasks run, and how many wait on you: what the row reports. */
   running: number;
   waiting: number;
@@ -526,6 +532,7 @@ export const BotRow = memo(function BotRow({
           <span className={`${SECOND_LINE} text-[var(--text-muted)]`} data-bot-role>{bot.role}</span>
         ) : null}
       </span>
+      {unread && <span title="Unread agent message" data-async-unread className="size-2 shrink-0 rounded-full bg-[var(--accent)]" />}
       {hasWork ? (
         <button
           type="button"

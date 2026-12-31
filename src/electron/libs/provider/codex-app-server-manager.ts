@@ -1,4 +1,4 @@
-import { readAsyncQuestion, type CodexAsyncQuestion } from '../../../shared/codex-async-questions';
+import { readAsyncItem, type CodexAsyncQuestion } from '../../../shared/codex-async-questions';
 import { questionAnswerValues, resolveQuestionAnswer } from '../../../shared/question-answers';
 import { getCodexMcpServers, userCodexConfigPath } from '../codex-mcp-settings';
 import { getWorkflowSessionPolicy } from '../workflow/session-hooks';
@@ -3191,9 +3191,9 @@ export class CodexAppServerManager extends EventEmitter {
             break;
           }
           case 'agentMessage': {
-            // Async questions arrive as complete items (no token stream).
+            // Explicit async messages and questions arrive as complete items.
             // Do not publish their text separately before the metadata.
-            if (item.delivery === 'async' && Array.isArray(item.questions)) break;
+            if (item.delivery === 'async') break;
             this.emit('agent_message_started', { threadId, phase: item.phase });
             const text = this.extractTextContent(item);
             if (text) {
@@ -3230,9 +3230,10 @@ export class CodexAppServerManager extends EventEmitter {
             const text = this.extractTextContent(item);
             const session = this.sessions.get(threadId);
             if (!session) break;
-            const codexQuestion = readAsyncQuestion(
+            const codexQuestion = readAsyncItem(
               threadId, session.providerThreadId, this.readString(params, 'turnId') || this.readString(item, 'turnId'), item
             );
+            if (codexQuestion && !codexQuestion.questions.length && !text?.trim()) break;
             if (codexQuestion) {
               const key = JSON.stringify([codexQuestion.turnId, codexQuestion.itemId]);
               const completed = session.completedQuestions ??= new Set();

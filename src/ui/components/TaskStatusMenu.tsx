@@ -59,7 +59,8 @@ export function TaskStatusMenu({
   // A running task, one asking for an approval mid-turn, a draft and a task
   // on another Mac keep the state they report.
   const enabled =
-    Boolean(state) && state !== 'running' && session.permissionRequests.length === 0 && !session.device && !session.isDraft;
+    Boolean(state) && state !== 'running' && session.permissionRequests.length === 0 &&
+    !session.codexAttention?.some(item => item.question.questions.length) && !session.device && !session.isDraft;
   const manualStatus = useSessionOrganizationStore((s) => s.sessions[session.id]?.manualStatus ?? null);
   const icon = <TaskStateIcon state={state} failed={failed} />;
   if (!enabled) return icon;

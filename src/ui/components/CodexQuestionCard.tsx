@@ -8,10 +8,11 @@ interface Props {
   messageId: string;
   pendingCount: number;
   hidden?: boolean;
+  agentName?: string;
   onStop?: () => void;
 }
 
-export function CodexQuestionCard({ question, messageId, pendingCount, hidden = false, onStop }: Props) {
+export function CodexQuestionCard({ question, messageId, pendingCount, hidden = false, agentName = 'Codex', onStop }: Props) {
   const busy = useRef(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -36,7 +37,7 @@ export function CodexQuestionCard({ question, messageId, pendingCount, hidden = 
   };
   return (
     <div hidden={hidden} data-codex-question={question.itemId} aria-busy={sending}>
-      <DecisionPanel input={decisionInput(question)} agentName="Codex" pendingCount={pendingCount}
+      <DecisionPanel input={decisionInput(question)} agentName={agentName} pendingCount={pendingCount}
         asyncQuestion={{ hidden, sending, onStop }} onSubmit={submit} />
       {error && <div role="alert" className="px-3 pt-1 text-xs text-[var(--text-secondary)]">{error}</div>}
     </div>

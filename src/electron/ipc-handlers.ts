@@ -324,6 +324,7 @@ import {
   getNotificationSettings,
   notifySessionDone,
   notifySessionInput,
+  notifyCodexAttention,
   notifyWaitOver,
   isQuestionRequest,
   setNotificationSettings,
@@ -6183,16 +6184,33 @@ export function setupIPCHandlers(mainWindow: BrowserWindow): void {
     }
   });
 
+  // Multiple panes can display a task, including a bot's side panel.
+  const visibleChats = new WeakMap<Electron.WebContents, Map<string, string>>();
+  ipcMain.removeAllListeners('codex-chat-visibility');
+  ipcMainOn('codex-chat-visibility', ({ sender }, pane: string, sessionId: string | null) => {
+    let panes = visibleChats.get(sender);
+    if (!panes) {
+      panes = new Map();
+      visibleChats.set(sender, panes);
+      sender.on('did-start-loading', () => panes?.clear());
+    }
+    if (sessionId) panes.set(pane, sessionId);
+    else panes.delete(pane);
+  });
+
   configureNotifications({
+    isSessionVisible: id => BrowserWindow.getAllWindows().some(win =>
+      !win.isDestroyed() && win.isVisible() && win.isFocused() &&
+      Array.from(visibleChats.get(win.webContents)?.values() ?? []).includes(id)),
     isWindowFocused: () =>
       BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && win.isFocused()),
     onActivate: (target) => {
       if (!mainWindow.isDestroyed()) {
         mainWindow.show();
         mainWindow.focus();
-        broadcast(mainWindow, {
+        (target.messageId ? sendSessionReply : broadcast)(mainWindow, {
           type: 'app.focusSession',
-          payload: { sessionId: target.sessionId },
+          payload: { sessionId: target.sessionId, messageId: target.messageId },
         });
       }
     },
@@ -10873,9 +10891,13 @@ function handleSessionList(mainWindow: BrowserWindow, replyOnly = false): void {
     const bot = byId.get(task.botId);
     if (bot && !speakers.has(task.sessionId)) speakers.set(task.sessionId, bot);
   }
-  const sessionInfos: SessionInfo[] = rows.map((row) =>
-    buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id], speakers)
-  );
+  const attention = sessions.pendingCodexAttention();
+  const sessionInfos: SessionInfo[] = rows.map((row) => ({
+    ...buildSessionInfoFromRow(row, latestClaudeModelUsageBySession[row.id], speakers),
+    // An empty list is authoritative too. Old history may belong to a
+    // previous provider binding and must not resurrect its questions.
+    codexAttention: row.provider === 'codex' ? attention.get(row.id) ?? [] : undefined,
+  }));
 
   emit(mainWindow, {
     type: 'session.list',
@@ -13254,6 +13276,10 @@ function startRunner(
               attributedMessage,
               provider === 'claude' ? { sortKey: claudeSortKey(session.id, attributedMessage.createdAt ?? Date.now()) } : undefined
             );
+            if (attributedMessage.type === 'assistant' && attributedMessage.codexQuestion &&
+                !attributedMessage.parentToolUseId && session.hidden_from_threads !== 1) {
+              notifyCodexAttention(session, attributedMessage.uuid, !!attributedMessage.codexQuestion.questions.length);
+            }
           }
           // A PR the agent opened with `gh pr create` belongs to this session,
           // as if it had been made with the Create PR button.

@@ -1,3 +1,4 @@
+import { codexAttention } from '../../shared/codex-async-questions';
 import { useWorkflowStore } from './useWorkflowStore';
 import { startFailed, startSucceeded } from '../utils/start-lease';
 import { clearDraftComposer } from '../utils/draft-composer';
@@ -611,6 +612,7 @@ function freshSessionViewFromInfo(info: import('../../shared/types').SessionInfo
     handoffSourceProvider: info.handoffSourceProvider || null,
     device: info.device,
     remoteSettings: info.remoteSettings,
+    codexAttention: info.codexAttention,
     turnReport: info.turnReport ?? null,
     lastAssistantPreview: info.lastAssistantPreview ?? null,
     latestClaudeModelUsage: info.latestClaudeModelUsage,
@@ -1198,6 +1200,17 @@ export const useAppStore = create<Store>()(
         break;
 
       case 'stream.message':
+        if (event.payload.message.type === 'assistant' && event.payload.message.codexQuestion) {
+          const { sessionId, message } = event.payload;
+          const item = codexAttention(message, sessionId);
+          if (item) set(state => {
+            const session = state.sessions[sessionId];
+            if (!session || session.codexAttention?.some(entry => entry.uuid === item.uuid)) return state;
+            return { sessions: { ...state.sessions, [sessionId]: {
+              ...session, codexAttention: [...(session.codexAttention ?? []), item],
+            } } };
+          });
+        }
         if (event.payload.message.type === 'widget_draft') {
           // A show_widget call still being written: drawn live, never kept.
           useWidgetDraftStore.getState().put(event.payload.sessionId, event.payload.message);
@@ -1280,7 +1293,9 @@ export const useAppStore = create<Store>()(
             message.type === 'assistant' && message.uuid === messageId && message.codexQuestion
               ? { ...message, codexQuestion: { ...message.codexQuestion, resolution } }
               : message);
-          return { sessions: { ...state.sessions, [sessionId]: { ...session, messages } } };
+          return { sessions: { ...state.sessions, [sessionId]: {
+            ...session, messages, codexAttention: session.codexAttention?.filter(entry => entry.uuid !== messageId),
+          } } };
         });
         break;
       }
@@ -1563,10 +1578,21 @@ export const useAppStore = create<Store>()(
         break;
 
       // 系统通知点击回位
-      case 'app.focusSession':
-        get().setActiveSession(event.payload.sessionId);
+      case 'app.focusSession': {
+        const { sessionId, messageId } = event.payload;
+        get().setActiveSession(sessionId);
         set({ showSettings: false });
+        if (messageId) {
+          get().setRightPanelFullscreen(null);
+          get().setChatSidebarView('threads');
+          const pending = get().sessions[sessionId]?.codexAttention?.some(item => item.uuid === messageId);
+          set({
+            attentionTarget: pending ? { sessionId, messageId } : undefined,
+            historyNavigationTarget: pending ? null : { sessionId, messageId, nonce: Date.now() },
+          });
+        }
         break;
+      }
 
       // Browser Use：agent 动作自动打开会话浏览器面板（Codex parity）
       case 'browser.open-panel': {
@@ -3327,6 +3353,8 @@ function handleSessionList(
       handoffSourceProvider: session.handoffSourceProvider || null,
       device: session.device,
       remoteSettings: session.remoteSettings,
+      codexAttention: session.codexAttention,
+      activeCodexTurnId: existing?.activeCodexTurnId,
       turnReport: session.turnReport ?? null,
       lastAssistantPreview:
         session.lastAssistantPreview !== undefined
@@ -3583,6 +3611,7 @@ function handleSessionStatus(
               : session.associatedWorktreeRef ?? null,
           agentWorktreePath: agentWorktreePath !== undefined ? agentWorktreePath : session.agentWorktreePath ?? null,
           provider: provider || session.provider,
+          codexAttention: (provider || session.provider) === 'codex' ? session.codexAttention : undefined,
           model: model !== undefined ? (model || undefined) : session.model,
           betas: betas !== undefined ? betas : session.betas,
           claudeAccessMode:
@@ -3809,6 +3838,8 @@ function handleSessionHistory(
           ...session,
           status,
           messages: sanitizedMessages,
+          codexAttention: session.provider === 'codex' ? session.codexAttention ?? sanitizedMessages.flatMap(message =>
+            codexAttention(message, sessionId) ?? []) : undefined,
           lastAssistantPreview:
             extractLatestAssistantPreview(sanitizedMessages) ??
             (hasMore === true ? session.lastAssistantPreview ?? null : null),

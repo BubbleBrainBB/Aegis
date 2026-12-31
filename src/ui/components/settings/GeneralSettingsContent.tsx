@@ -124,7 +124,7 @@ export function GeneralSettingsContent() {
       <SettingsRow variant="card" label="Task completed">
         <PreferenceSelect label="Task completed" value={completion} disabled={disabled} options={[{ value: 'off', label: 'Off' }, { value: 'unfocused', label: 'When in background' }, { value: 'always', label: 'Always' }]} onChange={value => void saveNotifications({ enabled: value !== 'off', onlyWhenUnfocused: value !== 'always' })} />
       </SettingsRow>
-      <SettingsRow variant="card" label="Input required" description="Notify when Aegis is in the background."><SettingsToggle ariaLabel="Input required" checked={notifications?.inputRequired ?? true} disabled={disabled} onChange={value => void saveNotifications({ inputRequired: value })} /></SettingsRow>
+      <SettingsRow variant="card" label="Input required" description="Notify in the background, and for Codex questions and messages in other tasks."><SettingsToggle ariaLabel="Input required" checked={notifications?.inputRequired ?? true} disabled={disabled} onChange={value => void saveNotifications({ inputRequired: value })} /></SettingsRow>
       <SettingsRow variant="card" label="Approval required" description="Notify when Aegis is in the background."><SettingsToggle ariaLabel="Approval required" checked={notifications?.approvalRequired ?? true} disabled={disabled} onChange={value => void saveNotifications({ approvalRequired: value })} /></SettingsRow>
     </SettingsGroup>
     <SettingsGroup title="Application">

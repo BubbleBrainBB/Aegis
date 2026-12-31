@@ -40,6 +40,7 @@ export async function replyToCodexQuestion({ sessionId, messageId, answers }: Co
       const createdAt = Date.now();
       const delivery = adapter instanceof CodexAdapter ? await adapter.steerQuestion(question, prompt) : 'ended';
       if (delivery === 'ended') {
+        if (!question.questions.length) throw new Error('This turn has ended. Your reply was not sent.');
         // A new turn can start between the RPC and this continuation. Never
         // steer into it, even when the UI still shows the previous turn.
         if (checkOwner().status === 'running' || !await host.start(sessionId, prompt, question))
@@ -50,7 +51,7 @@ export async function replyToCodexQuestion({ sessionId, messageId, answers }: Co
       sessions.addMessage(sessionId, { type: 'user_prompt', ...echo });
       host.emit({ type: 'stream.user_prompt', payload: { sessionId, ...echo } });
     }
-    const resolution = answers === null ? 'skipped' : 'answered';
+    const resolution = answers !== null ? 'answered' : question.questions.length ? 'skipped' : 'read';
     sessions.resolveCodexQuestion(sessionId, messageId, resolution);
     host.emit({ type: 'codex.question.resolved', payload: { sessionId, messageId, resolution } });
   } finally {
