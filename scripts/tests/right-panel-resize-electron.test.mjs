@@ -164,12 +164,17 @@ app.whenReady().then(async()=>{
   win.showInactive();
   await js('qa.setNative(true);qa.setMounted(true)');await until('!!'+separator);await delay(400);
   const nativeStart=await width(),nativeCommits=await js('qa.commits.length');
+  const initialBounds=nativeView.getBounds();
   startPoint=await start();await input('mouseMove',startPoint.x+90,startPoint.y);await delay(100);
   assert.equal(await width(),nativeStart-90);
   assert.equal(await js('qa.commits.length'),nativeCommits);
-  // 90px drag + the pane sheet's 1px edge on each side.
-  assert.equal(nativeView.getBounds().width,Math.round(nativeStart-92),'native view tracks live DOM width before commit');
-  assert.equal(nativeView.getBounds().x,Math.round(1400-(nativeStart-90)+1),'native view tracks the moving left edge');
+  // Joined sheets need not have a border on both sides. Check the actual
+  // content box and the full drag delta independently.
+  const sheet=await js('(()=>{const el=document.querySelector(".aegis-sheet--pane");return {x:Math.round(el.getBoundingClientRect().left)+el.clientLeft,width:el.clientWidth}})()');
+  assert.equal(nativeView.getBounds().width,sheet.width,'native view tracks live DOM width before commit');
+  assert.equal(nativeView.getBounds().x,sheet.x,'native view tracks the moving left edge');
+  assert.equal(nativeView.getBounds().width,initialBounds.width-90);
+  assert.equal(nativeView.getBounds().x,initialBounds.x+90);
   assert.ok(bounds.length>1);
   await stop({x:startPoint.x+90,y:startPoint.y});
   for(let i=0;i<40;i++){if(await nativeView.webContents.executeJavaScript('window.innerWidth')===nativeView.getBounds().width)break;await delay(25);}

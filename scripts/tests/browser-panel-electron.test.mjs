@@ -15,20 +15,31 @@ const tmp = await mkdtemp(path.join(qaRoot, 'browser-panel-'));
 const harness = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {SessionRightPanelPresence} from '/src/ui/components/SessionRightPanelPresence';
+import {ResizableRightPane} from '/src/ui/components/ResizableRightPane';
 import {BrowserPanel} from '/src/ui/components/browser/BrowserPanel.tsx';
 import {openUrlInBrowserSession} from '/src/ui/utils/html-preview.ts';
 import {BrowserNativeOverlayContext} from '/src/ui/components/browser/browser-native-overlay.ts';
 import {ConfirmDialogHost,confirmDialog} from '/src/ui/components/ui/confirm-dialog.tsx';
 import '/src/ui/index.css';
 function Harness(){
+ const [chat,setChat]=React.useState(true);
  const [collapsed,setCollapsed]=React.useState(false);
  const [mount,setMount]=React.useState(0);
  const [tab,setTab]=React.useState('panel-qa');
  const [overlays,setOverlays]=React.useState(()=>new Set());
  const setOverlayOpen=React.useCallback((id,open)=>setOverlays(s=>{if(s.has(id)===open)return s;const n=new Set(s);open?n.add(id):n.delete(id);return n;}),[]);
  const overlay=React.useMemo(()=>({hidden:overlays.size>0,setOverlayOpen}),[overlays,setOverlayOpen]);
- window.qa={setCollapsed,setTab,remount:()=>setMount(n=>n+1),preview:(url,refreshIfCurrent)=>openUrlInBrowserSession({sessionId:"panel-qa",url,refreshIfCurrent}),confirm:()=>{window.qa.answer=confirmDialog({title:'Delete chat?',description:'QA'});}};
- return <BrowserNativeOverlayContext.Provider value={overlay}><div style={{position:'relative',width:'100vw',height:'100vh'}}><BrowserPanel key={mount} sessionId={null} browserSessionId={tab} collapsed={collapsed} width={800} onWidthChange={()=>{}} isFullscreen={false} onToggleFullscreen={()=>{}} embedded/></div><ConfirmDialogHost/></BrowserNativeOverlayContext.Provider>;
+ window.qa={chat:value=>flushSync(()=>setChat(value)),setCollapsed,setTab,remount:()=>setMount(n=>n+1),preview:(url,refreshIfCurrent)=>openUrlInBrowserSession({sessionId:"panel-qa",url,refreshIfCurrent}),confirm:()=>{window.qa.answer=confirmDialog({title:'Delete chat?',description:'QA'});}};
+ return <BrowserNativeOverlayContext.Provider value={overlay}><div style={{position:'relative',width:'100vw',height:'100vh'}}>
+  {!chat && <button id="pages" style={{position:'absolute',inset:0}} onClick={()=>window.pagesClicked=true}>Pages</button>}
+  <SessionRightPanelPresence sessionId="panel-qa" active={chat}>{changed=>
+   <ResizableRightPane width={800} maximumWidth={900} hidden={false} instantReveal={changed} fullscreen={false} activePanel="browser" onWidthChange={()=>{}}>
+    <BrowserPanel key={mount} sessionId={null} browserSessionId={tab} collapsed={collapsed} width={800} onWidthChange={()=>{}} isFullscreen={false} onToggleFullscreen={()=>{}} embedded/>
+   </ResizableRightPane>}
+  </SessionRightPanelPresence>
+ </div><ConfirmDialogHost/></BrowserNativeOverlayContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);
 `;
@@ -72,6 +83,33 @@ app.whenReady().then(async()=>{
   assert.equal(win.contentView.children.length,1,'a loaded page is placed over the panel');
   const documentPage = browserManager.getLiveWebContents('panel-qa',page().id);
   const originalTime = await documentPage.executeJavaScript('performance.timeOrigin');
+  // A workspace switch leaves the browser session open. Check the native
+  // child list immediately, before waiting on any page load or animation.
+  const chat=value=>js('qa.chat('+value+'); document.querySelector("[data-right-utility-workspace]")?.offsetWidth ?? 0');
+  const nativeView=win.contentView.children[0];
+  await documentPage.executeJavaScript('document.body.appendChild(document.createElement("input")).value="still here"');
+  for(let i=0;i<5;i++){
+    const start=performance.now();
+    const width=await chat(false);
+    const elapsed=performance.now()-start;
+    console.log('Pages commit',i,'ms',elapsed.toFixed(1),'width',width,'native children',win.contentView.children.length);
+    assert.equal(win.contentView.children.length,0,'Pages immediately owns the entire window');
+    assert.equal(width,0,'no exiting pane under or over Pages');
+    if(i===0){
+      assert.equal(await js('document.elementFromPoint(600,320)?.id'),'pages');
+      win.focus();
+      for(const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,x:600,y:320,button:'left',clickCount:1});
+      await until('window.pagesClicked','click in former browser area reaches Pages');
+      for(let frame=0;frame<30;frame++){
+        await js('new Promise(resolve=>requestAnimationFrame(resolve))');
+        assert.equal(win.contentView.children.length,0,'stale bounds never restore a hidden page');
+      }
+    }
+    assert.equal(await chat(true),800,'return at full panel width');
+    assert.equal(win.contentView.children[0],nativeView,'same native page on return');
+  }
+  assert.equal(await documentPage.executeJavaScript('document.querySelector("input").value'),'still here');
+  assert.equal(await documentPage.executeJavaScript('performance.timeOrigin'),originalTime);
   await js('window.qaRestores = []; new MutationObserver(() => { if(document.body.textContent.includes("Restoring page...")) qaRestores.push(true) }).observe(document.body,{subtree:true,childList:true,characterData:true}); qa.remount()');
   await until(address+'.value==='+JSON.stringify(base+'/first'),'remounted panel shows original address');
   await js('qa.preview('+JSON.stringify(base+'/first')+')');
@@ -175,8 +213,8 @@ app.whenReady().then(async()=>{
   await until(address+'.value==='+JSON.stringify(base+'/restored'),'address shows the restored page');
 
   assert.deepEqual(errors.filter(e=>!/No handler registered/.test(e)),[]);
-  console.log(JSON.stringify({ok:true,checks:['start view','typed host resolves and loads','warm remount without restoring message','same preview keeps its document','new file version refreshes','back','error view + retry','find','dialog swaps in a still frame','collapse hides native view','restores the remembered page']}));
- }catch(e){exitCode=1;console.error(e);console.error(errors);console.error('state at failure: page',JSON.stringify(page()),'input',await js(address+'.value'),'body',await js('document.body.innerText.slice(0,300)'));await screenshot('failure')}
+  console.log(JSON.stringify({ok:true,checks:['start view','Pages detaches native view, accepts clicks and restores the live document','typed host resolves and loads','warm remount without restoring message','same preview keeps its document','new file version refreshes','back','error view + retry','find','dialog swaps in a still frame','collapse hides native view','restores the remembered page']}));
+ }catch(e){exitCode=1;console.error(e);console.error(errors);console.error('state at failure: page',JSON.stringify(page()),'input',await js(address+'?.value'),'body',await js('document.body.innerText.slice(0,300)'));await screenshot('failure')}
  finally {browserManager.dispose();app.exit(exitCode)}
 });
 `;

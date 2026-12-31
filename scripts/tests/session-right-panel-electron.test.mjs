@@ -8,8 +8,8 @@ import { createServer } from 'vite';
 const root = process.cwd();
 // Keep the harness connected to the application's actual navigation boundary.
 const source = await readFile(path.join(root, 'src/ui/App.tsx'), 'utf8');
-assert.match(source, /<SessionRightPanelPresence sessionId=\{activeSessionId\}>/);
-assert.match(source, /instantReveal=\{rightUtilityInstantRevealPending \|\| sessionChanged\}/);
+assert.match(source, /<SessionRightPanelPresence\s+sessionId=\{activeSessionId\}\s+active=\{!showSettings && activeWorkspace === 'chat' && !remoteSession\}/);
+assert.match(source, /instantReveal=\{rightUtilityInstantRevealPending \|\| ownerChanged\}/);
 await mkdir(path.join(root, '.aegis-design-qa'), { recursive: true });
 const tmp = await mkdtemp(path.join(root, '.aegis-design-qa/session-panel-'));
 const profile = await mkdtemp(path.join(os.tmpdir(), 'aegis-session-panel-'));
@@ -30,11 +30,13 @@ window.electron={designMode:{onEvent:()=>()=>{}},browser:{
  setPanelBounds:p=>{qa.events.push({kind:'bounds',id:p.sessionId});return window.qaNative.bounds(p);},
 }};
 function Harness(){
+ const [active,setActive]=useState(true);
+ qa.chat=value=>flushSync(()=>setActive(value));
  const [id,setId]=useState('A'),[hidden,setHidden]=useState(false),[removed,setRemoved]=useState(false);
  Object.assign(qa,{select:next=>flushSync(()=>{setId(next);setHidden(next==='H');setRemoved(false);}),hide:value=>flushSync(()=>setHidden(value)),remove:()=>flushSync(()=>setRemoved(true))});
  const hasPanel=id==='A'||id==='C'||id==='H';
  return <Tooltip.Provider><div style={{display:'flex',height:600,width:1100}}><main style={{flex:1,minWidth:0}}>Session {id??'new'}</main>
- <SessionRightPanelPresence sessionId={id}>{changed=>hasPanel&&!removed?<RightUtilityWorkspace key="pane" hidden={hidden} instantReveal={changed} activePanel={hidden?null:'browser'} tabs={[{id:'browser',kind:'browser',label:'Browser'}]} activeTab="browser" browserAvailable width={560} maximumWidth={748} resizable fullscreen={false} onWidthChange={()=>{}} onSelectTab={()=>{}} onCloseTab={()=>{}} onOpenTab={()=>{}} onTogglePanel={()=>{}} onToggleFullscreen={null}>
+ <SessionRightPanelPresence sessionId={id} active={active}>{changed=>hasPanel&&!removed?<RightUtilityWorkspace key="pane" hidden={hidden} instantReveal={changed} activePanel={hidden?null:'browser'} tabs={[{id:'browser',kind:'browser',label:'Browser'}]} activeTab="browser" browserAvailable width={560} maximumWidth={748} resizable fullscreen={false} onWidthChange={()=>{}} onSelectTab={()=>{}} onCloseTab={()=>{}} onOpenTab={()=>{}} onTogglePanel={()=>{}} onToggleFullscreen={null}>
  <div data-session={id}/><BrowserPanel key={id} embedded sessionId={id} collapsed={hidden} width={560} onWidthChange={()=>{}} isFullscreen={false} onToggleFullscreen={()=>{}}/>
  </RightUtilityWorkspace>:null}</SessionRightPanelPresence></div></Tooltip.Provider>;
 }
@@ -66,6 +68,17 @@ app.whenReady().then(async()=>{
   for(let i=0;i<150;i++){if(await js('!!window.qa?.select'))break;await delay(40);}
   await delay(450);
   assert.equal((await native()).owner,'A');
+  // Leaving chat keeps A selected. The workspace must not inherit even
+  // one frame of the pane, including when its normal exit already started.
+  const chat=value=>js('qa.chat('+value+');'+sample);
+  assert.deepEqual(await chat(false),{session:null,width:0});
+  assert.deepEqual(await native(),{owner:null,visible:false});
+  assert.deepEqual(await chat(true),{session:'A',width:560});
+  await frames();assert.equal((await native()).owner,'A');
+  await js('qa.remove()');assert.equal((await js(sample)).session,'A');
+  assert.deepEqual(await chat(false),{session:null,width:0});
+  assert.deepEqual(await native(),{owner:null,visible:false});
+  await chat(true);await select('A');await frames();
   const gone=await select('B');
   assert.deepEqual(gone,{session:null,width:0},'old Browser must be gone in the navigation commit, before an exit animation');
   assert.deepEqual(await native(),{owner:null,visible:false});
@@ -106,7 +119,7 @@ try {
  server=await createServer({root,configFile:path.join(root,'vite.config.ts'),cacheDir:path.join(tmp,'vite-cache'),plugins:[{name:'session-panel-qa',enforce:'pre',transform(source,id){
   if(id.endsWith('/src/ui/App.tsx'))return source+'\nexport {RightUtilityWorkspace};';
   // Negative control: reproduce the original global presence boundary.
-  if(process.env.QA_OLD_PRESENCE==='1'&&id.endsWith('/SessionRightPanelPresence.tsx'))return source.replace("key={sessionId ?? '__new-session__'}",'').replace('{children(sessionChanged)}','{children(false)}');
+  if(process.env.QA_OLD_PRESENCE==='1'&&id.endsWith('/SessionRightPanelPresence.tsx'))return source.replace("key={sessionId ?? '__new-session__'}",'').replace('{children(ownerChanged)}','{children(false)}');
  }}],server:{host:'127.0.0.1',port:0,hmr:false,watch:{ignored:['**/.aegis-design-qa/**']}}});
  await server.listen();
  const env={...process.env,QA_PROFILE:profile,QA_URL:new URL(path.relative(root,tmp)+'/index.html',server.resolvedUrls.local[0]).href};delete env.ELECTRON_RUN_AS_NODE;
