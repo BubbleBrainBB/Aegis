@@ -13,7 +13,6 @@ import {
 } from '../ui/command';
 import {
   formatAge,
-  isEmptyResult,
   markQueryWords,
   searchPalette,
   threadHitLabel,
@@ -47,7 +46,7 @@ export interface SearchPaletteProps {
   onPickThread: (threadId: string) => void;
 }
 
-function Marked({ text, query }: { text: string; query: string }) {
+export function Marked({ text, query }: { text: string; query: string }) {
   const spans = useMemo(() => markQueryWords(text, query), [text, query]);
   return (
     <>
@@ -64,7 +63,7 @@ function Marked({ text, query }: { text: string; query: string }) {
   );
 }
 
-function ResultRow(props: {
+export function ResultRow(props: {
   value: string;
   icon?: Icon;
   onSelect: () => void;
@@ -114,7 +113,7 @@ export function SearchPalette(props: SearchPaletteProps) {
   };
 
   // Codex-style order: recent sessions lead, then actions and projects.
-  const sections: Array<{ key: string; heading: string; rows: ReactNode[] }> = [
+  const sections: PaletteSection[] = [
     {
       key: 'threads',
       heading: query ? 'Sessions' : 'Recent sessions',
@@ -185,22 +184,54 @@ export function SearchPalette(props: SearchPaletteProps) {
         />
       )),
     },
-  ].filter((section) => section.rows.length > 0);
+  ];
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange} label="Search">
+    <PaletteDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      label="Search"
+      placeholder="Search sessions, projects and actions"
+      query={query}
+      onQueryChange={setQuery}
+      sections={sections}
+      emptyMessage="No matches."
+    />
+  );
+}
+
+type PaletteSection = { key: string; heading: string; rows: ReactNode[] };
+
+export function PaletteDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  label: string;
+  placeholder: string;
+  query: string;
+  onQueryChange: (query: string) => void;
+  sections: PaletteSection[];
+  emptyMessage: string;
+}) {
+  const { open, onOpenChange, label, placeholder, emptyMessage } = props;
+  const sections = props.sections.filter((section) => section.rows.length > 0);
+  return (
+    <CommandDialog open={open} onOpenChange={onOpenChange} label={label} description={placeholder}>
       <CommandInput
-        value={query}
-        onValueChange={setQuery}
-        placeholder="Search sessions, projects and actions"
+        value={props.query}
+        onValueChange={props.onQueryChange}
+        placeholder={placeholder}
+        onKeyDown={(event) => {
+          // Candidate navigation and confirmation belong to the input method.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) event.stopPropagation();
+        }}
         startAddon={<Search className="h-4 w-4" />}
       />
       <CommandList>
-        {isEmptyResult(results) ? (
+        {sections.length === 0 ? (
           <CommandEmpty>
             <div className="flex flex-col items-center justify-center gap-2 py-6 text-center">
               <Search className="h-4 w-4 opacity-60" />
-              <span>No matches.</span>
+              <span>{emptyMessage}</span>
             </div>
           </CommandEmpty>
         ) : null}
