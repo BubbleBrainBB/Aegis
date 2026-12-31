@@ -24,9 +24,10 @@ interface CommandDialogProps {
   children: React.ReactNode;
   className?: string;
   label?: string;
+  description?: string;
 }
 
-function CommandDialog({ open, onOpenChange, children, className, label }: CommandDialogProps) {
+function CommandDialog({ open, onOpenChange, children, className, label, description }: CommandDialogProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -40,9 +41,9 @@ function CommandDialog({ open, onOpenChange, children, className, label }: Comma
         >
           <DialogPrimitive.Title className="sr-only">{label ?? 'Search'}</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Search projects, threads, and actions
+            {description ?? 'Search projects, threads, and actions'}
           </DialogPrimitive.Description>
-          <Command shouldFilter={false}>{children}</Command>
+          <Command label={label} shouldFilter={false}>{children}</Command>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
