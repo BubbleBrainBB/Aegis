@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Tooltip } from '@base-ui-components/react/tooltip';
-import { supportsDocumentThumbnail } from '../../shared/attachment-policy';
+import { attachmentExtension, supportsDocumentThumbnail } from '../../shared/attachment-policy';
 import type { DirectoryReference, DirectorySummary } from '../../shared/directory-references';
-import { File, FileText, X } from './icons';
+import { File, FileText, FileZip, X } from './icons';
 import type { Attachment } from '../types';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -202,6 +202,22 @@ function ImageAttachmentThumb({
   );
 }
 
+// Draw the archive without asking Quick Look to inspect its contents.
+function ZipCover() {
+  return (
+    <div className="flex size-full items-end justify-center bg-[var(--bg-tertiary)]">
+      <svg aria-hidden="true" viewBox="0 0 80 80" className="size-[77px] text-[var(--text-secondary)] drop-shadow-sm">
+        <path d="M4 80V5a4 4 0 0 1 4-4h44l24 24v55" fill="var(--bg-primary)" stroke="currentColor" strokeOpacity=".2" />
+        <path d="M52 1v20a4 4 0 0 0 4 4h20" fill="currentColor" opacity=".15" />
+        <g fill="currentColor" opacity=".55">
+          <path fillRule="evenodd" d="M35 10a5 5 0 0 1 10 0l1 12a6 6 0 0 1-12 0Zm5 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z" />
+          <path d="M40 32h5m-10 4h5m0 4h5m-10 4h5m0 4h5m-10 4h5m0 4h5m-10 4h5" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
 function ComposerFile({ attachment, onRemove }: { attachment: Attachment; onRemove?: (id: string) => void }) {
   const { id, name } = attachment;
   const previewable = supportsDocumentThumbnail(name) && typeof window !== 'undefined' && !!window.electron?.readComposerDocumentThumbnail;
@@ -215,7 +231,8 @@ function ComposerFile({ attachment, onRemove }: { attachment: Attachment; onRemo
     return () => { active = false; };
   }, [id, name, previewable]);
 
-  const showPreview = previewable && thumbnail !== null;
+  const zip = attachmentExtension(name) === '.zip';
+  const showPreview = zip || (previewable && thumbnail !== null);
   const format = name.split('.').pop()?.toUpperCase() || 'FILE';
   return (
     <div data-file-attachment="composer" title={name} className={showPreview
@@ -224,13 +241,17 @@ function ComposerFile({ attachment, onRemove }: { attachment: Attachment; onRemo
       {showPreview ? (
         <>
           <div className="min-h-0 flex-1 overflow-hidden rounded-t-[9px] transition-[filter] group-hover/chip:brightness-95">
-            {thumbnail && <img src={thumbnail} alt="" draggable={false} className="size-full object-cover object-top" onError={() => setThumbnail(null)} />}
+            {zip ? <ZipCover /> : thumbnail && <img src={thumbnail} alt="" draggable={false} className="size-full object-cover object-top" onError={() => setThumbnail(null)} />}
           </div>
           <div className="flex h-7 shrink-0 items-center gap-1 pl-2 pr-1.5">
-            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 shrink-0 text-blue-500" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 8.7V3.8A1.8 1.8 0 0 0 12.2 2H3.8A1.8 1.8 0 0 0 2 3.8v8.4A1.8 1.8 0 0 0 3.8 14h4.9L14 8.7Z" />
-              <path d="M8.7 14v-3.5c0-1 .8-1.8 1.8-1.8H14M4.8 5h1m2.4 0h2.7m-6.1 3h1.7" />
-            </svg>
+            {zip ? (
+              <FileZip aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-primary)]" />
+            ) : (
+              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 shrink-0 text-blue-500" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 8.7V3.8A1.8 1.8 0 0 0 12.2 2H3.8A1.8 1.8 0 0 0 2 3.8v8.4A1.8 1.8 0 0 0 3.8 14h4.9L14 8.7Z" />
+                <path d="M8.7 14v-3.5c0-1 .8-1.8 1.8-1.8H14M4.8 5h1m2.4 0h2.7m-6.1 3h1.7" />
+              </svg>
+            )}
             <span className="truncate text-[10.5px] font-medium text-[var(--text-primary)]">{name}</span>
           </div>
         </>
@@ -249,10 +270,11 @@ function FileAttachment({ attachment, onRemove, onOpen, variant }: {
   variant: 'composer' | 'message';
 }) {
   if (variant === 'message') {
+    const Icon = attachmentExtension(attachment.name) === '.zip' ? FileZip : File;
     const className = 'inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--border)] bg-transparent px-3 text-[13px] text-[var(--text-primary)]';
     const content = (
       <>
-        <File aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+        <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
         <span className="min-w-0 truncate">{attachment.name}</span>
       </>
     );

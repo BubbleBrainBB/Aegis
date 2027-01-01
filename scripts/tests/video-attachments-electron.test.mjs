@@ -26,7 +26,7 @@ function Harness(){
  const [fresh,setFresh]=useState(false); window.qa.fresh=setFresh;
  const s=useAppStore();const session=s.sessions[id];
  return <Tooltip.Provider><div style={{height:'100vh',display:'flex',flexDirection:'column',background:'var(--bg-primary)',color:'var(--text-primary)',padding:24}}>
- <header style={{fontSize:14}}>Video attachment interaction</header>
+ <header style={{fontSize:14}}>Composer attachments</header>
  {fresh?<NewSessionView/>:<><div style={{flex:1,overflow:'auto',padding:'24px 0'}}>{session.messages.map((message,i)=><MessageCard key={i} message={message} sessionId={id} toolStatusMap={new Map()} toolResultsMap={new Map()}/>)}</div><PromptInput sessionId={id}/></>}
  <Toaster/></div></Tooltip.Provider>;
 }
@@ -117,6 +117,20 @@ app.whenReady().then(async()=>{
   // First-message composer uses the same import path and design.
   await js('qa.fresh(true)');await until('!!qa.editor()','new conversation');await pasteFile(video);await until('qa.cards().length===1','new conversation paste');
   await snap('new-conversation-video');
+  // A ZIP next to an existing video uses the document card, even with no Quick Look preview.
+  const {zipSync,strToU8}=require('fflate');
+  const archive=path.join(__dirname,'样本 资料.ZIP');
+  fs.writeFileSync(archive,zipSync({'子目录/校验 文件.txt':strToU8('ZIP smoke test')}));
+  await pasteFile(archive);
+  await until('qa.cards().length===2 && qa.cards()[1].title==="样本 资料.ZIP"','native ZIP paste');
+  assert.equal(await js('qa.cards()[1].offsetHeight'),114);
+  await snap('composer-zip-video');
+  await js('qa.cards()[1].querySelector("button").click()');
+  await until('qa.cards().length===1 && qa.cards()[0].textContent.includes("MP4")','remove only the ZIP');
+  picked=[archive];
+  await js('Array.from(document.querySelectorAll("button")).find(b=>b.ariaLabel==="Add files or photos").click()');
+  await until('qa.cards().length===2','ZIP picker');
+  assert.ok(pickerFilters[0].extensions.includes('zip'));
   fs.unlinkSync(video);assert.ok(fs.existsSync(attached.path),'temporary source can disappear without losing the attachment');
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({ok:true,sent:sent.length,largeVideoBytes:24*1024*1024,videoInput:'local file path',persistent:true}));

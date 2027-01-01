@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attachmentExtension, MAX_ZIP_ATTACHMENT_BYTES } from "../attachment-policy";
 import type { WorkflowParent, WorkflowRunView } from "../workflow";
 
 export const REMOTE_PROTOCOL = "aegis.remote.v1";
@@ -42,6 +43,7 @@ export const EVENTS_FEATURE = "events";
 export const DESKTOP_FEATURE = "desktop";
 /** Upload chunks stay well under the relay's 256 KB message cap. */
 export const ATTACHMENT_CHUNK_BYTES = 96 * 1024;
+const MAX_ZIP_CHUNKS = Math.ceil(MAX_ZIP_ATTACHMENT_BYTES / ATTACHMENT_CHUNK_BYTES);
 /** An attachment's picture for the phone: a JPEG at most this wide or tall. */
 export const ATTACHMENT_PREVIEW_PIXELS = 640;
 /** What `attachment.preview` answers: a JPEG, or nothing when the Mac cannot draw the file. */
@@ -221,14 +223,15 @@ export const requestSchema = z.discriminatedUnion("method", [
   z
     .object({ id, method: z.literal("attachment.read"), sessionId: id, attachmentId: id, offset: z.number().int().nonnegative() })
     .strict(),
+  z.object({ id, method: z.literal("attachment.cancel"), uploadId: id }).strict(),
   z
     .object({
       id,
       method: z.literal("attachment.chunk"),
       uploadId: id,
       name: z.string().trim().min(1).max(255),
-      index: z.number().int().nonnegative().max(200),
-      total: z.number().int().positive().max(200),
+      index: z.number().int().nonnegative().max(MAX_ZIP_CHUNKS - 1),
+      total: z.number().int().positive().max(MAX_ZIP_CHUNKS),
       data: z.string().max(Math.ceil((ATTACHMENT_CHUNK_BYTES * 4) / 3) + 8),
     })
     .strict(),
@@ -240,7 +243,7 @@ export const requestSchema = z.discriminatedUnion("method", [
       expiresAt: z.number(),
       projectId: id,
       provider: providerSchema,
-      prompt: z.string().trim().min(1).max(32000),
+      prompt: z.string().trim().max(32000),
       /** What the agent reads in place of the prompt (the prompt with what Aegis adds); the task shows the prompt. A Mac that predates it refuses the whole command. */
       brief: z.string().trim().min(1).max(64000).optional(),
       title: z.string().trim().min(1).max(120).optional(),
@@ -256,7 +259,7 @@ export const requestSchema = z.discriminatedUnion("method", [
       commandId: id,
       expiresAt: z.number(),
       sessionId: id,
-      prompt: z.string().trim().min(1).max(32000),
+      prompt: z.string().trim().max(32000),
       settings: taskSettingsSchema.optional(),
       /** Into the running turn, as the desktop composer does; without it a busy session refuses. */
       steer: z.boolean().optional(),
@@ -313,7 +316,14 @@ export const requestSchema = z.discriminatedUnion("method", [
       ]),
     })
     .strict(),
-]);
+]).refine(request => request.method !== "attachment.chunk" ||
+  (request.index < request.total && (request.total <= 200 || attachmentExtension(request.name) === ".zip")),
+).refine(
+  // As in the desktop composer, an attachment alone is a valid message.
+  (request) => (request.method !== "create" && request.method !== "send") ||
+    request.prompt.length > 0 || Boolean(request.attachmentIds?.length),
+  { message: "A task needs a prompt or an attachment." },
+);
 export type RemoteRequest = z.infer<typeof requestSchema>;
 export type RemoteMutation = Extract<
   RemoteRequest,

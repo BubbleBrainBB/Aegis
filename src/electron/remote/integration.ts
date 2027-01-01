@@ -13,7 +13,7 @@ import { projectMessages } from "../../shared/remote/projection";
 import { guardLegacyLookups } from "../libs/main-bot/report-images";
 import { MAIN_BOT_ROLE, stripMainBotHandoffTurns } from "../../shared/main-bot";
 import { parseTurnReport } from "../../shared/turn-report";
-import { taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
+import { ATTACHMENT_CHUNK_BYTES, taskSettingsSchema, type RemoteAccent, type RemoteAgentOptions, type RemoteDesign, type RemoteDesignComment, type RemoteDesignSummary, type RemoteSession, type RemoteTaskState } from "../../shared/remote/protocol";
 import { parseTaskStates, sameTaskStates } from "../../shared/remote/task-state";
 import { parseAccent, sameAccent } from "../../shared/remote/accent";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
@@ -34,7 +34,7 @@ import { getDevinModelConfig, getDevinThoughtLevels } from "../libs/devin-cli";
 import { getMimoModelConfig } from "../libs/mimo-cli";
 import { getMinimaxModelConfig, getMinimaxThinkingEfforts } from "../libs/minimax-cli";
 import { getAntigravityModelConfig, getAntigravityThoughtLevels } from "../libs/antigravity-cli";
-import { importAttachmentBytes } from "../libs/file-attachments";
+import { createZipUploads, importAttachmentBytes } from "../libs/file-attachments";
 import { PictureClient } from "./picture-client";
 import { resolveDeepseekAttachmentHome } from "../libs/provider/deepseek-images";
 import { checkPicture, digest, PictureFiles } from "./picture-files";
@@ -483,6 +483,7 @@ export function setupRemoteIPC(
         return composerCapabilities(provider, cwd, sessionId ? sessions.getSessionHistory(sessionId) : []);
       },
       attach: (name, data) => importAttachmentBytes(name, data),
+      zipUploads: createZipUploads(ATTACHMENT_CHUNK_BYTES),
       sessions: () => {
         // The desktop sidebar's list: archived sessions stay off the phone too.
         const organization = sessions.getSessionOrganization().sessions;

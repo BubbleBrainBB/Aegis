@@ -4,7 +4,8 @@ import { messagePictures, remoteSteer, type PictureAction, type PictureResult, t
 // approvals become ordinary ServerEvents under a namespaced session id, and the
 // ClientEvents that act on those ids go back as commands to the Mac that owns them.
 import { createHash, randomUUID } from "crypto";
-import { readFile } from "fs/promises";
+import { open } from "fs/promises";
+import { attachmentExtension, attachmentLimitError, MAX_ATTACHMENT_BYTES, MAX_ZIP_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
 import { machineName } from "./relay-auth";
 import { ATTACHMENT_CHUNK_BYTES, environmentLabel, parsePairing, requestSchema, type Pairing, type RemoteEnvironment, type RemoteLan, type RemoteMessage, type RemoteAgentOptions, type RemotePermission, type RemoteTaskSettings, type RemoteSession, type RemoteState } from "../../shared/remote/protocol";
 import type { Attachment, ClientEvent, PermissionResult, ServerEvent, SessionInfo, SessionStartPayload, StreamMessage } from "../../shared/types";
@@ -64,7 +65,6 @@ interface Host {
   downSince?: number;
 }
 const OFFLINE_AFTER = 30000;
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const PLAN_APPROVE = "Approve and execute";
 
 function received(message: RemoteMessage, id: string, device: string): StreamMessage {
@@ -474,31 +474,53 @@ export class RemoteHostBridge {
     const ids: string[] = [];
     for (const attachment of attachments ?? []) {
       // A retry of a remote prompt must never upload a controller-side namesake.
-      let data: Buffer;
+      let picture: Buffer | undefined;
       if (attachment.remoteTaskId) {
         if (this.resolve(attachment.remoteTaskId)?.host !== host || attachment.kind !== "image") throw new Error("FILE_UNAVAILABLE");
         const original = await this.picture({ sessionId: attachment.remoteTaskId, device: host.name,
           name: attachment.name, path: attachment.path, attachmentId: attachment.id }, "open");
         if (!original.url) throw new Error(original.error || "FILE_UNAVAILABLE");
-        data = Buffer.from(original.url.split(",")[1], "base64");
-      } else data = await readFile(attachment.path);
-      if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new Error("ATTACHMENT_TOO_LARGE");
+        picture = Buffer.from(original.url.split(",")[1], "base64");
+      }
+      const zip = attachmentExtension(attachment.name) === ".zip";
       const uploadId = randomUUID();
-      const total = Math.max(1, Math.ceil(data.byteLength / ATTACHMENT_CHUNK_BYTES));
-      for (let index = 0; index < total; index++) {
-        const part = data.subarray(index * ATTACHMENT_CHUNK_BYTES, (index + 1) * ATTACHMENT_CHUNK_BYTES);
-        const result = (await host.client.request({
-          method: "attachment.chunk",
-          uploadId,
-          name: attachment.name,
-          index,
-          total,
-          data: part.toString("base64"),
-        })) as { attachmentId?: string };
-        if (index === total - 1) {
-          if (!result.attachmentId) throw new Error("UPLOAD_EXPIRED");
-          ids.push(result.attachmentId);
+      const file = picture ? undefined : await open(attachment.path, "r");
+      let started = false;
+      try {
+        const stat = await file?.stat();
+        const size = stat?.size ?? picture!.length;
+        if ((stat && !stat.isFile()) || !size) throw new Error("FILE_UNAVAILABLE");
+        if (zip && size > MAX_ZIP_ATTACHMENT_BYTES) throw new Error(attachmentLimitError(attachment.name));
+        if (!zip && size > MAX_ATTACHMENT_BYTES) throw new Error("ATTACHMENT_TOO_LARGE");
+        const total = Math.ceil(size / ATTACHMENT_CHUNK_BYTES);
+        // The timeout is per acknowledgement. The command TTL starts only after upload.
+        const buffer = Buffer.allocUnsafe(Math.min(size, ATTACHMENT_CHUNK_BYTES));
+        for (let index = 0; index < total; index++) {
+          const offset = index * ATTACHMENT_CHUNK_BYTES;
+          const length = Math.min(ATTACHMENT_CHUNK_BYTES, size - offset);
+          if (file) {
+            let filled = 0;
+            while (filled < length) {
+              const { bytesRead } = await file.read(buffer, filled, length - filled, offset + filled);
+              if (!bytesRead) throw new Error("FILE_UNAVAILABLE");
+              filled += bytesRead;
+            }
+          } else picture!.copy(buffer, 0, offset, offset + length);
+          started = true;
+          const result = (await host.client.request({
+            method: "attachment.chunk", uploadId, name: attachment.name, index, total,
+            data: buffer.toString("base64", 0, length),
+          }, 60000)) as { attachmentId?: string };
+          if (index === total - 1) {
+            if (!result.attachmentId) throw new Error("UPLOAD_EXPIRED");
+            ids.push(result.attachmentId);
+          }
         }
+      } catch (error) {
+        if (zip && started) await host.client.request({ method: "attachment.cancel", uploadId }, 5000).catch(() => {});
+        throw error;
+      } finally {
+        await file?.close();
       }
     }
     return ids;

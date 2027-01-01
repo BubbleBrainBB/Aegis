@@ -5,15 +5,20 @@ import { basename, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { constants, promises as fs } from 'fs';
-import { ATTACHMENT_MIME_TYPES, attachmentExtension, attachmentSizeLimit, MAX_INLINE_ATTACHMENT_BYTES, supportsDocumentThumbnail } from '../../shared/attachment-policy';
+import { ATTACHMENT_MIME_TYPES, attachmentExtension, attachmentLimitError, attachmentSizeLimit, MAX_INLINE_ATTACHMENT_BYTES, supportsDocumentThumbnail } from '../../shared/attachment-policy';
 import type { AttachmentImportResult } from '../../shared/attachment-policy';
 import type { Attachment } from '../../shared/types';
+import { ZipUploads } from './zip-uploads';
+
+export function createZipUploads(chunkBytes: number) {
+  return new ZipUploads(() => join(app.getPath('userData'), 'attachments', 'files'), chunkBytes);
+}
 
 function validateFile(name: string, size: number): string {
   const mimeType = ATTACHMENT_MIME_TYPES[attachmentExtension(name)];
   if (!mimeType) throw new Error(`${name}: this file format is not supported.`);
   const max = attachmentSizeLimit(name);
-  if (size > max) throw new Error(`${name}: maximum size is ${max / 1024 / 1024} MB.`);
+  if (size > max) throw new Error(attachmentLimitError(name));
   if (size === 0) throw new Error(`${name}: this file is empty.`);
   return mimeType;
 }
@@ -113,6 +118,11 @@ export async function importAttachmentPaths(paths: string[], allowDirectories = 
         const temporary = join(dir, `.import-${randomUUID()}`);
         try {
           await fs.copyFile(real, temporary, constants.COPYFILE_EXCL);
+          if (mimeType === 'application/zip') {
+            const copied = await fs.stat(temporary);
+            validateFile(name, copied.size);
+            if (copied.size !== stat.size) throw new Error(`${name}: file changed during import. Please try again.`);
+          }
           // Publish only complete snapshots, including concurrent imports of the same file.
           await fs.rename(temporary, target);
         } finally {
@@ -130,12 +140,17 @@ export async function importAttachmentBytes(name: string, data: Uint8Array): Pro
   if (typeof name !== 'string' || !data || !(data instanceof Uint8Array)) throw new Error('Invalid attachment.');
   const safeName = basename(name);
   const mimeType = validateFile(safeName, data.byteLength);
-  if (data.byteLength > MAX_INLINE_ATTACHMENT_BYTES) throw new Error('Save this video as a file, then attach it using the file picker.');
+  if (mimeType !== 'application/zip' && data.byteLength > MAX_INLINE_ATTACHMENT_BYTES) throw new Error('Save this video as a file, then attach it using the file picker.');
   const id = randomUUID();
   const dir = join(app.getPath('userData'), 'attachments', 'files', id);
   await fs.mkdir(dir, { recursive: true });
   const target = join(dir, safeName);
-  await fs.writeFile(target, data);
+  try {
+    await fs.writeFile(target, data);
+  } catch (error) {
+    await fs.rm(dir, { recursive: true, force: true });
+    throw error;
+  }
   return metadata(id, target, safeName, data.byteLength, mimeType);
 }
 
