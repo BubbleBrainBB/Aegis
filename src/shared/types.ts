@@ -1883,6 +1883,8 @@ export interface SessionStatusPayload {
 
 export interface SessionHistoryPayload {
   sessionId: string;
+  /** A history rewrite may detach the previous Codex thread while keeping its transcript. */
+  codexThreadId?: string | null;
   status: SessionStatus;
   messages: StreamMessage[];
   cursor?: string | null;

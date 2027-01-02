@@ -3372,6 +3372,7 @@ async function handleEditLatestCodexPrompt(
       sessionId,
       status: 'running',
       messages: rewrittenHistory,
+      codexThreadId: null,
     },
   });
 
@@ -3420,6 +3421,7 @@ async function handleEditLatestCodexPrompt(
         sessionId,
         status: previousStatus,
         messages: history,
+        codexThreadId: previousCodexSessionId,
       },
     });
 
@@ -14301,6 +14303,7 @@ function handleSessionHistory(mainWindow: BrowserWindow, sessionId: string, repl
         sessionId,
         status: session.status as SessionInfo['status'],
         messages: finalMessages,
+        codexThreadId: session.provider === 'codex' ? session.codex_session_id ?? null : undefined,
         cursor: page.cursor,
         hasMore: page.hasMore,
       },

@@ -3813,22 +3813,27 @@ function handleSessionStatus(
 
 // 处理会话历史
 function handleSessionHistory(
-  payload: {
-    sessionId: string;
-    status: SessionInfo['status'];
-    messages: StreamMessage[];
-    cursor?: string | null;
-    hasMore?: boolean;
-  },
+  payload: import('../../shared/types').SessionHistoryPayload,
   set: SetState
 ) {
-  const { sessionId, status, messages, cursor, hasMore } = payload;
+  const { sessionId, status, messages, cursor, hasMore, codexThreadId } = payload;
   const restored = restoreRetryHistory(sanitizeHistoryMessages(messages), status);
   const sanitizedMessages = restored.messages;
 
   set((state) => {
     const session = state.sessions[sessionId];
     if (!session) return state;
+
+    // A page can omit older pending items. A full replacement (including
+    // prompt edits and rollbacks) supersedes the previous index entirely.
+    let attention = session.codexAttention;
+    if (session.provider !== 'codex') attention = undefined;
+    else if (!hasMore || !attention) {
+      attention = sanitizedMessages.flatMap(message => {
+        const item = codexAttention(message, sessionId);
+        return item && (codexThreadId === undefined || item.question.threadId === codexThreadId) ? [item] : [];
+      });
+    }
 
     return {
       ...state,
@@ -3838,8 +3843,7 @@ function handleSessionHistory(
           ...session,
           status,
           messages: sanitizedMessages,
-          codexAttention: session.provider === 'codex' ? session.codexAttention ?? sanitizedMessages.flatMap(message =>
-            codexAttention(message, sessionId) ?? []) : undefined,
+          codexAttention: attention,
           lastAssistantPreview:
             extractLatestAssistantPreview(sanitizedMessages) ??
             (hasMore === true ? session.lastAssistantPreview ?? null : null),

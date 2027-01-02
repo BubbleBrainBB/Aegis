@@ -300,6 +300,45 @@ async function test() {
   assert.deepEqual(wire.at(-1).result, { answers: { color: { answers: ['Red'] } } });
   console.log('PASS: formal blocking request and response');
 
+  // Mimic the latest-prompt edit and rollback broadcasts without a session.list.
+  // Hydration can contain only the newest page even when the sidebar knows more.
+  const current = () => useAppStore.getState().sessions[id];
+  const hydrate = payload => useAppStore.getState().handleServerEvent({
+    type: 'session.history', payload: { sessionId: id, status: 'running', ...payload },
+  });
+  const prompt = { type: 'user_prompt', prompt: 'Original prompt', createdAt: Date.now() };
+  sessions.addMessage(id, prompt);
+  emit({ ...ask, id: 'edit-choice' }, 'edit');
+  emit({ ...mini, id: 'edit-notice' }, 'edit');
+  emit({ type: 'agentMessage', id: 'tail', text: 'Still checking.' }, 'edit');
+  const original = sessions.getSessionHistory(id);
+  const outstanding = sessions.pendingCodexAttention().get(id);
+  assert.equal(outstanding.length, 2);
+  useAppStore.setState({ sessions: { [id]: { ...current(), permissionRequests: [], codexAttention: outstanding } } });
+  const page = sessions.getRenderableMessagesPageFast(id, 1);
+  assert.equal(page.hasMore, true);
+  hydrate(page);
+  assert.deepEqual(current().codexAttention, outstanding);
+  assert.equal(deriveSidebarSessionState(current(), {}), 'needs-input');
+  assert(hasUnreadCodexMessage(current()));
+  console.log('PASS: paginated hydration preserves off-page questions and unread messages');
+
+  const edited = [{ ...prompt, prompt: 'Edited prompt' }];
+  sessions.replaceSessionHistory(id, edited);
+  assert.equal(sessions.pendingCodexAttention().has(id), false);
+  hydrate({ messages: edited });
+  assert.deepEqual(current().codexAttention, [], 'replacement must clear deleted cards');
+  assert.equal(deriveSidebarSessionState(current(), {}), 'running');
+  assert(!hasUnreadCodexMessage(current()));
+  sessions.replaceSessionHistory(id, original);
+  hydrate({ messages: original, codexThreadId: threadId });
+  assert.deepEqual(current().codexAttention, sessions.pendingCodexAttention().get(id), 'rollback restores pending items');
+  hydrate({ messages: original, codexThreadId: null });
+  assert.deepEqual(current().codexAttention, [], 'editing detaches the old thread even if earlier prompts remain');
+  hydrate({ messages: original, hasMore: false, codexThreadId: 'replacement' });
+  assert.deepEqual(current().codexAttention, [], 'history from a previous thread cannot revive its cards');
+  console.log('PASS: complete history replacement, rollback, thread change and sidebar reconciliation');
+
   // Check the actual cold and warm dispatch acknowledgements with a stubbed
   // resume handshake. A fallback to an unrelated native thread must fail.
   const { ensureProviderService, runAgentLoop } = require('../../dist-electron/electron/libs/agent-loop');
