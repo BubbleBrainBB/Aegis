@@ -38,7 +38,7 @@ export function DesignCards({
             data-design-document-card={d.id}
             onClick={() => onOpen(d)}
           >
-            <DesignCover sessionId={coverSession ?? d.sessionId} documentId={d.id} revision={d.revision} />
+            <DesignCover project={d.kind === "project"} sessionId={coverSession ?? d.sessionId} documentId={d.id} revision={d.revision} />
             <span className="design-document-card-body">
               <strong title={d.title}>{d.title}</strong>
               <span>{editedAgo(d.updatedAt)}</span>

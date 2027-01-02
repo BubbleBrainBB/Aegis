@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { useAppStore } from "./useAppStore";
 import { useDesignDraftStore } from "./useDesignDraftStore";
@@ -195,12 +195,13 @@ export async function openDesignLink(sessionId: string, documentId: string, boar
 
 const EMPTY_LIBRARY: DesignSummary[] = [];
 /** The design library, loaded on first use and kept current by subscribeDesignChanges. */
-export function useDesignLibrary(): DesignSummary[] {
+export function useDesignLibrary(): DesignSummary[] | null {
+  const [attempted, setAttempted] = useState(false);
   const library = useDesignStore((s) => s.library);
   useEffect(() => {
-    if (library === null) void useDesignStore.getState().refreshLibrary();
+    if (library === null) void useDesignStore.getState().refreshLibrary().then(() => setAttempted(true));
   }, [library]);
-  return library ?? EMPTY_LIBRARY;
+  return library ?? (attempted ? EMPTY_LIBRARY : null);
 }
 
 /** The design's most recent chat that still exists here, if any. */

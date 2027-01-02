@@ -42,6 +42,18 @@ try {
   };
   d = repo.update("session-a", add);
   assert.equal(d.boards.length, 2);
+  // Listing designs should not hydrate all their boards and comments.
+  const load = repo.load;
+  try {
+    repo.load = () => assert.fail("list should only read metadata");
+    const [card] = repo.listAll();
+    assert.equal(card.boardCount, 2);
+    assert.equal(card.title, d.title);
+    assert.equal(card.sessionId, d.sessionId);
+    assert.equal(repo.list("session-a")[0].revision, d.revision);
+  } finally {
+    repo.load = load;
+  }
   assert.equal(repo.update("session-a", add).revision, d.revision);
   const board = d.boards[0];
   const moved = repo.update("session-a", {

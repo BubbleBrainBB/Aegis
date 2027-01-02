@@ -7,16 +7,55 @@ import { useDesignSystem } from "./use-design-system";
 const MAX_BOARDS = 4;
 const PAD = 14;
 
-/**
- * A design's cover, like a file thumbnail in a design tool: the first boards
- * of its first page, laid out as they sit on the canvas, scaled to fit.
- */
-export function DesignCover({ sessionId, documentId, revision }: { sessionId: string; documentId: string; revision: number }) {
+type CoverProps = { sessionId: string; documentId: string; revision: number };
+
+/** Keep the grid geometry, but only read documents and create sandbox frames
+ * near the viewport. Scrolling away releases the frames. */
+export function DesignCover({ project, ...props }: CoverProps & { project: boolean }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    let active = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (active) setNear(entry.isIntersecting);
+    }, { rootMargin: "100px 0px" });
+    observer.observe(el);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, []);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (!el || !near || project) return;
+    const measure = () => {
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (width && height) setSize((prev) => prev.width === width && prev.height === height ? prev : { width, height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [near, project]);
+
+  const key = `${props.sessionId}:${props.documentId}:${props.revision}`;
+  return (
+    <div ref={host} className={project ? "design-cover design-cover--project" : "design-cover"} data-design-cover={props.documentId} aria-hidden="true">
+      {near && (project ? <ProjectCover key={key} {...props} /> : <BoardCover key={key} {...props} size={size} />)}
+    </div>
+  );
+}
+
+/** The first boards of the first page, laid out as they sit on the canvas. */
+function BoardCover({ sessionId, documentId, revision, size }: CoverProps & { size: { width: number; height: number } }) {
   const system = useDesignSystem(sessionId, documentId, revision);
   const [doc, setDoc] = useState<DesignDocument | null>(null);
-  const host = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
+    if (doc) return;
     let alive = true;
     void window.electron.design
       ?.read({ sessionId, documentId })
@@ -25,18 +64,7 @@ export function DesignCover({ sessionId, documentId, revision }: { sessionId: st
     return () => {
       alive = false;
     };
-  }, [sessionId, documentId, revision]);
-  useLayoutEffect(() => {
-    const el = host.current;
-    if (!el) return;
-    const measure = () => setSize({ width: el.clientWidth, height: el.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  if (doc?.kind === "project") return <ProjectCover sessionId={sessionId} documentId={documentId} revision={revision} />;
+  }, [sessionId, documentId, doc]);
   const page = doc ? designPages(doc)[0].id : undefined;
   const boards = doc
     ? doc.boards
@@ -66,17 +94,18 @@ export function DesignCover({ sessionId, documentId, revision }: { sessionId: st
     ));
   }
   return (
-    <div ref={host} className="design-cover" data-design-cover={documentId} aria-hidden="true">
+    <>
       {content}
       {doc && !boards.length ? <span className="design-cover-empty">No boards yet</span> : null}
-    </div>
+    </>
   );
 }
 
 /** A design project's cover: a screenshot of its first page, taken by the app. */
-function ProjectCover({ sessionId, documentId, revision }: { sessionId: string; documentId: string; revision: number }) {
+function ProjectCover({ sessionId, documentId }: CoverProps) {
   const [cover, setCover] = useState<string | null | undefined>(undefined);
   useEffect(() => {
+    if (cover !== undefined) return;
     let alive = true;
     void window.electron.design
       ?.projectCover({ sessionId, documentId })
@@ -85,10 +114,6 @@ function ProjectCover({ sessionId, documentId, revision }: { sessionId: string; 
     return () => {
       alive = false;
     };
-  }, [sessionId, documentId, revision]);
-  return (
-    <div className="design-cover design-cover--project" data-design-cover={documentId} aria-hidden="true">
-      {cover ? <img src={cover} alt="" /> : cover === null ? <span className="design-cover-empty">No pages yet</span> : null}
-    </div>
-  );
+  }, [sessionId, documentId, cover]);
+  return cover ? <img src={cover} alt="" /> : cover === null ? <span className="design-cover-empty">No pages yet</span> : null;
 }

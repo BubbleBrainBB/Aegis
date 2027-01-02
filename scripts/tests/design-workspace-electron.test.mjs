@@ -20,12 +20,13 @@ const harness = `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {AppearancePreferences} from '/src/ui/components/AppearancePreferences';
+import {usePageStore} from '/src/ui/store/usePageStore';
 import {App} from '/src/ui/App';
 import {useAppStore} from '/src/ui/store/useAppStore';
 import {useDesignStore,openDesign} from '/src/ui/store/useDesignStore';
 import '/src/ui/index.css';
 window.addEventListener('blur',e=>e.stopImmediatePropagation(),true);
-window.qa={app:useAppStore,design:useDesignStore,openDesign,seed(){
+window.qa={pages:usePageStore,app:useAppStore,design:useDesignStore,openDesign,seed(){
  const a=useAppStore.getState();const draft=a.createDraftSession('/projects/coworker');const base=useAppStore.getState().sessions[draft];
  const now=Date.now();
  const rows=[['s1','Atlas landing page','workflow-test'],['s2','Check Git Status Result','coworker']];
@@ -50,6 +51,8 @@ app.whenReady().then(async()=>{
  const {createNativeDesignTools,setDesignPromptSource}=require(path.join(root,'dist-electron/electron/design/tools.js'));
  const {getDesignComposerPrefs}=require(path.join(root,'dist-electron/electron/design/focus.js'));
  registerDesignIpc();
+ ipcMain.handle('pages-list',()=>[{id:'pg_abcdef123456',title:'Design brief',parentId:null,revision:1,createdAt:Date.now(),updatedAt:Date.now()}]);
+ ipcMain.handle('pages-previews',()=>[]);
  // Quick edits answer from a stand-in model: a rewrite, or a handoff on request.
  const {setQuickEditModel}=require(path.join(root,'dist-electron/electron/design/quick-edit.js'));
  setQuickEditModel(async({prompt})=>/second board/.test(prompt)?'HANDOFF: needs a new board':prompt.replace(/[\s\S]*?(<h1[^>]*>)/,'$1').replace(/<\/h1>[\s\S]*/,'</h1>').replace('style="','style="letter-spacing: -1px; '));
@@ -85,7 +88,14 @@ app.whenReady().then(async()=>{
   const sidebarWidth='Math.round(document.querySelector(".aegis-sidebar-panel").parentElement.getBoundingClientRect().width)';
   const toggleSidebar=()=>js('[...document.querySelectorAll("[data-titlebar-controls] button")].find(b=>b.textContent.includes("Toggle sidebar")).click()');
   assert.ok(await js(sidebarWidth)>200,'Home shows the sidebar');
-  await click('nav[aria-label="Sections"] button[aria-label="Design"]');
+  // All Pages with its own expanded sidebar → Design. Check the very first
+  // frame, before waiting for the lazy module or any animation to settle.
+  const railFrame=label=>js('new Promise(resolve=>{document.querySelector(\'nav[aria-label="Sections"] button[aria-label="'+label+'"]\').click();requestAnimationFrame(()=>resolve('+sidebarWidth+'))})');
+  await js('qa.pages.getState().setSidebarOpen(true)');
+  await railFrame('Pages');
+  await until('!!document.querySelector("[data-pages-all-row]")','All Pages list');
+  assert.ok(await js(sidebarWidth)>200);
+  assert.equal(await railFrame('Design'),0,'no frame showing the task list as Pages closes');
   await until('!!document.querySelector("[data-design-home]")','designs home');
   await until(sidebarWidth+'===0','the sidebar folds away in the Design section');
   assert.equal(await js('qa.app.getState().sidebarCollapsed'),false,'the saved sidebar state is left alone');
@@ -97,6 +107,17 @@ app.whenReady().then(async()=>{
   await until('document.querySelectorAll(\''+card(atlas.id)+' .design-cover-board\').length===2','the card shows the canvas');
   assert.equal(await js('!!document.querySelector("[data-design-library]")'),false,'no separate design list in the sidebar');
   await shot('design-home');
+  await js('qa.cover=document.querySelector("[data-design-home] iframe");qa.frame=qa.cover.contentWindow;true');
+  for(let i=0;i<3;i++){
+    assert.ok(await railFrame('Pages')>200,'Pages opens at its saved width');
+    assert.equal(await js('qa.cover.getClientRects().length'),0,'hidden covers have no hit area');
+    assert.equal(await railFrame('Design'),0,'no intermediate grid width');
+    assert.ok(await js('qa.cover===document.querySelector("[data-design-home] iframe") && qa.cover.contentWindow===qa.frame && qa.cover.getBoundingClientRect().width>0'),'same live cover on return');
+  }
+  // Resizing the library after return must still resize its retained previews.
+  await js('qa.width=qa.cover.getBoundingClientRect().width;qa.cover.closest(".design-cover").style.width="160px";true');
+  await until('qa.cover.getBoundingClientRect().width<qa.width','resizing after returning still scales the preview');
+  await js('qa.cover.closest(".design-cover").style.width="";delete qa.cover;delete qa.frame;delete qa.width');
   await click(card(atlas.id));
   await until('document.querySelectorAll("[data-design-section] .design-board").length===2','canvas with two boards');
   await until('!!document.querySelector("[data-design-titlebar] .design-toolbar .design-title")','toolbar in the title bar');

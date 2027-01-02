@@ -671,7 +671,7 @@ export class DesignRepository {
     const head = this.access(sessionId, documentId);
     return this.load(head, rev);
   }
-  private load(head: Head, rev?: number): DesignDocument {
+  private snapshot(head: Head, rev?: number) {
     const documentId = head.id;
     const row = this.db
       .prepare(
@@ -682,7 +682,11 @@ export class DesignRepository {
         rev === undefined ? head.revision : revision.parse(rev),
       ) as { snapshot: string } | undefined;
     if (!row) throw new Error("Design version not found.");
-    const d = JSON.parse(row.snapshot);
+    return JSON.parse(row.snapshot);
+  }
+  private load(head: Head, rev?: number): DesignDocument {
+    const documentId = head.id;
+    const d = this.snapshot(head, rev);
     d.boards = d.boards.map((board: { contentHash: string }) => {
       const { contentHash, ...rest } = board;
       const content = this.db
@@ -699,11 +703,14 @@ export class DesignRepository {
     return d;
   }
   private summary(head: Head): DesignSummary {
-    const d = this.load(head);
+    // Listing cards needs metadata only. Leave board HTML and comments
+    // for the documents actually opened or visible in the library.
+    const d = this.snapshot(head);
+    const chats = this.chats(head.id);
     return {
       id: d.id,
       // The chat to open it with: the most recently active one.
-      sessionId: d.chats?.[0] ?? head.session_id,
+      sessionId: chats[0] ?? head.session_id,
       title: d.title,
       revision: d.revision,
       updatedAt: d.updatedAt,
@@ -712,8 +719,8 @@ export class DesignRepository {
       ...(d.kind === "project"
         ? { kind: "project" as const, folder: d.folder, pages: projectPages(d.files ?? []) }
         : {}),
-      project: d.project ?? null,
-      chats: d.chats ?? [],
+      project: this.projectFor(head) ?? null,
+      chats,
     };
   }
   private head(documentId: string) {
