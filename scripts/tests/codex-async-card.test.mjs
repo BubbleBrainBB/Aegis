@@ -35,7 +35,8 @@ try {
   await page.fill('#composer', 'Unsent draft');
   await page.evaluate(() => window.show('one'));
   await page.waitForSelector('[data-decision-panel]');
-  await page.waitForSelector('[data-decision-panel]:focus');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'composer');
+  await page.focus('[data-decision-panel]');
   await page.keyboard.press('1');
   await page.fill('[data-decision-other]', '测试文本');
   await page.evaluate(() => window.show('one', true));

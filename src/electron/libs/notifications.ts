@@ -12,12 +12,13 @@ export interface NotificationSettings {
   approvalRequired: boolean;
 }
 
-export type NotificationActivateTarget = { kind: 'session'; sessionId: string };
+export type NotificationActivateTarget = { kind: 'session'; sessionId: string; messageId?: string };
 
 const DEFAULT_SETTINGS: NotificationSettings = { enabled: true, onlyWhenUnfocused: true, inputRequired: true, approvalRequired: true };
 
 let cachedSettings: NotificationSettings | null = null;
 let isWindowFocused: () => boolean = () => false;
+let isSessionVisible: (sessionId: string) => boolean = () => false;
 let onActivate: ((target: NotificationActivateTarget) => void) | null = null;
 
 function settingsPath(): string {
@@ -52,26 +53,29 @@ export function setNotificationSettings(next: Partial<NotificationSettings>): No
 
 export function configureNotifications(input: {
   isWindowFocused: () => boolean;
+  isSessionVisible?: (sessionId: string) => boolean;
   onActivate: (target: NotificationActivateTarget) => void;
 }): void {
   isWindowFocused = input.isWindowFocused;
+  isSessionVisible = input.isSessionVisible ?? (() => false);
   onActivate = input.onActivate;
 }
 
-function shouldNotify(kind: 'done' | 'input' | 'approval' | 'asked'): boolean {
+function shouldNotify(kind: 'done' | 'input' | 'approval' | 'asked', target: NotificationActivateTarget): boolean {
   const settings = getNotificationSettings();
   if ((kind === 'done' || kind === 'asked') && !settings.enabled) return false;
   if (kind === 'input' && !settings.inputRequired) return false;
   if (kind === 'approval' && !settings.approvalRequired) return false;
   if (!Notification.isSupported()) return false;
   // What the person asked to be told shows wherever they are: in the app they may well be in another task.
+  if (kind === 'input' && target.messageId) return !isSessionVisible(target.sessionId);
   if (kind === 'asked') return true;
   if ((kind === 'done' ? settings.onlyWhenUnfocused : true) && isWindowFocused()) return false;
   return true;
 }
 
 function show(title: string, body: string, target: NotificationActivateTarget, kind: 'done' | 'input' | 'approval' | 'asked' = 'done'): void {
-  if (!shouldNotify(kind)) return;
+  if (!shouldNotify(kind, target)) return;
   try {
     const notification = new Notification({ title, body, silent: false });
     notification.on('click', () => onActivate?.(target));
@@ -88,11 +92,21 @@ export function isQuestionRequest(toolName: string, input: unknown): boolean {
 }
 
 const inputNotices = new Set<string>();
-export function notifySessionInput(row: SessionRow, requestId: string, question: boolean): void {
-  const key = `${row.id}:${requestId}`;
-  if (inputNotices.has(key)) return;
+function firstInputNotice(key: string): boolean {
+  if (inputNotices.has(key)) return false;
   inputNotices.add(key);
   if (inputNotices.size > 1000) inputNotices.delete(inputNotices.values().next().value!);
+  return true;
+}
+
+export function notifyCodexAttention(row: SessionRow, messageId: string, question: boolean): void {
+  if (!firstInputNotice(JSON.stringify([row.id, messageId]))) return;
+  show(question ? 'Agent needs your input' : 'New message from your agent', row.title || 'Untitled thread',
+    { kind: 'session', sessionId: row.id, messageId }, 'input');
+}
+
+export function notifySessionInput(row: SessionRow, requestId: string, question: boolean): void {
+  if (!firstInputNotice(JSON.stringify([row.id, 'permission', requestId]))) return;
   show(question ? 'Agent needs your input' : 'Agent needs approval', row.title || 'Untitled thread',
     { kind: 'session', sessionId: row.id }, question ? 'input' : 'approval');
 }

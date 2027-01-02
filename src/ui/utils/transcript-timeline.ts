@@ -267,7 +267,7 @@ function markAssistantMessagePresentation(items: TranscriptTimelineItem[], group
 
     currentTurnAssistantItems.forEach((item, index) => {
       item.assistantPresentation =
-        index === currentTurnAssistantItems.length - 1 ? 'answer' : 'progress';
+        item.message.codexQuestion || index === currentTurnAssistantItems.length - 1 ? 'answer' : 'progress';
     });
     currentTurnAssistantItems = [];
   };
@@ -422,7 +422,7 @@ function collapseTurnWorkBeforeAnswer(
   const answerSourceIndex = (() => {
     for (let index = turnItems.length - 1; index >= (options.previousPhaseItemCount ?? 0); index -= 1) {
       const item = turnItems[index];
-      if (item?.type === 'message' && item.message.type === 'assistant' && getAssistantPhase(item.message) !== 'commentary') {
+      if (item?.type === 'message' && item.message.type === 'assistant' && !item.message.codexQuestion && getAssistantPhase(item.message) !== 'commentary') {
         return index;
       }
     }
@@ -481,6 +481,7 @@ function collapseTurnWorkBeforeAnswer(
         !isBookkeepingWorkGroup(item.inlineWorkGroup) ||
         previous?.type !== 'message' ||
         previous.message.type !== 'assistant' ||
+        previous.message.codexQuestion ||
         getAssistantPhase(previous.message) === 'commentary'
       ) {
         break;
@@ -523,7 +524,7 @@ function collapseTurnWorkBeforeAnswer(
     }
 
     const answerHead = showAnswer && index === answerStartIndex;
-    if (item.message.type === 'assistant' && !answerHead) {
+    if (item.message.type === 'assistant' && !item.message.codexQuestion && !answerHead) {
       if (item.inlineWorkGroup) {
         workGroups.push(item.inlineWorkGroup);
       }
@@ -973,7 +974,9 @@ export function deriveTranscriptTimelineItems(
 
     const content = getMessageContentBlocks(message);
     const blocks = options.displayedQuestionId && message.uuid === options.displayedQuestionId && message.codexQuestion
-      ? omitDisplayedQuestions(content, message.codexQuestion.questions)
+      ? message.codexQuestion.questions.length
+        ? omitDisplayedQuestions(content, message.codexQuestion.questions)
+        : content.filter(block => block.type !== 'text')
       : content;
     const messageHasToolUse = hasWorkToolUseBlock(blocks);
     let traceBuffer: ContentBlock[] = [];

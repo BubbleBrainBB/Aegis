@@ -42,8 +42,7 @@ import { GeneratedMediaGallery } from './GeneratedMediaGallery';
 import { EMPTY_GENERATED_MEDIA, extractGeneratedMediaFromMessages } from '../utils/generated-media';
 import { StructuredResponse } from './StructuredResponse';
 import { LiveWidgetDrafts, WorkingFooter } from './AssistantWorkstream';
-import { CodexQuestionCard } from './CodexQuestionCard';
-import { pendingCodexQuestions } from '../../shared/codex-async-questions';
+import { CodexAttentionPanel } from './CodexAttentionPanel';
 import { PromptInput } from './PromptInput';
 import { NEW_TASK_PLACEHOLDER, NewThreadLanding } from './NewThreadLanding';
 import { enterComposer } from '../utils/composer-handoff';
@@ -1062,19 +1061,32 @@ export function ChatPane({
   // A tool call to open inside the work group that holds it. Named by session
   // and tool call, not by position, and dropped once the group has run it.
   const [workReveal, setWorkReveal] = useState<{ sessionId: string; toolUseId: string; nonce: number } | null>(null);
-  const codexQuestions = useMemo(() => {
-    if (!session || session.provider !== 'codex' || session.isDraft || session.device) return [];
-    const pending = pendingCodexQuestions(session.messages, session.id);
-    // A live turn can only accept its own questions. Other pending cards
-    // become answerable as new messages once the conversation is idle.
-    return session.status === 'running' && session.activeCodexTurnId
-      ? pending.filter(({ question }) => question.turnId === session.activeCodexTurnId)
-      : pending;
-  }, [session?.messages, session?.provider, session?.isDraft, session?.device, session?.id, session?.status, session?.activeCodexTurnId]);
   const permissionQueue = session?.permissionRequests || [];
   const activePermissionRequest = permissionQueue[0] || null;
-  const asyncQuestion = session?.readOnly || approvalsOnly ? undefined : codexQuestions[0];
-  const displayedQuestionId = activePermissionRequest ? undefined : asyncQuestion?.uuid;
+  const attention = session?.provider === 'codex' && !session.isDraft && !session.device &&
+    !session.readOnly && !approvalsOnly ? session.codexAttention : undefined;
+  const [selection, select] = useState<{ uuid: string; collapsed: boolean }>();
+  const selected = attention?.find(item => item.uuid === selection?.uuid);
+  const current = selected ?? attention?.find(item => item.question.turnId === session?.activeCodexTurnId)
+    ?? attention?.[0];
+  const collapsed = !!selected && !!selection?.collapsed;
+  const displayedQuestionId = activePermissionRequest || collapsed ? undefined : current?.uuid;
+  const newest = attention?.at(-1)?.uuid;
+  const previousNewest = useRef(newest);
+  useLayoutEffect(() => {
+    // A collapsed panel must not hide a new request. Leave an expanded
+    // answer in place while the person may be typing in it.
+    if (collapsed && newest && newest !== previousNewest.current) select({ uuid: newest, collapsed: false });
+    previousNewest.current = newest;
+  }, [collapsed, newest]);
+  const target = useAppStore(s => s.attentionTarget);
+  useLayoutEffect(() => {
+    if (!target || target.sessionId !== sessionId || !isActive || approvalsOnly) return;
+    if (!attention?.some(item => item.uuid === target.messageId)) return;
+    select({ uuid: target.messageId, collapsed: false });
+    useAppStore.setState({ attentionTarget: undefined });
+  }, [target, sessionId, isActive, approvalsOnly, attention]);
+
   const activePlanMessage = useMemo(() => {
     if (!session || session.provider !== 'codex' || session.status !== 'running') {
       return null;
@@ -1796,6 +1808,11 @@ export function ChatPane({
       return null;
     }
 
+    if (historyNavigationTarget.messageId) {
+      const match = timelineItems.find(item => item.type === 'message' && item.message.type === 'assistant' &&
+        item.message.uuid === historyNavigationTarget.messageId);
+      return match?.type === 'message' ? String(match.originalIndex) : null;
+    }
     if (historyNavigationTarget.toolUseId) {
       const item = findTimelineItemWithToolCall(timelineItems, historyNavigationTarget.toolUseId);
       if (item) return String(item.type === 'work' ? item.group.originalIndices[0] : item.originalIndex);
@@ -2195,6 +2212,19 @@ export function ChatPane({
       !session.readOnly &&
       !activePermissionRequest
   );
+  // Observe actual layout, including hidden task tabs and visible split panes.
+  const showSettings = useAppStore(s => s.showSettings);
+  useLayoutEffect(() => {
+    const node = scrollContainerRef.current;
+    if (!node || !sessionId || approvalsOnly || showSettings || session?.readOnly || session?.provider !== 'codex') return;
+    const update = (id: string | null) => window.electron.setCodexChatVisibility?.(paneId, id);
+    let mounted = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (mounted) update(entry.isIntersecting && node.checkVisibility({ visibilityProperty: true }) ? sessionId : null);
+    });
+    observer.observe(node);
+    return () => { mounted = false; observer.disconnect(); update(null); };
+  }, [sessionId, paneId, approvalsOnly, showSettings, session?.readOnly, session?.provider, showThreadStarter, isActive]);
   const showMainBotAgentSetup = isMainBotPane && showThreadStarter && preferencesLoaded && !mainBotAgentChosen;
   // Codex parity: an empty side chat shows a small centered ephemeral-chat
   // notice (icon + title + one-liner) above the always-pinned bottom composer
@@ -2829,16 +2859,14 @@ export function ChatPane({
                   onClick={() => void window.electron.stopComputerUse(sessionId)}>Stop Computer Use</button>
               )}
               {sessionId ? <ComputerUseGrantBadge sessionId={sessionId} grants={session?.computerUseGrants || []} /> : null}
-              {!activePermissionRequest && !asyncQuestion && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
-              <PromptInput sessionId={sessionId} approvalPending={!!(activePermissionRequest || asyncQuestion)} leadingControls={composerControls}
-                approvalPanel={<>
-                  {activePermissionRequest && <ComposerPendingPermissionPanel request={activePermissionRequest}
-                    pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />}
-                  {/* Keep a partial answer mounted while a formal request takes priority. */}
-                  {asyncQuestion && <CodexQuestionCard key={asyncQuestion.uuid} messageId={asyncQuestion.uuid}
-                    question={asyncQuestion.question} pendingCount={codexQuestions.length} hidden={!!activePermissionRequest}
-                    onStop={session.status === 'running' ? stopTurn : undefined} />}
-                </>} />
+              {!activePermissionRequest && !current && activePlanMessage ? <CodexActivePlanCard explanation={activePlanMessage.explanation} steps={activePlanMessage.steps} /> : null}
+              {current && attention && <CodexAttentionPanel key={session.id} items={attention} current={current}
+                hidden={!!activePermissionRequest} collapsed={collapsed} select={select}
+                author={author ?? session.replyBot} status={session.status} activeTurn={session.activeCodexTurnId}
+                onStop={session.status === 'running' ? stopTurn : undefined} />}
+              <PromptInput sessionId={sessionId} approvalPending={!!activePermissionRequest} leadingControls={composerControls}
+                approvalPanel={activePermissionRequest && <ComposerPendingPermissionPanel request={activePermissionRequest}
+                  pendingCount={permissionQueue.length} onSubmit={handlePermissionResult} onStop={stopTurn} />} />
             </div>
             </ImageStudioComposerHome>
           )}

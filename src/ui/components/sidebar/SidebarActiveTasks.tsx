@@ -8,7 +8,7 @@ import { rootSessionOf, subSessionParents, useFollowUpStore } from '../../store/
 import { useWorkflowRunningSessions, useWorkflowWaitingSessions } from '../../store/useWorkflowStore';
 import { useSessionActionsMenu } from '../../hooks/useSessionActionsMenu';
 import { useMinuteClock } from '../../hooks/useMinuteClock';
-import { formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskActivityAt, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
+import { hasUnreadCodexMessage, formatAge, listActiveTaskFamilies, NEEDS_YOU_LABEL, shownSidebarTasks, SIDEBAR_TASKS_SHOWN, taskActivityAt, taskAttention, type SidebarSessionState, type TaskFamily } from '../../utils/sidebar-view';
 import { taskNumberLabel } from '../../utils/task-mentions';
 import { naturalTaskStateOf, openTask, taskStateOf, type TaskStateSources } from '../../utils/task-state';
 import { ChevronRight, PinFilled } from '../icons';
@@ -396,6 +396,7 @@ export const ActiveTaskRow = memo(function ActiveTaskRow({
         ) : (
           <span className={`min-w-0 truncate font-normal ${titleReveal}`}>{session.title}</span>
         )}
+        {hasUnreadCodexMessage(session) && <span title="Unread agent message" data-async-unread className="size-2 shrink-0 rounded-full bg-[var(--accent)]" />}
         {numberLabel && (
           <span data-sidebar-task-number className="shrink-0 text-[12px] font-normal tabular-nums text-[var(--text-muted)]">
             {numberLabel}

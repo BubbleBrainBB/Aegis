@@ -92,12 +92,31 @@ async function test() {
   emit({ ...ask, id: 'no-delivery', delivery: null });
   assert.equal(pending().length, 0);
   assert(manager.hasActiveTurn(id));
+  const notice = sessions.pendingCodexAttention().get(id);
+  assert.equal(notice.length, 1);
+  assert.equal(notice[0].question.itemId, 'notice');
+  assert.equal(notice[0].question.delivery, 'async');
+  await reply(notice[0].uuid, null);
+  assert.equal(sessions.getStoredMessage(id, notice[0].uuid).codexQuestion.resolution, 'read');
+  assert.equal(sessions.pendingCodexAttention().size, 0);
   emit(ask);
   emit(ask); // duplicate notifications must not create a second card
   emit({ ...ask, id: 'b' });
   sessions.close();
+  // Simulate an upgrade from a build that saved Question Cards without
+  // indexing them. The dismissed notice above must not become unread.
+  const legacy = new DB(path.join(root, 'sessions.db'));
+  legacy.exec("DROP TABLE codex_attention; DELETE FROM stored_row_passes WHERE name = 'codex-attention'");
+  legacy.close();
   sessions.initialize();
   const [a, b] = pending();
+  assert.deepEqual(sessions.pendingCodexAttention().get(id).map(item => item.uuid), [a.uuid, b.uuid]);
+  sessions.updateCodexSessionId(id, 'replacement');
+  assert.equal(sessions.pendingCodexAttention().size, 0, 'never show another native thread’s requests');
+  await assert.rejects(reply(a.uuid), /conversation has changed/);
+  assert.equal(wire.length, 0);
+  sessions.updateCodexSessionId(id, threadId);
+  console.log('PASS: migration restores only outstanding items for the owning thread');
   assert.equal(pendingCodexQuestions(sessions.getRenderableMessagesPageFast(id, 100).messages, id).length, 2);
   assert.equal(pending().length, 2);
   assert.deepEqual(a.question, { sessionId: id, threadId, turnId: 'first', itemId: 'a', delivery: 'async', questions: ask.questions });
@@ -207,6 +226,56 @@ async function test() {
   assert.equal(wire.length, before);
   console.log('PASS: rejection, end during steer, skip and settlement after restart');
 
+  turn('mini', 'inProgress');
+  const mini = { type: 'agentMessage', id: 'unlock', phase: 'final_answer', delivery: 'async',
+    text: '请解锁测试设备，我会继续其他检查。' };
+  emit(mini, 'mini');
+  emit(mini, 'mini');
+  emit({ type: 'agentMessage', id: 'final', phase: 'final_answer', text: 'Normal reply' }, 'mini');
+  sessions.close();
+  sessions.initialize();
+  const attention = sessions.pendingCodexAttention().get(id);
+  assert.equal(attention.length, 1);
+  const item = attention[0];
+  assert.deepEqual([item.text, item.question.itemId, item.question.turnId], [mini.text, 'unlock', 'mini']);
+  const { deriveSidebarSessionState, hasUnreadCodexMessage } = require('../../src/ui/utils/sidebar-view.ts');
+  const row = { status: 'running', permissionRequests: [], codexAttention: attention };
+  assert.equal(deriveSidebarSessionState(row, {}), 'running');
+  assert(hasUnreadCodexMessage(row));
+  assert.equal(deriveSidebarSessionState({ ...row, codexAttention: [a] }, {}), 'needs-input');
+  const history = sessions.getSessionHistory(id);
+  const timeline = deriveTranscriptTimelineItems(history);
+  assert.equal(timeline.filter(i => i.type === 'message' && i.message.uuid === item.uuid).length, 1);
+  assert(!deriveTranscriptTimelineItems(history, { displayedQuestionId: item.uuid })
+    .some(i => i.type === 'message' && i.message.uuid === item.uuid));
+  const previous = wire.length;
+  respond = () => ({ error: { code: -32600, message: 'retry' } });
+  await assert.rejects(reply(item.uuid, ['已经解锁了']), /retry/);
+  assert.equal(sessions.pendingCodexAttention().get(id).length, 1);
+  respond = () => ({ result: {} });
+  const miniSent = reply(item.uuid, ['已经解锁了']);
+  await assert.rejects(reply(item.uuid, ['已经解锁了']), /already/);
+  await miniSent;
+  await reply(item.uuid, ['已经解锁了']);
+  assert.equal(wire.length, previous + 2, 'one rejection and one retry');
+  assert.equal(wire.at(-1).method, 'turn/steer');
+  assert.equal(wire.at(-1).params.expectedTurnId, 'mini');
+  assert.equal(wire.at(-1).params.input[0].text, '已经解锁了');
+  assert.equal(sessions.pendingCodexAttention().size, 0);
+  emit({ ...mini, id: 'ended' }, 'mini');
+  const ended = sessions.pendingCodexAttention().get(id)[0];
+  respond = () => {
+    turn('mini', 'completed');
+    return { error: { code: -32600, message: 'no active turn' } };
+  };
+  await assert.rejects(reply(ended.uuid, ['in flight']), /has ended/);
+  await assert.rejects(reply(ended.uuid, ['late']), /has ended/);
+  assert.equal(wire.at(-1).method, 'turn/steer');
+  assert.equal(sessions.pendingCodexAttention().get(id)[0].uuid, ended.uuid);
+  await reply(ended.uuid, null);
+  assert.equal(wire.length, previous + 3);
+  assert.equal(starts.length, 2);
+  console.log('PASS: async message identity, reload, timeline, sidebar, failure, one steer, no idle restart');
   turn('textless', 'inProgress');
   const forward = e => {
     if (e.message) useAppStore.getState().handleServerEvent({ type: 'stream.message', payload: { sessionId: id, message: e.message } });
@@ -230,6 +299,45 @@ async function test() {
   assert.equal(wire.at(-1).id, 'rpc42');
   assert.deepEqual(wire.at(-1).result, { answers: { color: { answers: ['Red'] } } });
   console.log('PASS: formal blocking request and response');
+
+  // Mimic the latest-prompt edit and rollback broadcasts without a session.list.
+  // Hydration can contain only the newest page even when the sidebar knows more.
+  const current = () => useAppStore.getState().sessions[id];
+  const hydrate = payload => useAppStore.getState().handleServerEvent({
+    type: 'session.history', payload: { sessionId: id, status: 'running', ...payload },
+  });
+  const prompt = { type: 'user_prompt', prompt: 'Original prompt', createdAt: Date.now() };
+  sessions.addMessage(id, prompt);
+  emit({ ...ask, id: 'edit-choice' }, 'edit');
+  emit({ ...mini, id: 'edit-notice' }, 'edit');
+  emit({ type: 'agentMessage', id: 'tail', text: 'Still checking.' }, 'edit');
+  const original = sessions.getSessionHistory(id);
+  const outstanding = sessions.pendingCodexAttention().get(id);
+  assert.equal(outstanding.length, 2);
+  useAppStore.setState({ sessions: { [id]: { ...current(), permissionRequests: [], codexAttention: outstanding } } });
+  const page = sessions.getRenderableMessagesPageFast(id, 1);
+  assert.equal(page.hasMore, true);
+  hydrate(page);
+  assert.deepEqual(current().codexAttention, outstanding);
+  assert.equal(deriveSidebarSessionState(current(), {}), 'needs-input');
+  assert(hasUnreadCodexMessage(current()));
+  console.log('PASS: paginated hydration preserves off-page questions and unread messages');
+
+  const edited = [{ ...prompt, prompt: 'Edited prompt' }];
+  sessions.replaceSessionHistory(id, edited);
+  assert.equal(sessions.pendingCodexAttention().has(id), false);
+  hydrate({ messages: edited });
+  assert.deepEqual(current().codexAttention, [], 'replacement must clear deleted cards');
+  assert.equal(deriveSidebarSessionState(current(), {}), 'running');
+  assert(!hasUnreadCodexMessage(current()));
+  sessions.replaceSessionHistory(id, original);
+  hydrate({ messages: original, codexThreadId: threadId });
+  assert.deepEqual(current().codexAttention, sessions.pendingCodexAttention().get(id), 'rollback restores pending items');
+  hydrate({ messages: original, codexThreadId: null });
+  assert.deepEqual(current().codexAttention, [], 'editing detaches the old thread even if earlier prompts remain');
+  hydrate({ messages: original, hasMore: false, codexThreadId: 'replacement' });
+  assert.deepEqual(current().codexAttention, [], 'history from a previous thread cannot revive its cards');
+  console.log('PASS: complete history replacement, rollback, thread change and sidebar reconciliation');
 
   // Check the actual cold and warm dispatch acknowledgements with a stubbed
   // resume handshake. A fallback to an unrelated native thread must fail.

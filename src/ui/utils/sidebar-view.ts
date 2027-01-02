@@ -240,7 +240,7 @@ export function deriveSidebarSessionState(
   session: Pick<
     SessionView,
     'status' | 'permissionRequests' | 'runtimeNotice' | 'envMode' | 'worktreePath' | 'isDraft'
-  > & Partial<Pick<SessionView, 'turnReport' | 'backgroundTasks'>>,
+  > & Partial<Pick<SessionView, 'turnReport' | 'backgroundTasks' | 'codexAttention'>>,
   context: {
     unread?: boolean;
     pullRequest?: GitPullRequestSummary | null;
@@ -257,7 +257,7 @@ export function deriveSidebarSessionState(
 ): SidebarSessionState | null {
   if (session.isDraft) return null;
   const running = session.status === 'running' || session.status === 'stopping';
-  if (session.permissionRequests.length > 0) return 'needs-input';
+  if (session.permissionRequests.length > 0 || session.codexAttention?.some(item => item.question.questions.length)) return 'needs-input';
   if (running) return 'running';
   // A workflow can go on with no new turn here (resumed or confirmed on its
   // board), so nothing clears a status set while it waited: it does not hold
@@ -281,6 +281,7 @@ export function deriveSidebarSessionState(
   const review =
     finished ||
     context.unread ||
+    hasUnreadCodexMessage(session) ||
     context.keptOpen ||
     pr?.state === 'open' ||
     // A live worktree holds work that has not been applied back yet, unless its
@@ -297,9 +298,13 @@ function firstLine(text: string): string {
   return text.split('\n').find((line) => line.trim())?.trim() ?? '';
 }
 
+export function hasUnreadCodexMessage(session: Pick<SessionView, 'codexAttention'> | undefined): boolean {
+  return !!session?.codexAttention?.some(item => !item.question.questions.length);
+}
+
 /** One short line on what a task waiting on the user wants. */
 export function taskAttention(
-  session: Pick<SessionView, 'permissionRequests' | 'runtimeNotice' | 'lastTurnError' | 'turnReport'>
+  session: Pick<SessionView, 'permissionRequests' | 'runtimeNotice' | 'lastTurnError' | 'turnReport' | 'codexAttention'>
 ): { text: string; tone: 'error' | 'warning' } | null {
   const request = session.permissionRequests[0];
   if (request) {
@@ -311,6 +316,8 @@ export function taskAttention(
     }
     return { text: `Allow ${request.toolName}`, tone: 'warning' };
   }
+  const pending = session.codexAttention?.find(item => item.question.questions.length);
+  if (pending) return { text: firstLine(pending.question.questions[0].title), tone: 'warning' };
   if (session.runtimeNotice === 'error') {
     return { text: firstLine(session.lastTurnError ?? '') || 'Stopped with an error', tone: 'error' };
   }
