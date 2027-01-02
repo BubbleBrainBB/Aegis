@@ -217,6 +217,34 @@ app.whenReady().then(async()=>{
   await js('qa.app.getState().setSidebarCollapsed(false)');await delay(450);
   await openSettings();
 
+  // A macOS native select can stay :focus-visible after a pointer selection.
+  // Start with Tab, then simulate the renderer events without opening an OS menu on CI.
+  await js(settingsNav('Publishing')+'.click()');
+  await until('document.querySelectorAll(".pub-fields select").length===2','Publishing template pickers');
+  for(const [platform,value] of [['WeChat Official Account','book'],['RedNote','ink']]){
+   const selector=JSON.stringify('select[aria-label="'+platform+' template"]');
+   const picker='document.querySelector('+selector+')';
+   const onPicker=fn=>'('+fn+')('+picker+','+JSON.stringify(value)+')';
+   const keyboard=onPicker(select=>{
+    const style=getComputedStyle(select);
+    const label=select.closest('.pub-fields').querySelector('span');
+    return select.matches(':focus-visible') && style.outlineStyle==='solid' && style.outlineColor===getComputedStyle(label).color;
+   });
+   await js(onPicker(select=>select.closest('.pub-row').querySelector('.pub-icon').focus()));
+   await key('Tab');
+   assert(await js(keyboard),platform+' shows a neutral keyboard focus ring');
+   await js(onPicker((select,id)=>{
+    select.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse'}));
+    select.value=id;
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+   }));
+   await until(onPicker((select,id)=>select.value===id && select.matches(':focus-visible') && getComputedStyle(select).outlineStyle==='none'),
+    platform+' keeps focus without a pointer ring');
+   await key('Tab');
+   await key('Tab',['shift']);
+   assert(await js(keyboard),platform+' restores the neutral ring on keyboard return');
+  }
+
   // The window's minimum width: every page fits beside the expanded nav.
   win.setContentSize(560,800);await delay(300);
   for(const label of ['General','Appearance','Keyboard shortcuts','Providers','MCP Servers']){

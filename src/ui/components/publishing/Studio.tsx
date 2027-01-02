@@ -121,8 +121,6 @@ function Reader({
   const { prefs } = usePublishing();
   const [k, setK] = useState(platform);
   const [choices, setChoices] = useState({ ...prefs.selected });
-  // Native macOS selects can match :focus-visible even after a mouse selection.
-  const [pointerFocus, setPointerFocus] = useState(false);
   const [index, setIndex] = useState(0);
   const [manager, setManager] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -337,14 +335,7 @@ function Reader({
                     Manage templates
                   </button>
                 </div>
-                <fieldset
-                  disabled={busy}
-                  className="pub-template-picker"
-                  data-pointer-focus={pointerFocus || undefined}
-                  onPointerDown={() => setPointerFocus(true)}
-                  onKeyDown={() => setPointerFocus(false)}
-                  onBlur={() => setPointerFocus(false)}
-                >
+                <fieldset disabled={busy}>
                   <ThemeSelect platform={k} value={theme.id} onChange={choose} />
                 </fieldset>
                 <button className="pub-button" disabled={busy} onClick={() => setEditing(true)}>
