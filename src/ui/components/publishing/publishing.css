@@ -179,10 +179,10 @@
   padding: 0 28px 0 10px;
   font: inherit;
 }
-.pub-template-picker select:focus-visible {
+.pub-select select:focus-visible {
   outline-color: var(--text-secondary);
 }
-.pub-template-picker[data-pointer-focus] select:focus-visible {
+.pub-select[data-pointer-focus] select:focus-visible {
   outline: none;
 }
 .pub-select svg {

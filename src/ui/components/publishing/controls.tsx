@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from '../icons';
 import { platformName, templates, type Platform, type Ratio } from '../../../shared/publishing';
 import { usePublishing } from './preferences';
@@ -24,9 +24,18 @@ export function ThemeSelect({
   onChange: (id: string) => void;
 }) {
   const { prefs } = usePublishing();
+  // Native macOS selects can match :focus-visible even after a mouse selection.
+  const [pointerFocus, setPointerFocus] = useState(false);
   return (
-    <div className="pub-select">
-      <select aria-label={platformName[k] + ' template'} value={value} onChange={(e) => onChange(e.target.value)}>
+    <div className="pub-select" data-pointer-focus={pointerFocus || undefined}>
+      <select
+        aria-label={platformName[k] + ' template'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onPointerDown={() => setPointerFocus(true)}
+        onKeyDown={() => setPointerFocus(false)}
+        onBlur={() => setPointerFocus(false)}
+      >
         {templates(prefs, k).map((t) => (
           <option key={t.id} value={t.id}>
             {t.name}
