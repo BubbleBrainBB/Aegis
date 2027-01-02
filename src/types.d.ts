@@ -499,6 +499,8 @@ declare global {
     readComposerDocumentThumbnail: (id: string, name: string) => Promise<string | null>;
     importAttachments: (paths: string[]) => Promise<import('./shared/attachment-policy').AttachmentImportResult>;
     chooseAttachments: () => Promise<import('./shared/attachment-policy').AttachmentImportResult>;
+    appendZipChunk: (key: string, name: string, index: number, total: number, data: Uint8Array) => Promise<Attachment | undefined>;
+    cancelZipImport: (key: string) => Promise<void>;
     createFileAttachment: (name: string, data: Uint8Array) => Promise<Attachment>;
     selectAttachments: () => Promise<Attachment[]>;
     readAttachmentPreview: (filePath: string) => Promise<string | null>;

@@ -1,4 +1,6 @@
 import { messagePictures, remoteSteer, uniquePictures } from "../../shared/remote/pictures";
+import { attachmentExtension, MAX_ATTACHMENT_BYTES } from "../../shared/attachment-policy";
+import type { ZipUploads } from "../libs/zip-uploads";
 import type { PictureFiles } from "./picture-files";
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "crypto";
 import { listProjectDir, readProjectFile, searchProjectFiles } from "./project-files";
@@ -63,7 +65,6 @@ export interface RemoteTaskExtras {
   /** A new task's title, when the other Mac named it. */
   title?: string;
 }
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const UPLOAD_TTL = 10 * 60 * 1000;
 /** Pushed events are coalesced at most this long; older phones get `changed` at the old pace. */
 const EVENT_INTERVAL = 50;
@@ -119,6 +120,7 @@ export interface RemoteRuntime {
   capabilities?(provider: RemoteProvider, cwd: string, sessionId?: string): Promise<RemoteCapabilities>;
   /** Stores uploaded bytes as a desktop attachment (type and size validated). */
   attach?(name: string, data: Uint8Array): Promise<Attachment>;
+  zipUploads?: ZipUploads;
   stop(id: string): void;
   /** `resolution`, when given, is the whole result (a question's answers, a plan's choice). */
   permission(
@@ -328,6 +330,7 @@ export class RemoteGateway {
     };
   }
   revoke(peerId: string) {
+    this.runtime.zipUploads?.clear(peerId);
     this.journal.update((s) => {
       s.devices = s.devices.filter((d) => d.peerId !== peerId);
     });
@@ -349,6 +352,8 @@ export class RemoteGateway {
     return this.describe();
   }
   close() {
+    this.runtime.zipUploads?.clear();
+    this.uploads.clear();
     this.generation++;
     this.relayAttempt++;
     clearTimeout(this.retry);
@@ -688,6 +693,7 @@ export class RemoteGateway {
     const next = [...this.links].reverse().find((l) => l.peerId === link.peerId);
     if (!next) {
       this.current.delete(link.peerId);
+      this.runtime.zipUploads?.clear(link.peerId);
       return;
     }
     this.current.set(link.peerId, next);
@@ -1240,6 +1246,10 @@ export class RemoteGateway {
         }
         return { type: "response", id: request.id, result: chunk };
       }
+      if (request.method === "attachment.cancel") {
+        await this.runtime.zipUploads?.cancel(peerId, request.uploadId);
+        return { type: "response", id: request.id, result: {} };
+      }
       if (request.method === "attachment.chunk")
         return {
           type: "response",
@@ -1431,18 +1441,31 @@ export class RemoteGateway {
     const now = Date.now();
     for (const [key, upload] of this.uploads) if (now - upload.at > UPLOAD_TTL) this.uploads.delete(key);
     for (const [key, entry] of this.uploaded) if (now - entry.at > UPLOAD_TTL * 6) this.uploaded.delete(key);
+    const zips = this.runtime.zipUploads;
+    if (request.index === 0 && (zips?.count(peer) ?? 0) +
+        [...this.uploads.values()].filter(u => u.peer === peer).length >= 4) throw new Error("TOO_MANY_UPLOADS");
+    const part = Buffer.from(request.data, "base64");
+    if (attachmentExtension(request.name) === ".zip") {
+      if (!zips) throw new Error("UNSUPPORTED");
+      try {
+        const attachment = await zips.receive(peer, request.uploadId, request.name, request.index, request.total, part);
+        return attachment ? this.registerUpload(peer, attachment) : { received: request.index + 1 };
+      } catch (error) {
+        // Never send a local temp directory or filesystem error to the peer.
+        if (error instanceof Error && /^[A-Z_]+$/.test(error.message)) throw error;
+        throw new Error("UPLOAD_FAILED");
+      }
+    }
     let upload = this.uploads.get(request.uploadId);
     if (!upload) {
       if (request.index !== 0) throw new Error("UPLOAD_EXPIRED");
-      if ([...this.uploads.values()].filter((u) => u.peer === peer).length >= 4) throw new Error("TOO_MANY_UPLOADS");
       upload = { peer, name: request.name, total: request.total, parts: [], bytes: 0, at: now };
       this.uploads.set(request.uploadId, upload);
     }
-    if (upload.peer !== peer || upload.total !== request.total || request.index !== upload.parts.length)
+    if (upload.peer !== peer || upload.name !== request.name || upload.total !== request.total || request.index !== upload.parts.length)
       throw new Error("UPLOAD_OUT_OF_ORDER");
-    const part = Buffer.from(request.data, "base64");
     upload.bytes += part.length;
-    if (upload.bytes > MAX_UPLOAD_BYTES) {
+    if (upload.bytes > MAX_ATTACHMENT_BYTES) {
       this.uploads.delete(request.uploadId);
       throw new Error("ATTACHMENT_TOO_LARGE");
     }
@@ -1451,8 +1474,11 @@ export class RemoteGateway {
     if (upload.parts.length < upload.total) return { received: upload.parts.length };
     this.uploads.delete(request.uploadId);
     const attachment = await this.runtime.attach(upload.name, new Uint8Array(Buffer.concat(upload.parts)));
+    return this.registerUpload(peer, attachment);
+  }
+  private registerUpload(peer: string, attachment: Attachment): RemoteAttachment {
     const attachmentId = randomUUID();
-    this.uploaded.set(attachmentId, { peer, attachment, at: now });
+    this.uploaded.set(attachmentId, { peer, attachment, at: Date.now() });
     return {
       attachmentId,
       name: attachment.name,

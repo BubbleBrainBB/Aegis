@@ -1067,6 +1067,9 @@ contextBridge.exposeInMainWorld('electron', {
   readComposerDocumentThumbnail: (id: string, name: string) => ipcRenderer.invoke('read-composer-document-thumbnail', id, name),
   importAttachments: (paths: string[]) => ipcRenderer.invoke('import-attachments', paths),
   chooseAttachments: () => ipcRenderer.invoke('choose-attachments'),
+  appendZipChunk: (key: string, name: string, index: number, total: number, data: Uint8Array) =>
+    ipcRenderer.invoke('composer-zip-chunk', key, name, index, total, data),
+  cancelZipImport: (key: string) => ipcRenderer.invoke('composer-zip-cancel', key),
   createFileAttachment: (name: string, data: Uint8Array) => ipcRenderer.invoke('create-file-attachment', name, data),
   selectAttachments: () => {
     return ipcRenderer.invoke('select-attachments');

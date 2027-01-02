@@ -1,6 +1,22 @@
-import { ATTACHMENT_MIME_TYPES, attachmentExtension, attachmentSizeLimit, MAX_INLINE_ATTACHMENT_BYTES } from '../../shared/attachment-policy';
+import { ATTACHMENT_MIME_TYPES, attachmentExtension, attachmentLimitError, attachmentSizeLimit, MAX_INLINE_ATTACHMENT_BYTES, ZIP_IPC_CHUNK_BYTES } from '../../shared/attachment-policy';
 import { mergeDirectoryReferences, REMOTE_DIRECTORY_ERROR } from '../../shared/directory-references';
 import type { AttachmentImportResult } from '../../shared/attachment-policy';
+
+// Some clipboard File objects have a MIME type but no extension. Never
+// override an explicit extension (Office documents can also be ZIPs).
+function clipboardName(file: File): string {
+  if (attachmentExtension(file.name)) return file.name;
+  switch (file.type) {
+    case 'application/zip':
+    case 'application/x-zip-compressed':
+      return `${file.name || 'archive'}.zip`;
+    case 'image/png': return 'image.png';
+    case 'image/jpeg': return 'image.jpg';
+    case 'image/webp': return 'image.webp';
+    case 'image/gif': return 'image.gif';
+    default: return file.name;
+  }
+}
 
 // Some native drags expose folders only through DataTransfer.items. Extract
 // synchronously while the drop event still has access to the drag data store.
@@ -14,6 +30,25 @@ export function droppedFiles(data: DataTransfer): File[] {
   return files;
 }
 
+// Clipboard-only ZIPs have no native path. Await each write before reading more.
+async function importZipBlob(file: File, name: string) {
+  const key = crypto.randomUUID();
+  const total = Math.ceil(file.size / ZIP_IPC_CHUNK_BYTES);
+  try {
+    for (let index = 0; index < total; index++) {
+      const start = index * ZIP_IPC_CHUNK_BYTES;
+      const bytes = new Uint8Array(await file.slice(start, start + ZIP_IPC_CHUNK_BYTES).arrayBuffer());
+      if (bytes.length !== Math.min(ZIP_IPC_CHUNK_BYTES, file.size - start)) throw new Error(`${name}: incomplete file.`);
+      const attachment = await window.electron.appendZipChunk(key, name, index, total, bytes);
+      if (attachment) return attachment;
+    }
+    throw new Error(`${name}: incomplete file.`);
+  } catch (error) {
+    await window.electron.cancelZipImport(key).catch(() => {});
+    throw error;
+  }
+}
+
 export async function importComposerFiles(files: File[], dropTarget?: 'local' | 'remote'): Promise<AttachmentImportResult> {
   const result: AttachmentImportResult = { attachments: [], errors: [] };
   const paths: string[] = [];
@@ -21,10 +56,13 @@ export async function importComposerFiles(files: File[], dropTarget?: 'local' | 
     try {
       const path = window.electron.getPathForFile(file);
       if (path) { paths.push(path); continue; }
-      const ext = attachmentExtension(file.name);
-      const name = ext ? file.name : file.type === 'image/png' ? 'image.png' : file.type === 'image/jpeg' ? 'image.jpg' : file.type === 'image/webp' ? 'image.webp' : file.type === 'image/gif' ? 'image.gif' : file.name;
+      const name = clipboardName(file);
       if (!ATTACHMENT_MIME_TYPES[attachmentExtension(name)]) throw new Error(`${name}: this file format is not supported.`);
-      if (file.size > attachmentSizeLimit(name)) throw new Error(`${name}: maximum size is ${attachmentSizeLimit(name) / 1024 / 1024} MB.`);
+      if (file.size > attachmentSizeLimit(name)) throw new Error(attachmentLimitError(name));
+      if (attachmentExtension(name) === '.zip' && file.size > ZIP_IPC_CHUNK_BYTES) {
+        result.attachments.push(await importZipBlob(file, name));
+        continue;
+      }
       if (file.size > MAX_INLINE_ATTACHMENT_BYTES) throw new Error(`${name}: save the video as a file, then attach it using the file picker.`);
       result.attachments.push(await window.electron.createFileAttachment(name, new Uint8Array(await file.arrayBuffer())));
     } catch (error) { result.errors.push(error instanceof Error ? error.message : 'Could not attach this file.'); }
