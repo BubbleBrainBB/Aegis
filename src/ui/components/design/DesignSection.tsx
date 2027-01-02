@@ -1,8 +1,8 @@
-import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { MainSheet } from "../MainSheet";
-import { DesignPanel } from "./DesignPanel";
-import { DesignAgentDock } from "./DesignAgentDock";
+import "./design.css";
+import "./design-claude.css";
 import { deleteDesign, openDesignInSection, startNewDesign, useDesignLibrary, useDesignStore } from "../../store/useDesignStore";
 import { DesignCards } from "./DesignCards";
 import { useAppStore } from "../../store/useAppStore";
@@ -11,6 +11,9 @@ import type { CodexModelConfig } from "../../types";
 
 import type { DesignSummary } from "../../../shared/design-types";
 
+// The library does not need the editor or the floating conversation.
+const DesignPanel = lazy(() => import("./DesignPanel").then((m) => ({ default: m.DesignPanel })));
+const DesignAgentDock = lazy(() => import("./DesignAgentDock").then((m) => ({ default: m.DesignAgentDock })));
 const PublishingDesign = lazy(() => import("../publishing/PublishingDesign"));
 const leaf = (path: string | null | undefined) => (path ? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path : "");
 
@@ -57,31 +60,33 @@ export function DesignSection({ codexModelConfig }: { codexModelConfig: CodexMod
     >
       <div ref={stage} className="relative min-h-0 flex-1" data-design-section>
         {!target ? (
-          library.length ? <DesignHome /> : <DesignSectionEmpty />
+          library === null ? null : library.length ? <DesignHome designs={library} /> : <DesignSectionEmpty />
         ) : target.documentId ? (
-          <DesignPanel
-            // One canvas per design: switching its chat keeps the view.
-            key={target.documentId}
-            sessionId={target.sessionId}
-            documentId={target.documentId}
-            hidden={false}
-            chrome="section"
-            toolbarHost={toolbarHost}
-            canvasOverlay={(canvas) => (
-              <DesignAgentDock
-                key={target.sessionId}
-                sessionId={target.sessionId}
-                documentId={target.documentId}
-                stage={canvas}
-                codexModelConfig={codexModelConfig}
-              />
-            )}
-          />
+          <Suspense fallback={null}>
+            <DesignPanel
+              // One canvas per design: switching its chat keeps the view.
+              key={target.documentId}
+              sessionId={target.sessionId}
+              documentId={target.documentId}
+              hidden={false}
+              chrome="section"
+              toolbarHost={toolbarHost}
+              canvasOverlay={(canvas) => (
+                <DesignAgentDock
+                  key={target.sessionId}
+                  sessionId={target.sessionId}
+                  documentId={target.documentId}
+                  stage={canvas}
+                  codexModelConfig={codexModelConfig}
+                />
+              )}
+            />
+          </Suspense>
         ) : (
-          <>
+          <Suspense fallback={null}>
             <DesignStartCanvas />
             <DesignAgentDock key={target.sessionId} sessionId={target.sessionId} stage={stage} codexModelConfig={codexModelConfig} />
-          </>
+          </Suspense>
         )}
       </div>
     </MainSheet>
@@ -89,9 +94,10 @@ export function DesignSection({ codexModelConfig }: { codexModelConfig: CodexMod
 }
 
 /** Every design as a card, grouped by its project; opening one shows its canvas. */
-function DesignHome() {
-  const designs = useDesignLibrary();
+function DesignHome({ designs }: { designs: DesignSummary[] }) {
   const [canvas, setCanvas] = useState<DesignSummary | null>(null);
+  // A publishing dialog belongs to one visit, unlike the card grid.
+  useLayoutEffect(() => () => setCanvas(null), []);
   const projects = useAppStore(
     useShallow((s) =>
       Object.fromEntries(

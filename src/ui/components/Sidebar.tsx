@@ -2,6 +2,7 @@ import { shortcutLabel } from '../../shared/keyboard-shortcuts';
 import { useAppPreferences } from '../store/useAppPreferences';
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -236,6 +237,19 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
 
   const reviewing = activeWorkspace === 'prs' && !showSettings;
   const sidebarHidden = sidebarCollapsed || reviewing;
+  const panelSlot = useRef<HTMLDivElement>(null);
+  const inDesign = !showSettings && activeWorkspace === 'design';
+  const [wasInDesign, setWasInDesign] = useState(inDesign);
+  // Skip transitions across the Design boundary only. Even a single layout
+  // at the old width can clamp the restored grid's scroll position or reveal
+  // the task list as Pages closes. Manual toggles still animate.
+  const transitionProperty = inDesign !== wasInDesign ? 'none' : undefined;
+  useLayoutEffect(() => {
+    if (inDesign === wasInDesign) return;
+    // Commit the new width before re-enabling transitions.
+    void panelSlot.current?.offsetWidth;
+    setWasInDesign(inDesign);
+  }, [inDesign, wasInDesign]);
 
   const handleProjectFolderSelect = async () => {
     const selected = await window.electron.selectDirectory();
@@ -521,16 +535,17 @@ export function Sidebar({ reviewSidebarRef }: { reviewSidebarRef?: (host: HTMLDi
 
         {reviewing && <div ref={reviewSidebarRef} className={sidebarCollapsed ? 'hidden' : 'flex min-h-0'} />}
         <div
+          ref={panelSlot}
           hidden={reviewing}
           inert={sidebarHidden}
           className="aegis-sidebar-panel-slot relative flex h-full min-h-0 flex-shrink-0 self-stretch overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-          style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
+          style={{ width: sidebarCollapsed ? 0 : sidebarWidth, transitionProperty }}
         >
           <div
             className={`aegis-sidebar-panel relative h-full flex min-h-0 flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 sidebarHidden ? '-translate-x-2 opacity-0 pointer-events-none' : 'translate-x-0 opacity-100'
               }`}
-            style={{ width: sidebarWidth, minWidth: sidebarWidth }}
+            style={{ width: sidebarWidth, minWidth: sidebarWidth, transitionProperty }}
             aria-hidden={sidebarHidden}
           >
             {showSettings ? <SettingsNavPanel /> : activeWorkspace === 'pages' ? <SidebarPagesPanel /> : (

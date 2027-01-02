@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 /**
  * Board, widget and HTML-preview frames are sandboxed srcdoc iframes, which
@@ -18,6 +18,7 @@ export function isBoardHung(html: string) {
   return hungBoards.has(html);
 }
 
+let epoch = 0;
 let recovering = false;
 /** Ends the sandbox process the named frame runs in, then remounts every sandboxed frame. */
 export async function recoverSandboxFrames(frameName: string): Promise<boolean> {
@@ -28,6 +29,7 @@ export async function recoverSandboxFrames(frameName: string): Promise<boolean> 
     if (!result?.recovered) return false;
     // Let the process go before frames ask for a new one.
     await new Promise((r) => setTimeout(r, 150));
+    ++epoch;
     for (const listener of [...listeners]) listener();
     return true;
   } catch {
@@ -37,15 +39,12 @@ export async function recoverSandboxFrames(frameName: string): Promise<boolean> 
   }
 }
 
-/** Changes after a recovery; use it in a sandboxed iframe's key so it remounts. */
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** Also catch recoveries while a hidden library's effects were disconnected. */
 export function useSandboxEpoch(): number {
-  const [epoch, setEpoch] = useState(0);
-  useEffect(() => {
-    const bump = () => setEpoch((n) => n + 1);
-    listeners.add(bump);
-    return () => {
-      listeners.delete(bump);
-    };
-  }, []);
-  return epoch;
+  return useSyncExternalStore(subscribe, () => epoch);
 }

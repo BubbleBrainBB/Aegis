@@ -12,7 +12,7 @@ import { shortcutLabel } from '../shared/keyboard-shortcuts';
 import { TextInputDialogHost } from './components/ui/text-input-dialog';
 import { BotDialogHost } from './components/bots/BotDialog';
 import { MainBotAgentDialogHost } from './components/main-bot/MainBotAgent';
-import { lazy, Suspense, useEffect, useRef, useMemo, useState, useCallback, type ReactNode } from 'react';
+import { Activity, lazy, Suspense, useEffect, useRef, useMemo, useState, useCallback, type ReactNode } from 'react';
 import * as Dialog from '@/ui/components/ui/dialog';
 import * as DropdownMenu from '@/ui/components/ui/dropdown-menu';
 import { ConfirmDialogHost } from '@/ui/components/ui/confirm-dialog';
@@ -140,7 +140,6 @@ const COMMIT_GENERATION_MIN_VISIBLE_MS = 450;
 const ImageStudioPanel = lazy(() => import('./components/ImageStudioPanel').then((m) => ({ default: m.ImageStudioPanel })));
 const ImageStudioFileActions = lazy(() => import('./components/ImageStudioPanel').then((m) => ({ default: m.ImageStudioFileActions })));
 const DesignPanel = lazy(() => import('./components/design/DesignPanel').then((m) => ({ default: m.DesignPanel })));
-const DesignSection = lazy(() => import('./components/design/DesignSection').then((m) => ({ default: m.DesignSection })));
 const AutomationsView = lazy(() => import('./components/AutomationsView').then((m) => ({ default: m.AutomationsView })));
 const PagesView = lazy(() => import('./components/pages/PagesView').then((m) => ({ default: m.PagesView })));
 const PagePanel = lazy(() => import('./components/pages/PagePanel').then((m) => ({ default: m.PagePanel })));
@@ -398,6 +397,15 @@ export function App() {
   useEffect(() => {
     startQueueAutoFlush();
   }, []);
+
+  const designVisible = !showSettings && activeWorkspace === 'design';
+  // Reveal the library as soon as the chunk arrives. Suspending the new
+  // Activity on its first render can hold the grid behind a fallback.
+  const [designModule, setDesignModule] = useState<typeof import('./components/design/DesignSection')>();
+  useEffect(() => {
+    if (!designVisible || designModule) return;
+    void import('./components/design/DesignSection').then(setDesignModule, () => toast.error('Could not load Design'));
+  }, [designVisible, designModule]);
 
   // Tabs mirror: every in-app navigation (sidebar, back/forward)
   // lands here and is recorded on the active tab — as its current view and
@@ -1220,11 +1228,7 @@ export function App() {
         <Suspense fallback={null}>
           <TasksView />
         </Suspense>
-      ) : activeWorkspace === 'design' ? (
-        <Suspense fallback={null}>
-          <DesignSection codexModelConfig={codexModelConfig} />
-        </Suspense>
-      ) : activeWorkspace === 'pages' ? (
+      ) : activeWorkspace === 'design' ? null : activeWorkspace === 'pages' ? (
         <Suspense fallback={null}>
           <PagesView codexModelConfig={codexModelConfig} />
         </Suspense>
@@ -1299,6 +1303,17 @@ export function App() {
           <NewSessionView key={newSessionKey} />
         </MainSheet>
       )}
+      {/* Preserve the library's visible sandbox frames and scroll position
+          across visits. Disconnect effects while hidden and drop editors. */}
+      {designModule && (designVisible || !designSection) ? (
+        <Activity mode={designVisible ? 'visible' : 'hidden'}>
+          <designModule.DesignSection codexModelConfig={codexModelConfig} />
+        </Activity>
+      ) : designVisible ? (
+        <MainSheet header={<h1 className="text-[13.5px] font-semibold text-[var(--text-primary)]" data-titlebar-seamless>Design</h1>}>
+          <div aria-busy="true" />
+        </MainSheet>
+      ) : null}
       </div>
 
       <SessionRightPanelPresence

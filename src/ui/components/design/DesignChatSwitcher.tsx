@@ -11,7 +11,7 @@ import { PROVIDERS } from "../../utils/provider";
  * and works on the same design. Switch between them, or start a new one.
  */
 export function DesignChatSwitcher({ sessionId, documentId }: { sessionId: string; documentId: string }) {
-  const design = useDesignLibrary().find((d) => d.id === documentId);
+  const design = useDesignLibrary()?.find((d) => d.id === documentId);
   const sessions = useAppStore((s) => s.sessions);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
